@@ -2,6 +2,7 @@
 -- NOTE: import name must NOT be "t" (milang compiler bug: "t" collides
 -- with an internal symbol and causes "unbound variable" for if-using fns)
 te = import "../testing.mi"
+{startsWith} = import "std/string"
 
 check :~ [console]
 check label got expected world = \

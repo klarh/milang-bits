@@ -4,6 +4,8 @@
 -- toUpper, toLower, replace, indexOf, slice, charAt, startsWith,
 -- endsWith, words, lines, unwords, unlines).
 
+{words; unwords} = import "std/string"
+
 -- repeat a string n times
 str_repeat s n = fold (\acc x -> acc + s) "" (range 0 n)
 

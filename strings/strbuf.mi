@@ -9,6 +9,8 @@
 -- sb_trim, sb_replace, sb_slice, sb_indexOf, sb_charAt, sb_repeat, sb_reverse
 -- split_on (not split), starts_with/ends_with (not startsWith/endsWith)
 
+{lines; words; unwords} = import "std/string"
+
 -- ── Internal helpers ──
 
 _rev xs = fold (\acc x -> concat [x] acc) [] xs

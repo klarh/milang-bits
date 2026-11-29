@@ -3,6 +3,8 @@
 -- Returns "PASS" or "FAIL:reason" strings (not records, to avoid
 -- compiler issues with record returns from modules).
 
+{startsWith} = import "std/string"
+
 -- Assert equality (compares via toString)
 eq a b = if (toString a == toString b) ("PASS") ("FAIL: expected " + toString b + ", got " + toString a)
 

@@ -1,5 +1,6 @@
 -- Tests for the hypothesis property-based testing framework
 hyp = import "../hypothesis.mi"
+{startsWith} = import "std/string"
 
 main world =
   -- ── Generator tests ──

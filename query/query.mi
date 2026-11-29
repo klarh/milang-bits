@@ -7,6 +7,8 @@
 -- Named-function fold callbacks with explicit params work.
 -- order_by uses string-encoded sort to avoid this issue.
 
+{sort; nub; flatMap} = import "std/list"
+
 -- Filter elements matching predicate
 where_ pred xs = filter pred xs
 

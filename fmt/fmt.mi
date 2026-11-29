@@ -5,6 +5,8 @@
 --   f.interpolate "Hello {}, you are {}!" ["world", 30]
 --   -- "Hello world, you are 30!"
 
+{lines} = import "std/string"
+
 -- Repeat a string n times
 str_repeat s n = fold (\acc x -> acc + s) "" (range 0 n)
 

@@ -9,6 +9,8 @@
 -- Nested records/lists require recursive serialization which is not
 -- supported due to milang's module import constraints.
 
+{startsWith} = import "std/string"
+
 -- Type detection helpers
 check_float s = (toFloat s) ->
   Just _ = 1

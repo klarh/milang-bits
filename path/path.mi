@@ -3,6 +3,8 @@
 -- Provides basename, dirname, extension, stem, join_path, and more.
 -- All functions are pure string manipulation (no filesystem access).
 
+{startsWith; endsWith} = import "std/string"
+
 -- basename: last component of a path
 basename p = default "" (last (split p "/"))
 

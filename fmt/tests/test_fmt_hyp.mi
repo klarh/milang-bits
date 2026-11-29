@@ -1,6 +1,7 @@
 -- Property-based tests for fmt module
 hyp = import "../../testing/hypothesis.mi"
 f = import "../fmt.mi"
+{startsWith; endsWith} = import "std/string"
 
 main world =
   world.io.println (hyp.check "pad_left length >= width" 100 42 (hyp.gen_pair (hyp.gen_string 1 5) (hyp.gen_int 1 10)) (\pair -> len (f.pad_left pair.fst pair.snd " ") >= pair.snd))
