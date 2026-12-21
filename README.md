@@ -17,8 +17,12 @@ math = import "../math/math.mi"
 main world = world.io.println (toString (math.factorial 10))
 ```
 
-Libraries that use C FFI (array, binary, collections, regex, sdl) require the
-corresponding system libraries to be installed.
+Functions that moved out of the milang prelude live in its standard modules
+and are imported by name, e.g. `{startsWith; endsWith} = import "std/string"`
+or `{sort; nub} = import "std/list"`.
+
+Libraries that use C FFI (array, binary, collections, curl, regex, sdl,
+sqlite, zlib) require the corresponding system libraries to be installed.
 
 ## Libraries
 
@@ -26,24 +30,28 @@ corresponding system libraries to be installed.
 
 | Library | Description |
 |---------|-------------|
-| **[array](array/)** | Contiguous growable arrays backed by C malloc/realloc. O(1) index, amortised O(1) push. Provides `arr_new`, `arr_push`, `arr_get`, `arr_set`, `arr_map`, `arr_filter`, `arr_fold`, `enumerate`, `zip`. |
-| **[collections](collections/)** | C-backed HashMap (string→int), Deque (ring buffer), MinHeap (priority queue), and IntSet. |
+| **[array](array/)** | Contiguous growable arrays backed by C malloc/realloc. O(1) index, amortised O(1) push. Provides `new`, `from_list`, `get`, `set`, `push_back`, `pop_back`, `arr_map`, `arr_filter`, `arr_fold`, `arr_enumerate`, `arr_zip`, `sort_mut`. |
+| **[collections](collections/)** | C-backed HashMap (string→int, `hm_*`), Deque (ring buffer, `deque_*`), MinHeap (priority queue, `heap_*`), and IntSet (`iset_*`). Also [odeque](collections/odeque.mi): a purely functional Okasaki deque (`push_front`, `push_back`, `pop_front`, `pop_back`, `peek_front`, `reverse`, `from_list`, `to_list`). |
+| **[map](map/)** | Persistent ordered maps (AVL trees) with O(log n) updates: `empty`, `insert`, `insertWith`, `lookup`, `findWithDefault`, `member`, `adjust`, `delete`, `minEntry`/`maxEntry`, `foldWithKey`, `toList`, `keys`, `values`, `fromList`, `mapValues`, `filterWithKey`, `union`, `unionWith`. Also [set](map/set.mi): ordered sets built on the same trees, with `union`, `intersection`, `difference`, `isSubset`. |
 | **[graph](graph/)** | Directed graph with edge-list representation. Construction, neighbor queries, in/out degree, sources/sinks, edge filtering. |
 
 ### Text & Parsing
 
 | Library | Description |
 |---------|-------------|
-| **[strings](strings/)** | Extended string utilities: case conversion (`camel_to_snake`, `snake_to_camel`), char predicates (`is_alpha`, `is_digit`), `repeat`, `center`, `chars`, `reverse`. |
+| **[strings](strings/)** | Extended string utilities: case conversion (`camel_to_snake`, `snake_to_camel`, `capitalize`), char predicates (`is_alpha`, `is_digit`), `str_repeat`, `str_reverse`, `str_take`, `str_drop`, `center`, `chars`. Also [strbuf](strings/strbuf.mi): a StringBuilder (`empty`, `append`, `append_all`, `build`) with O(1) append. |
 | **[fmt](fmt/)** | String formatting with `interpolate` (positional `{}`), `pad_left`/`pad_right`, `surround`, `join_with`. |
-| **[parsec](parsec/)** | Parser combinator library. Core combinators (`char_p`, `string_p`, `satisfy`), repetition (`many`, `many1`, `sep_by`), sequencing (`seq`, `then_p`), alternation (`choice`), and transforms (`map_p`). |
-| **[regex](regex/)** | Regular expressions via PCRE2. `compile`, `match_regex`, `match_all`, `test_regex`, `replace_first`, `replace_all`, `split_regex`, named captures. |
+| **[parsec](parsec/)** | Parser combinator library. Core combinators (`char`, `string`, `one_of`, `none_of`, `digit`, `letter`), repetition (`many`, `many1`, `sep_by`), sequencing (`seq2`, `keep_left`, `keep_right`, `between`), alternation (`alt`, `choice`), transforms (`pmap`), and `run`. |
+| **[json](json/)** | Full JSON: `parse` (Ok value / Err with the byte offset; escapes, surrogate pairs), `stringify`, `pretty`, `encode` (any milang value), and access/editing with `get`, `at`, `path`, `pointer` (RFC 6901), `keys`, `set`, `asStr`/`asNum`/`asBool`/`asList`. |
+| **[csv](csv/)** | RFC 4180 CSV: quoted fields with embedded delimiters, newlines and `""` escapes, CRLF. `parse`, `parseWith` (any delimiter), `table`, `records` (header-keyed records), `column`, `format`, `formatRow`, `formatRecords`, `quoteField`. |
+| **[regex](regex/)** | Regular expressions via PCRE2. `re_compile`, `re_test`, `re_match`, `re_find_all`, `re_capture`, `re_capture_all`, `re_replace`, `re_replace_all`, `re_split`, `re_escape`. |
 
 ### Serialization & Binary
 
 | Library | Description |
 |---------|-------------|
-| **[serialization](serialization/)** | JSON serialization (`to_json`, `to_json_array`), CSV parsing (`parse_csv`, `parse_csv_table`, `format_csv`), INI parsing (`parse_ini`). |
+| **[serialization](serialization/)** | Flat JSON serialization (`to_json`, `to_json_array`), CSV (`parse_csv`, `parse_csv_table`, `format_csv`, using the csv package), INI parsing (`parse_ini`). |
+| **[zlib](zlib/)** | Compression via zlib: `compress`/`decompress`, `gzip`/`gunzip`, raw `deflateRaw`/`inflateRaw`, compression levels, `crc32`/`adler32` (with running `*Update` forms). Works on any bytes. |
 | **[binary](binary/)** | Binary data read/write with explicit endianness. Byte buffers, `write_u8`/`u16`/`u32`/`u64`, `read_u8`/`u16`/`u32`/`u64`, hex conversion. |
 
 ### I/O & System
@@ -52,14 +60,21 @@ corresponding system libraries to be installed.
 |---------|-------------|
 | **[fileio](fileio/)** | Convenience wrappers for `world.fs`: `read_file`, `write_file`, `append_file`, `read_lines`, `write_lines`, `exists`. |
 | **[path](path/)** | Pure path manipulation: `basename`, `dirname`, `extension`, `stem`, `join_path`, `is_absolute`, `normalize`. |
-| **[argparse](argparse/)** | Command-line argument parsing. Declarative specs with `flag`, `option`, `positional`, auto-generated `--help`. |
+| **[os](os/)** | Capability-scoped OS helpers: environment (`getEnvOr`, `envInt`, `envFlag`, `expandVars`), directory trees (`walk`, `findFiles`, `isDir`, `isFile`, `fileSize`, `copyFile`, `removeTree`, `tempDir`) and processes (`exec`, `execLines`, `which`). |
+| **[logging](logging/)** | Leveled, structured logging to any sink (`stderr`, `stdout`, `file`, or a function): `debug`/`info`/`warn`/`error` and `*With` key-value fields, `named` loggers, `withFields`, timestamps (`withClock`), JSON-lines output (`json`). |
+| **[datetime](datetime/)** | Calendar dates and times (UTC): `fromUnix`/`toUnix`, `now`, `addDays`/`addMonths`/..., `diffDays`, `weekday`, `dayOfYear`, strftime-style `format`, `toIso`, and `parseIso` (with offsets and fractional seconds). |
+| **[curl](curl/)** | HTTP(S) and other URL transfers via libcurl: `get`, `post`, `put`, `delete`, `send` for custom requests; responses carry `status`, `headers`, `body`, `url`. Also `header`, `escape`/`unescape`, `query`, `fileUrl`. |
+| **[sqlite](sqlite/)** | SQLite databases via libsqlite3: `open`, `exec`, `run` and `query` with `?` parameters (typed `Sql` values, including blobs), `records`, `transaction`, `lastInsertRowid`. |
+| **[argparse](argparse/)** | Command-line argument parsing. Declarative specs with `flag` and `opt`; `parse` / `parse_world` return `ParseOk options args` or `ParseErr message`; `help_text` generates `--help` output. |
 
 ### Numeric & Query
 
 | Library | Description |
 |---------|-------------|
-| **[math](math/)** | Numeric utilities: `abs`, `sign`, `clamp`, `min`/`max`, `factorial`, `pow`, `is_even`/`is_odd`, `min_list`/`max_list`. |
-| **[query](query/)** | LINQ-style collection query DSL: `from`, `where_`, `select`, `order_by`, `group_by`, `limit`, `distinct`, `count_of`, `sum_of`, `avg_of`, `min_of`, `max_of`. |
+| **[math](math/)** | Numeric utilities: `abs`, `sign`, `clamp`, `min`/`max`, `factorial`, `pow`, `is_even`/`is_odd`, `min_list`/`max_list`. (Floating-point functions such as `sqrt`, `sin` and `log` are in milang's `std/math`.) |
+| **[vector](vector/)** | 2D and 3D vectors as `{x; y}` / `{x; y; z}` records (`add2`, `dot3`, `cross`, `length`, `normalize`, `rotate`, `rotateAxis`, `lerp2`, `project2`, `reflect3`, ...) and n-dimensional list vectors (`add`, `dot`, `norm`, `cosine`, `centroid`). |
+| **[random](random/)** | A pure, splittable pseudo-random generator (mulberry32): `seed`, `fromWorld`, `next`, `int`, `float`, `floatIn`, `bool`, `chance`, `split`, `replicate`, `ints`, `pick`, `shuffle`, `sample`, `weighted`. Each returns `{val; rng}`. |
+| **[query](query/)** | LINQ-style collection query DSL: `where_`, `select`, `order_by`, `group_by`, `limit`, `offset`, `distinct`, `count`, `sum_of`, `avg_of`, `min_of`, `max_of`. |
 | **[iter](iter/)** | List combinators beyond the prelude: `takeWhile`, `dropWhile`, `find`, `findIndex`, `partition`, `intersperse`, `zip_with`, `chunks`, `windows`, `span`, `uniq`. |
 
 ### Composition & State
@@ -79,8 +94,8 @@ corresponding system libraries to be installed.
 
 | Library | Description |
 |---------|-------------|
-| **[testing](testing/)** | Lightweight test assertions: `assert_eq`, `assert_neq`, `assert_true`, `assert_contains`, `assert_starts_with`. Returns PASS/FAIL strings. |
-| **[color](color/)** | ANSI terminal colors and styling: `bold`, `italic`, `underline`, 16-color, 256-color, and RGB `fg`/`bg`. `strip` to remove escape codes. |
+| **[testing](testing/)** | Lightweight test assertions: `eq`, `neq`, `ok`, `not_ok`, `gt`/`lt`, `str_contains`, `str_starts`, `has_length`; `fmt` labels a result. Returns PASS/FAIL strings. Also [hypothesis](testing/hypothesis.mi): property-based testing with generators (`gen_int`, `gen_string`, `gen_list`, `gen_pair`), shrinking, and `check` / `check_with`. |
+| **[color](color/)** | ANSI terminal colors and styling: `bold`, `italic`, `underline`, 16 colors (`red`, `bg_blue`, ...), 256-color `fg256`/`bg256`, and RGB `fg_rgb`/`bg_rgb`. `strip` to remove escape codes. |
 
 ## System Requirements
 
@@ -88,24 +103,27 @@ corresponding system libraries to be installed.
 - GCC or Clang (milang compiles to C)
 - For **sdl**: `libsdl2-dev`, `libsdl2-ttf-dev`
 - For **regex**: `libpcre2-dev`
+- For **sqlite**, **zlib**, **curl**: `libsqlite3-dev`, `zlib1g-dev`, `libcurl4-openssl-dev` (Debian names; `sqlite`, `zlib`, `curl` on Arch)
 
 ## Running Tests
 
-Each library has tests in its `tests/` directory:
+Each library has tests in its `tests/` directory. Tests print `PASS:` / `FAIL:`
+lines:
 
 ```sh
-./milang run array/tests/test_array.mi
-./milang run parsec/tests/test_parsec.mi
+milang run array/tests/test_array.mi
 ```
 
-Run all 26 tests:
+Run the whole suite in parallel with `tests/run.py`, pointing `-m` at your
+milang binary (it defaults to `./milang`):
 
 ```sh
-for f in $(find . -path '*/tests/test_*.mi' -not -path './bugs/*' | sort); do
-  echo -n "$f: "
-  timeout 30 ./milang run "$f" > /dev/null 2>&1 && echo "OK" || echo "FAIL"
-done
+python3 tests/run.py -m path/to/milang          # compiled
+python3 tests/run.py -m path/to/milang --interpret
 ```
+
+SDL tests are skipped by default (they need a display); pass `--exclude` with
+an empty list to include them.
 
 ## License
 

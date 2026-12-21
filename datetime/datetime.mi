@@ -1,0 +1,159 @@
+-- datetime: calendar dates and times (proleptic Gregorian, UTC)
+--
+-- A DateTime is a record {year; month; day; hour; minute; second}; second
+-- may be a Float. Conversions go through Unix time (seconds since
+-- 1970-01-01T00:00:00Z), so arithmetic is plain addition.
+--
+--   d = import "datetime/datetime.mi"
+--   t = d.fromUnix 1700000000           -- {year = 2023; month = 11; day = 14; ...}
+--   d.format "%Y-%m-%d %H:%M:%S" t       -- "2023-11-14 22:13:20"
+--   d.toIso (d.addDays 30 t)
+--   d.parseIso "2024-02-29T12:00:00+02:00"  -- Ok {...} (converted to UTC)
+--   main world = world.io.println (d.toIso (d.now world))
+--
+-- Leap seconds are not represented (as in Unix time).
+
+-- Floor division and modulo (milang's / and % truncate toward zero)
+_fdiv a b = (a - _fmod a b) / b
+_fmod a b = ((a % b) + b) % b
+
+isLeapYear y = (_fmod y 4 == 0 && _fmod y 100 /= 0) || _fmod y 400 == 0
+
+daysInMonth y m = \
+  if (m == 2) (if (isLeapYear y) 29 28) \
+  (if (m == 4 || m == 6 || m == 9 || m == 11) 30 31)
+
+-- Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm)
+daysFromCivil y m d = _dfc (if (m <= 2) (y - 1) y) m d
+_dfc y m d = _dfc2 (_fdiv y 400) y m d
+_dfc2 era y m d = _dfc3 era (y - era * 400) m d
+_dfc3 era yoe m d = _dfc4 era yoe (yoe * 365 + yoe / 4 - yoe / 100 + (153 * (if (m > 2) (m - 3) (m + 9)) + 2) / 5 + d - 1)
+_dfc4 era yoe doe = era * 146097 + doe - 719468
+
+-- The civil date {year; month; day} for days since 1970-01-01
+civilFromDays z = _cfd (z + 719468)
+_cfd z = _cfd2 (_fdiv z 146097) z
+_cfd2 era z = _cfd3 era (z - era * 146097)
+_cfd3 era doe = _cfd4 era doe ((doe - doe / 1460 + doe / 36524 - doe / 146096) / 365)
+_cfd4 era doe yoe = _cfd5 (yoe + era * 400) (doe - (365 * yoe + yoe / 4 - yoe / 100))
+_cfd5 y doy = _cfd6 y doy ((5 * doy + 2) / 153)
+_cfd6 y doy mp = _cfd7 y (doy - (153 * mp + 2) / 5 + 1) (if (mp < 10) (mp + 3) (mp - 9))
+_cfd7 y d m = {year = if (m <= 2) (y + 1) y; month = m; day = d}
+
+-- A DateTime from Unix seconds (Int or Float)
+fromUnix secs = _fromUnix (floor secs) (secs - floor secs)
+_fromUnix whole frac = _fromUnix2 (civilFromDays (_fdiv whole 86400)) (_fmod whole 86400) frac
+_fromUnix2 date sod frac = {year = date.year; month = date.month; day = date.day; hour = sod / 3600; minute = (sod % 3600) / 60; second = sod % 60 + frac}
+
+-- Unix seconds for a DateTime (a Float when the seconds are)
+toUnix t = daysFromCivil t.year t.month t.day * 86400 + t.hour * 3600 + t.minute * 60 + t.second
+
+-- A DateTime from parts
+date y m d = {year = y; month = m; day = d; hour = 0; minute = 0; second = 0}
+datetime y m d hh mm ss = {year = y; month = m; day = d; hour = hh; minute = mm; second = ss}
+
+-- The current UTC time (needs the `time` capability)
+now world = fromUnix (world.time.now 0)
+
+-- Normalising arithmetic: out-of-range fields roll over
+addSeconds n t = fromUnix (toUnix t + n)
+addMinutes n t = addSeconds (n * 60) t
+addHours n t = addSeconds (n * 3600) t
+addDays n t = addSeconds (n * 86400) t
+-- Add calendar months, clamping the day (Jan 31 + 1 month = Feb 28/29)
+addMonths n t = _addMonths (t.year * 12 + (t.month - 1) + n) t
+_addMonths total t = _addMonths2 (_fdiv total 12) (_fmod total 12 + 1) t
+_addMonths2 y m t = t <- {year = y; month = m; day = if (t.day > daysInMonth y m) (daysInMonth y m) t.day}
+addYears n t = addMonths (n * 12) t
+
+-- Differences
+diffSeconds a b = toUnix a - toUnix b
+diffDays a b = _fdiv (floor (diffSeconds a b)) 86400
+
+-- Comparison: negative, 0 or positive
+compare a b = diffSeconds a b
+before a b = toUnix a < toUnix b
+
+-- 0 = Monday .. 6 = Sunday (ISO weekday - 1)
+weekday t = _fmod (daysFromCivil t.year t.month t.day + 3) 7
+-- 1 .. 366
+dayOfYear t = daysFromCivil t.year t.month t.day - daysFromCivil t.year 1 1 + 1
+
+_weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+_nth i xs = default "" (head (drop i xs))
+weekdayName t = _nth (weekday t) _weekdays
+monthName t = _nth (t.month - 1) _months
+
+-- The start of the day / month
+startOfDay t = date t.year t.month t.day
+startOfMonth t = date t.year t.month 1
+
+-- ── Formatting ───────────────────────────────────────────────────
+
+_pad n width = _padStr (toString n) width
+_padStr s width = if (len s >= width) s (_padStr ("0" + s) width)
+
+-- strftime-style: %Y year, %m month, %d day, %H hour, %M minute, %S second,
+-- %j day of year, %a / %A weekday name (short / full), %b / %B month name,
+-- %u ISO weekday (1-7), %s Unix seconds, %% a percent sign
+format pattern t = _fmt pattern t 0 ""
+_fmt p t i acc = \
+  if (i >= len p) acc \
+  (if (slice p i (i + 1) == "%" && i + 1 < len p) (_fmt p t (i + 2) (acc + _spec (slice p (i + 1) (i + 2)) t)) \
+  (_fmt p t (i + 1) (acc + slice p i (i + 1))))
+_spec c t = \
+  if (c == "Y") (toString t.year) \
+  (if (c == "m") (_pad t.month 2) \
+  (if (c == "d") (_pad t.day 2) \
+  (if (c == "H") (_pad t.hour 2) \
+  (if (c == "M") (_pad t.minute 2) \
+  (if (c == "S") (_pad (floor t.second) 2) \
+  (if (c == "j") (_pad (dayOfYear t) 3) \
+  (if (c == "a") (slice (weekdayName t) 0 3) \
+  (if (c == "A") (weekdayName t) \
+  (if (c == "b") (slice (monthName t) 0 3) \
+  (if (c == "B") (monthName t) \
+  (if (c == "u") (toString (weekday t + 1)) \
+  (if (c == "s") (toString (floor (toUnix t))) \
+  (if (c == "%") "%" ("%" + c))))))))))))))
+
+-- ISO 8601 / RFC 3339 in UTC: 2023-11-14T22:13:20Z
+toIso t = format "%Y-%m-%dT%H:%M:%SZ" t
+toIsoDate t = format "%Y-%m-%d" t
+
+-- ── Parsing ──────────────────────────────────────────────────────
+
+_num s = toInt s
+_digitsOk s = len s > 0 && len (filter (\c -> c < "0" || c > "9") (split s "")) == 0
+_field s a b = if (_digitsOk (slice s a b)) (_num (slice s a b)) Nothing
+
+-- Parse ISO 8601: "2024-02-29", "2024-02-29T12:30:00", with optional
+-- fractional seconds, and "Z" or a "+hh:mm" / "-hh:mm" offset (the result
+-- is in UTC). Returns Ok DateTime or Err msg.
+parseIso s = _parseDate s (_field s 0 4) (_field s 5 7) (_field s 8 10)
+_parseDate s y m d = \
+  if (len s < 10 || slice s 4 5 /= "-" || slice s 7 8 /= "-" || y == Nothing || m == Nothing || d == Nothing) \
+    (Err ("bad date: " + s)) \
+  (_checkDate s (default 0 y) (default 0 m) (default 0 d))
+_checkDate s y m d = \
+  if (m < 1 || m > 12 || d < 1 || d > daysInMonth y m) (Err ("date out of range: " + s)) \
+  (if (len s == 10) (Ok (date y m d)) \
+  (if (slice s 10 11 /= "T" && slice s 10 11 /= " ") (Err ("bad separator: " + s)) \
+  (_parseTime s y m d (_field s 11 13) (_field s 14 16) (_field s 17 19))))
+_parseTime s y m d hh mm ss = \
+  if (len s < 19 || slice s 13 14 /= ":" || slice s 16 17 /= ":" || hh == Nothing || mm == Nothing || ss == Nothing) \
+    (Err ("bad time: " + s)) \
+  (_checkTime s (datetime y m d (default 0 hh) (default 0 mm) (default 0 ss)) (_fracEnd s 19))
+_fracEnd s i = if (slice s 19 20 == ".") (_fracDigits s 20) 19
+_fracDigits s i = if (i < len s && slice s i (i + 1) >= "0" && slice s i (i + 1) <= "9") (_fracDigits s (i + 1)) i
+_checkTime s t fe = \
+  if (t.hour > 23 || t.minute > 59 || t.second > 60) (Err ("time out of range: " + s)) \
+  (_withZone s (t <- {second = t.second + _frac (slice s 19 fe)}) (slice s fe (len s)))
+_frac f = if (len f < 2) 0 (default 0.0 (toFloat ("0" + f)))
+_withZone s t z = \
+  if (z == "" || z == "Z" || z == "z") (Ok t) \
+  (if (len z == 6 && (slice z 0 1 == "+" || slice z 0 1 == "-") && slice z 3 4 == ":" && _digitsOk (slice z 1 3) && _digitsOk (slice z 4 6)) \
+    (Ok (addSeconds (0 - _sign z * (default 0 (_num (slice z 1 3)) * 3600 + default 0 (_num (slice z 4 6)) * 60)) t)) \
+  (Err ("bad zone: " + s)))
+_sign z = if (slice z 0 1 == "-") (0 - 1) 1

@@ -1,0 +1,141 @@
+-- os: environment, directory trees and processes
+--
+-- Each function takes only the capability it needs, so a caller can see
+-- what it may touch: world.getEnv, world.fs.read, world.fs (read and
+-- write), world.process or world.random.
+--
+--   os = import "os/os.mi"
+--   main world =
+--     port = os.envInt world.getEnv "PORT" 8080
+--     conf = os.expandVars world.getEnv "$HOME/.config/app"
+--     srcs = os.findFiles world.fs.read "src" ".mi"     -- Ok ["src/a.mi", ...]
+--     who = os.execLines world.process "id" ["-un"]      -- Ok ["ann"]
+--     tmp = os.tempDir world.random world.fs.write "/tmp" "app-"
+--     ...
+--     os.removeTree world.fs (os.okOr "" tmp)
+
+-- ── Environment (pass world.getEnv) ──────────────────────────────
+
+getEnvOr getEnv name d = default d (getEnv name)
+
+-- An Int variable, or d when unset or not a number
+envInt getEnv name d = _envInt d (getEnv name)
+_envInt d m = m ->
+  Nothing = d
+  Just v = default d (toInt (trim v))
+
+-- 1 when the variable is set to 1/true/yes/on (any case), else 0
+envFlag getEnv name = _flag (toLower (trim (default "" (getEnv name))))
+_flag s = s == "1" || s == "true" || s == "yes" || s == "on"
+
+-- Replace $NAME and ${NAME} with variables' values ("" when unset); $$ is
+-- a literal $
+expandVars getEnv s = _expand getEnv s 0 ""
+_expand getEnv s i acc = \
+  if (i >= len s) acc \
+  (if (slice s i (i + 1) /= "$") (_expand getEnv s (i + 1) (acc + slice s i (i + 1))) \
+  (_dollar getEnv s (i + 1) acc))
+_dollar getEnv s i acc = \
+  if (slice s i (i + 1) == "$") (_expand getEnv s (i + 1) (acc + "$")) \
+  (if (slice s i (i + 1) == "{") (_braced getEnv s (i + 1) acc (indexOf (slice s i (len s)) "}")) \
+  (_bare getEnv s i acc (_nameEnd s i)))
+_braced getEnv s i acc close = \
+  if (close < 0) (acc + "${" + slice s i (len s)) \
+  (_expand getEnv s (i + close) (acc + default "" (getEnv (slice s i (i + close - 1)))))
+_bare getEnv s i acc e = \
+  if (e == i) (_expand getEnv s i (acc + "$")) \
+  (_expand getEnv s e (acc + default "" (getEnv (slice s i e))))
+_nameEnd s i = if (i < len s && _nameChar (slice s i (i + 1))) (_nameEnd s (i + 1)) i
+_nameChar c = (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "_"
+
+-- ── Files and directories (pass world.fs.read) ───────────────────
+
+_join dir name = if (dir == "" || dir == ".") name (if (endsWith dir "/") (dir + name) (dir + "/" + name))
+{endsWith; startsWith} = import "std/string"
+
+isDir fsr p = _isDir (fsr.stat p)
+_isDir r = r ->
+  Ok = r.value.isDir
+  Err = 0
+isFile fsr p = _isFile (fsr.stat p)
+_isFile r = r ->
+  Ok = r.value.isFile
+  Err = 0
+-- Size in bytes, or Nothing when the path does not exist
+fileSize fsr p = _size (fsr.stat p)
+_size r = r ->
+  Ok = Just r.value.size
+  Err = Nothing
+
+-- Every path under dir (files and directories, parents before their
+-- contents, sorted by name within a directory): Ok paths or Err msg.
+-- Unreadable subdirectories are skipped.
+walk fsr dir = _walkTop fsr dir (fsr.list dir)
+_walkTop fsr dir r = r ->
+  Ok = Ok (_walkNames fsr dir r.value)
+  Err = r
+_walkNames fsr dir names = fold (\acc n -> concat acc (_walkEntry fsr (_join dir n))) [] names
+_walkEntry fsr p = if (isDir fsr p) (concat [p] (_walkSub fsr p (fsr.list p))) [p]
+_walkSub fsr p r = r ->
+  Ok = _walkNames fsr p r.value
+  Err = []
+
+-- The files under dir whose names end in suffix ("" for all files)
+findFiles fsr dir suffix = _findFiles fsr suffix (walk fsr dir)
+_findFiles fsr suffix r = r ->
+  Ok = Ok (filter (\p -> endsWith p suffix && isFile fsr p) r.value)
+  Err = r
+
+-- ── Changing files (pass world.fs) ───────────────────────────────
+
+-- Copy a file's contents (any bytes): Ok 0 or Err msg
+copyFile fs src dst = _copy fs dst (fs.read.file src)
+_copy fs dst r = r ->
+  Ok = fs.write.file dst r.value
+  Err = r
+
+-- Remove a file, or a directory and everything in it: Ok 0 or Err msg
+-- (the first failure). Symbolic links are removed, not followed.
+removeTree fs p = if (isDir fs.read p) (_removeAll fs (concat (reverse (_walkOr fs p)) [p])) (fs.write.remove p)
+_walkOr fs p = _walkList (walk fs.read p)
+_walkList r = r ->
+  Ok = r.value
+  Err = []
+_removeAll fs paths = fold (\acc p -> _removeNext fs acc p) (Ok 0) paths
+_removeNext fs acc p = acc ->
+  Ok = fs.write.remove p
+  Err = acc
+
+-- Create a new uniquely named directory inside base (pass world.random
+-- and world.fs.write): Ok path or Err msg
+tempDir random fsw base prefix = _tempDir fsw (_join base (prefix + _hex (random.bytes 8)))
+_tempDir fsw path = _made path (fsw.mkdir path)
+_made path r = r ->
+  Ok = Ok path
+  Err = r
+_hex s = join "" (map (\i -> _hexByte (default 0 (byteAt s i))) (range 0 (len s)))
+_hexByte b = slice "0123456789abcdef" (b / 16) (b / 16 + 1) + slice "0123456789abcdef" (b % 16) (b % 16 + 1)
+
+-- ── Processes (pass world.process) ───────────────────────────────
+
+-- Run a command (arguments are passed literally): Ok stdout or Err msg
+exec process cmd args = process.exec cmd args
+-- Ok with the output's lines (without a final empty line)
+execLines process cmd args = _lines (process.exec cmd args)
+_lines r = r ->
+  Ok = Ok (_dropLastEmpty (split r.value "\n"))
+  Err = r
+_dropLastEmpty ls = if (len ls > 0 && default "x" (head (reverse ls)) == "") (reverse (drop 1 (reverse ls))) ls
+
+-- The full path of a program on PATH, or Nothing
+which process name = _which (process.exec "command" ["-v", name])
+_which r = r ->
+  Ok = if (trim r.value == "") Nothing (Just (trim r.value))
+  Err = Nothing
+
+-- ── Results ──────────────────────────────────────────────────────
+
+-- The value of an Ok result, or d
+okOr d r = r ->
+  Ok = r.value
+  Err = d

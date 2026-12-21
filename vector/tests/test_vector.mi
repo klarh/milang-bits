@@ -1,0 +1,54 @@
+v = import "../vector.mi"
+t = import "../../testing/testing.mi"
+{pi} = import "std/math"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- Round to 6 decimal places for comparing Floats
+r6 x = round (x * 1000000.0) / 1000000.0
+rv2 a = v.vec2 (r6 a.x) (r6 a.y)
+rv3 a = v.vec3 (r6 a.x) (r6 a.y) (r6 a.z)
+
+main world =
+  a = v.vec2 3 4
+  b = v.vec2 1 2
+  check "add2" (t.eq (v.add2 a b) (v.vec2 4 6)) world
+  check "sub2" (t.eq (v.sub2 a b) (v.vec2 2 2)) world
+  check "scale2" (t.eq (v.scale2 2 a) (v.vec2 6 8)) world
+  check "dot2" (t.eq (v.dot2 a b) 11) world
+  check "cross2" (t.eq [v.cross2 a b, v.cross2 b a] [2, 0 - 2]) world
+  check "length" (t.eq (v.length a) 5.0) world
+  check "distance" (t.eq (v.distance a (v.vec2 0 0)) 5.0) world
+  check "normalize" (t.eq (v.normalize a) (v.vec2 0.6 0.8)) world
+  check "normalize zero" (t.eq (v.normalize v.zero2) v.zero2) world
+  check "angle" (t.eq (r6 (v.angle (v.vec2 0 1))) (r6 (pi / 2))) world
+  check "angleBetween" (t.eq (r6 (v.angleBetween (v.vec2 1 0) (v.vec2 0 (0 - 3)))) (r6 (pi / 2))) world
+  check "rotate" (t.eq (rv2 (v.rotate (pi / 2) (v.vec2 1 0))) (v.vec2 0.0 1.0)) world
+  check "perp" (t.eq (v.perp a) (v.vec2 (0 - 4) 3)) world
+  check "fromAngle" (t.eq (rv2 (v.fromAngle pi)) (v.vec2 (0 - 1.0) 0.0)) world
+  check "lerp2" (t.eq (v.lerp2 0.25 (v.vec2 0 0) (v.vec2 4 8)) (v.vec2 1.0 2.0)) world
+  check "project2" (t.eq (v.project2 a (v.vec2 1 0)) (v.vec2 3.0 0.0)) world
+  check "reflect2" (t.eq (v.reflect2 (v.vec2 1 (0 - 1)) (v.vec2 0 1)) (v.vec2 1 1)) world
+
+  i = v.vec3 1 0 0
+  j = v.vec3 0 1 0
+  k = v.vec3 0 0 1
+  check "cross" (t.eq [v.cross i j, v.cross j k, v.cross k i] [k, i, j]) world
+  check "cross anticommutes" (t.eq (v.cross j i) (v.neg3 k)) world
+  check "dot3" (t.eq (v.dot3 (v.vec3 1 2 3) (v.vec3 4 5 6)) 32) world
+  check "length3" (t.eq (v.length3 (v.vec3 2 3 6)) 7.0) world
+  check "normalize3" (t.eq (v.normalize3 (v.vec3 0 0 5)) (v.vec3 0.0 0.0 1.0)) world
+  check "angleBetween3" (t.eq (r6 (v.angleBetween3 i (v.vec3 1 1 0))) (r6 (pi / 4))) world
+  check "rotateAxis" (t.eq (rv3 (v.rotateAxis k (pi / 2) i)) (v.vec3 0.0 1.0 0.0)) world
+  check "lerp3" (t.eq (v.lerp3 0.5 v.zero3 (v.vec3 2 4 6)) (v.vec3 1.0 2.0 3.0)) world
+
+  check "add" (t.eq (v.add [1, 2, 3] [10, 20, 30]) [11, 22, 33]) world
+  check "sub" (t.eq (v.sub [5, 5] [1, 2]) [4, 3]) world
+  check "scale" (t.eq (v.scale 3 [1, 2]) [3, 6]) world
+  check "dot" (t.eq (v.dot [1, 2, 3] [4, 5, 6]) 32) world
+  check "norm" (t.eq (v.norm [1, 2, 2, 4]) 5.0) world
+  check "cosine" (t.eq (r6 (v.cosine [1, 0] [1, 1])) (r6 (1.0 / 1.4142135623730951))) world
+  check "cosine zero" (t.eq (v.cosine [0, 0] [1, 1]) 0.0) world
+  check "centroid" (t.eq (v.centroid [[0, 0], [2, 4], [4, 2]]) [2.0, 2.0]) world
+  0

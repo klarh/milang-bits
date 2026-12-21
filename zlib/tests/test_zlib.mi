@@ -1,0 +1,45 @@
+z = import "../zlib.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+text = "hello hello hello hello hello, compressible world! " + "abcabcabcabcabcabcabcabcabcabc"
+binary = join "" (map (\i -> fromByte i) (range 0 256))
+byte s i = default (0 - 1) (byteAt s i)
+
+unwrap r = r ->
+  Ok = r.value
+  Err = "ERR " + r.msg
+
+main world =
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+  big = join "" (map (\i -> "line " + toString i + "\n") (range 0 2000))
+
+  packed = z.compress (dyn text)
+  check "compress shrinks" (t.ok (len packed < len text)) world
+  check "zlib header" (t.eq (byte packed 0) 120) world
+  check "roundtrip" (t.eq (unwrap (z.decompress packed)) text) world
+  check "roundtrip binary" (t.eq (unwrap (z.decompress (z.compress (dyn binary)))) binary) world
+  check "roundtrip empty" (t.eq (unwrap (z.decompress (z.compress (dyn "")))) "") world
+  check "roundtrip large" (t.eq (unwrap (z.decompress (z.compress big))) big) world
+  check "large ratio" (t.ok (len (z.compress big) * 4 < len big)) world
+  check "level 0 stores" (t.ok (len (z.compressLevel 0 (dyn text)) > len text)) world
+  check "level 9" (t.eq (unwrap (z.decompress (z.compressLevel 9 (dyn text)))) text) world
+
+  gz = z.gzip (dyn text)
+  check "gzip magic" (t.eq [byte gz 0, byte gz 1] [31, 139]) world
+  check "gunzip" (t.eq (unwrap (z.gunzip gz)) text) world
+  check "gunzip accepts zlib" (t.eq (unwrap (z.gunzip packed)) text) world
+  check "raw deflate" (t.eq (unwrap (z.inflateRaw (z.deflateRaw (dyn text)))) text) world
+
+  check "corrupt data" (t.eq (unwrap (z.decompress (dyn "not zlib at all"))) "ERR incorrect header check") world
+  check "truncated data" (t.eq (unwrap (z.decompress (slice packed 0 10))) "ERR truncated input") world
+
+  check "crc32" (t.eq (z.crc32 (dyn "hello")) 907060870) world
+  check "crc32 empty" (t.eq (z.crc32 "") 0) world
+  check "crc32 pieces" (t.eq (z.crc32Update (z.crc32 (dyn "hel")) "lo") 907060870) world
+  check "adler32" (t.eq (z.adler32 (dyn "Wikipedia")) 300286872) world
+  check "version" (t.ok (len z.version > 0)) world
+  0

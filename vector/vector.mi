@@ -1,0 +1,104 @@
+-- vector: 2D and 3D vectors, and n-dimensional vectors as lists
+--
+-- A 2D vector is a record {x; y} and a 3D vector {x; y; z}, so any record
+-- with those fields works. Components may be Ints or Floats.
+--
+--   v = import "vector/vector.mi"
+--   a = v.vec2 3 4
+--   v.length a                      -- 5.0
+--   v.add2 a (v.vec2 1 1)           -- {x = 4; y = 5}
+--   v.cross (v.vec3 1 0 0) (v.vec3 0 1 0)   -- {x = 0; y = 0; z = 1}
+--   v.dot [1, 2, 3] [4, 5, 6]       -- 32 (list vectors)
+
+m = import "std/math"
+
+-- ── 2D ───────────────────────────────────────────────────────────
+
+vec2 x y = {x = x; y = y}
+zero2 = vec2 0 0
+
+add2 a b = vec2 (a.x + b.x) (a.y + b.y)
+sub2 a b = vec2 (a.x - b.x) (a.y - b.y)
+scale2 k a = vec2 (k * a.x) (k * a.y)
+neg2 a = vec2 (0 - a.x) (0 - a.y)
+dot2 a b = a.x * b.x + a.y * b.y
+-- The z component of the 3D cross product (signed parallelogram area):
+-- positive when b is counter-clockwise from a
+cross2 a b = a.x * b.y - a.y * b.x
+length a = m.sqrt (dot2 a a)
+lengthSq a = dot2 a a
+distance a b = length (sub2 a b)
+-- The unit vector in a's direction (a itself when it is zero)
+normalize a = _norm2 a (length a)
+_norm2 a l = if (l == 0) a (vec2 (a.x / l) (a.y / l))
+-- The angle of a from the x axis, in radians (-pi .. pi)
+angle a = m.atan2 a.y a.x
+-- The angle between a and b, in radians (0 .. pi)
+angleBetween a b = m.atan2 (_abs (cross2 a b)) (dot2 a b)
+-- Rotate counter-clockwise by r radians
+rotate r a = _rot (m.cos r) (m.sin r) a
+_rot c s a = vec2 (c * a.x - s * a.y) (s * a.x + c * a.y)
+-- Perpendicular (rotated a quarter turn counter-clockwise)
+perp a = vec2 (0 - a.y) a.x
+-- The unit vector at angle r
+fromAngle r = vec2 (m.cos r) (m.sin r)
+-- Linear interpolation: t = 0 gives a, t = 1 gives b
+lerp2 t a b = vec2 (a.x + t * (b.x - a.x)) (a.y + t * (b.y - a.y))
+-- The projection of a onto b
+project2 a b = scale2 (dot2 a b / (dot2 b b + 0.0)) b
+-- a reflected about the line with unit normal n
+reflect2 a n = sub2 a (scale2 (2 * dot2 a n) n)
+mid2 a b = lerp2 0.5 a b
+
+-- ── 3D ───────────────────────────────────────────────────────────
+
+vec3 x y z = {x = x; y = y; z = z}
+zero3 = vec3 0 0 0
+
+add3 a b = vec3 (a.x + b.x) (a.y + b.y) (a.z + b.z)
+sub3 a b = vec3 (a.x - b.x) (a.y - b.y) (a.z - b.z)
+scale3 k a = vec3 (k * a.x) (k * a.y) (k * a.z)
+neg3 a = vec3 (0 - a.x) (0 - a.y) (0 - a.z)
+dot3 a b = a.x * b.x + a.y * b.y + a.z * b.z
+cross a b = vec3 (a.y * b.z - a.z * b.y) (a.z * b.x - a.x * b.z) (a.x * b.y - a.y * b.x)
+length3 a = m.sqrt (dot3 a a)
+lengthSq3 a = dot3 a a
+distance3 a b = length3 (sub3 a b)
+normalize3 a = _norm3 a (length3 a)
+_norm3 a l = if (l == 0) a (vec3 (a.x / l) (a.y / l) (a.z / l))
+angleBetween3 a b = m.atan2 (length3 (cross a b)) (dot3 a b)
+lerp3 t a b = vec3 (a.x + t * (b.x - a.x)) (a.y + t * (b.y - a.y)) (a.z + t * (b.z - a.z))
+project3 a b = scale3 (dot3 a b / (dot3 b b + 0.0)) b
+reflect3 a n = sub3 a (scale3 (2 * dot3 a n) n)
+-- Rotate about a unit axis by r radians (Rodrigues' formula)
+rotateAxis axis r a = _rodrigues axis a (m.cos r) (m.sin r)
+_rodrigues k a c s = add3 (add3 (scale3 c a) (scale3 s (cross k a))) (scale3 (dot3 k a * (1 - c)) k)
+
+-- ── n dimensions (lists) ─────────────────────────────────────────
+
+-- Element-wise operations on equal-length lists
+_zipWith f as bs = _zw f as bs []
+_zw f as bs acc = as ->
+  [] = acc
+  [a, ...ra] = _zwB f a ra bs acc
+_zwB f a ra bs acc = bs ->
+  [] = acc
+  [b, ...rb] = _zw f ra rb (push acc (f a b))
+
+add as bs = _zipWith (\a b -> a + b) as bs
+sub as bs = _zipWith (\a b -> a - b) as bs
+mul as bs = _zipWith (\a b -> a * b) as bs
+scale k as = map (\a -> k * a) as
+dot as bs = sum (mul as bs)
+norm as = m.sqrt (dot as as)
+distanceN as bs = norm (sub as bs)
+normalizeN as = _normN as (norm as)
+_normN as l = if (l == 0) as (map (\a -> a / l) as)
+-- Cosine similarity: dot product of the normalized vectors (0 for a zero
+-- vector)
+cosine as bs = _cosine (dot as bs) (norm as * norm bs)
+_cosine d n = if (n == 0) 0.0 (d / n)
+-- The component-wise mean of a non-empty list of vectors
+centroid vs = scale (1.0 / len vs) (fold (\acc v -> add acc v) (default [] (head vs)) (drop 1 vs))
+
+_abs x = if (x < 0) (0 - x) x

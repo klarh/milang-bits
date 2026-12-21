@@ -39,7 +39,6 @@ step_state tbl acc event = \
 step m event = setField m "state" (step_state m.table m.state event)
 
 -- Run: apply sequence of events (invalid events are skipped)
--- Uses string-only fold to avoid nested-fold bug
 run_state tbl initial events = fold (step_state tbl) initial events
 run m events = setField m "state" (run_state m.table m.state events)
 

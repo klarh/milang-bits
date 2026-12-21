@@ -1,0 +1,116 @@
+-- logging: leveled, structured log lines
+--
+-- A logger is a record holding a minimum level and a sink: any function
+-- that takes a line of text, such as world.io.eprintln. It needs only the
+-- capability it writes to, not all of world. Messages below the level are
+-- dropped without being formatted.
+--
+--   log = import "logging/logging.mi"
+--   main world =
+--     lg = log.stderr world.io log.levels.info
+--     log.info lg "starting"                    -- INFO starting
+--     db = log.named "db" lg
+--     log.warnWith db "slow query" [log.kv "ms" 812, log.kv "table" "users"]
+--                                               -- WARN [db] slow query ms=812 table=users
+--     log.debug lg "not shown"
+--     timed = log.withClock world.time lg       -- lines start with an ISO time
+--     log.error (log.json timed) "failed"       -- {"time":"...","level":"ERROR","msg":"failed"}
+--
+-- Logging calls return the sink's result (0 when nothing is written), so
+-- they can be written as statements.
+
+j = import "../json/json.mi"
+dt = import "../datetime/datetime.mi"
+
+-- Levels (any Int works; higher is more severe)
+levels = {debug = 10; info = 20; warn = 30; error = 40; off = 1000}
+_Debug = levels.debug
+_Info = levels.info
+_Warn = levels.warn
+_Error = levels.error
+_Off = levels.off
+
+levelName n = \
+  if (n >= _Error) "ERROR" \
+  (if (n >= _Warn) "WARN" \
+  (if (n >= _Info) "INFO" "DEBUG"))
+
+-- A level from its name (case-insensitive), e.g. from an environment
+-- variable; d when the name is not recognised
+levelFromName d s = _levelFrom d (toUpper (trim s))
+_levelFrom d s = \
+  if (s == "DEBUG") _Debug \
+  (if (s == "INFO") _Info \
+  (if (s == "WARN" || s == "WARNING") _Warn \
+  (if (s == "ERROR") _Error \
+  (if (s == "OFF" || s == "NONE") _Off d))))
+
+-- ── Loggers ──────────────────────────────────────────────────────
+
+-- A logger writing lines with sink (a function Str -> anything)
+new sink level = {sink = sink; level = level; name = ""; fields = []; clock = Nothing; format = 0}
+
+-- Loggers for the console (pass world.io)
+stderr io level = new (\line -> io.eprintln line) level
+stdout io level = new (\line -> io.println line) level
+
+-- A logger appending to a file (pass world.fs.write, or world.fs)
+file fsWrite path level = new (\line -> fsWrite.append path (line + "\n")) level
+
+-- Variations of a logger
+withLevel level lg = lg <- {level = level}
+-- A component name, shown as [name]; nested names join with "."
+named name lg = lg <- {name = if (lg.name == "") name (lg.name + "." + name)}
+-- Fields added to every line
+withFields fs lg = lg <- {fields = concat lg.fields fs}
+-- Start each line with the UTC time (pass world.time)
+withClock time lg = lg <- {clock = Just time}
+-- One JSON object per line instead of text
+json lg = lg <- {format = 1}
+
+enabled level lg = level >= lg.level
+
+-- A key-value field; the value may be any value
+kv key val = {key = key; val = val}
+
+-- ── Logging ──────────────────────────────────────────────────────
+
+-- The sink's result, or 0 when the level is below the logger's
+logWith level lg msg fields = if (level >= lg.level) (lg.sink (_line lg level msg fields)) 0
+
+log level lg msg = logWith level lg msg []
+debug lg msg = logWith _Debug lg msg []
+info lg msg = logWith _Info lg msg []
+warn lg msg = logWith _Warn lg msg []
+error lg msg = logWith _Error lg msg []
+debugWith lg msg fields = logWith _Debug lg msg fields
+infoWith lg msg fields = logWith _Info lg msg fields
+warnWith lg msg fields = logWith _Warn lg msg fields
+errorWith lg msg fields = logWith _Error lg msg fields
+
+-- ── Formatting ───────────────────────────────────────────────────
+
+-- The line a logger would write (without checking the level)
+format lg level msg fields = _line lg level msg fields
+
+_line lg level msg fields = _lineAll lg level msg (concat lg.fields fields)
+_lineAll lg level msg fields = if (lg.format == 1) (_jsonLine lg level msg fields) (_textLine lg level msg fields)
+
+_time lg = lg.clock ->
+  Nothing = ""
+  Just = dt.toIso (dt.fromUnix (floor (lg.clock.val.now 0)))
+
+-- TIME LEVEL [name] message key=value ...
+_textLine lg level msg fields = join " " (filter (\p -> p /= "") [_time lg, levelName level, _bracket lg.name, msg, _textFields fields])
+_bracket name = if (name == "") "" ("[" + name + "]")
+_textFields fields = join " " (map (\f -> f.key + "=" + _textVal f.val) fields)
+-- Strings with spaces, quotes or = are quoted
+_textVal v = _quoteIf (_str v)
+_quoteIf s = if (s == "" || indexOf s " " >= 0 || indexOf s "\"" >= 0 || indexOf s "=" >= 0) (j.quote s) s
+_str v = if (typeOf v == "Str") v (toString v)
+
+-- Built as text: only field values go through the general JSON encoder
+_jsonLine lg level msg fields = "{" + join "," (concat (_jsonHead lg level msg) (map (\f -> j.quote f.key + ":" + j.encode f.val) fields)) + "}"
+_jsonHead lg level msg = concat (_jsonTime (_time lg)) (concat (_jsonName lg.name) ["\"level\":\"" + levelName level + "\"", "\"msg\":" + j.quote msg])
+_jsonTime time = if (time == "") [] ["\"time\":\"" + time + "\""]
+_jsonName name = if (name == "") [] ["\"logger\":" + j.quote name]

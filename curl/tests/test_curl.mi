@@ -1,0 +1,41 @@
+http = import "../curl.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+bodyOr r = r ->
+  Ok = r.value.body
+  Err = "ERR " + r.msg
+failed r = r ->
+  Ok = 0
+  Err = 1
+
+main world =
+  -- A local file, fetched through a file:// URL (no network needed)
+  world.fs.write.file "_curl_test.txt" ("hello from curl\n" + fromByte 0 + "bytes")
+  url = default "" (http.fileUrl "_curl_test.txt")
+  check "fileUrl" (t.ok (startsWith url "file:///" && endsWith url "/_curl_test.txt")) world
+  check "get file" (t.eq (bodyOr (http.get url)) ("hello from curl\n" + fromByte 0 + "bytes")) world
+  check "bodyOf file" (t.eq (bodyOr (http.get url)) (bodyOr (http.get url))) world
+  check "fileUrl missing" (t.eq (http.fileUrl "no/such/file") Nothing) world
+  check "missing file" (t.ok (startsWith (bodyOr (http.get (url + "-missing"))) "ERR ")) world
+  world.fs.write.remove "_curl_test.txt"
+
+  -- Nothing listens on port 9 (discard) on localhost
+  refused = http.send (http.request "http://127.0.0.1:9/" <- {timeout = 5})
+  check "connection refused" (t.eq (failed refused) 1) world
+  check "bad scheme" (t.eq (failed (http.get "nope://x")) 1) world
+
+  check "escape" (t.eq (http.escape "a b&c=d/é") "a%20b%26c%3Dd%2F%C3%A9") world
+  check "unescape" (t.eq (http.unescape "a%20b%26c%3Dd%2F%C3%A9") "a b&c=d/é") world
+  check "query" (t.eq (http.query [({key = "q"; val = "milang lang"}), ({key = "n"; val = "1"})]) "q=milang%20lang&n=1") world
+
+  resp = {status = 200; headers = [({name = "Content-Type"; value = "text/plain"})]; body = ""; url = ""}
+  check "header lookup" (t.eq (http.header "content-type" resp) (Just "text/plain")) world
+  check "header missing" (t.eq (http.header "x-nope" resp) Nothing) world
+  check "isSuccess" (t.eq [http.isSuccess resp, http.isSuccess (resp <- {status = 404})] [1, 0]) world
+  check "version" (t.ok (startsWith http.version "libcurl/")) world
+  0
+
+{startsWith; endsWith} = import "std/string"

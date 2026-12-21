@@ -1,0 +1,130 @@
+-- map: persistent ordered maps (balanced AVL trees)
+--
+-- Keys are any values ordered by < (Ints, Floats, Strings); entries are kept
+-- in key order. Every operation returns a new map; lookups and updates take
+-- O(log n).
+--
+--   m = import "map/map.mi"
+--   ages = m.fromList [{key = "ann"; val = 31}, {key = "bob"; val = 27}]
+--   m.lookup "bob" ages             -- Just 27
+--   m.keys (m.insert "cy" 40 ages)  -- ["ann", "bob", "cy"]
+
+Tree = {Leaf; Node key val left right height}
+
+-- The empty map
+empty = Leaf
+
+height t = t ->
+  Leaf = 0
+  Node = t.height
+
+-- Heights are passed as parameters so each is computed once (the compiler
+-- binds a parameter used several times instead of copying its argument).
+_mk k v l r = _mkh k v l r (height l) (height r)
+_mkh k v l r hl hr = Node k v l r (1 + (if (hl > hr) hl hr))
+
+_rotr t = _rotr2 t t.left
+_rotr2 t lt = _mk lt.key lt.val lt.left (_mk t.key t.val lt.right t.right)
+_rotl t = _rotl2 t t.right
+_rotl2 t rt = _mk rt.key rt.val (_mk t.key t.val t.left rt.left) rt.right
+
+_balance k v l r = _balh k v l r (height l) (height r)
+_balh k v l r hl hr = \
+  if (hl > hr + 1) (_fixLeft k v l r) \
+  (if (hr > hl + 1) (_fixRight k v l r) (_mkh k v l r hl hr))
+_fixLeft k v l r = \
+  if (height l.left >= height l.right) (_rotr (_mk k v l r)) \
+  (_rotr (_mk k v (_rotl l) r))
+_fixRight k v l r = \
+  if (height r.right >= height r.left) (_rotl (_mk k v l r)) \
+  (_rotl (_mk k v l (_rotr r)))
+
+-- A map with one entry
+singleton k v = _mk k v Leaf Leaf
+
+-- Number of entries
+size t = t ->
+  Leaf = 0
+  Node = 1 + size t.left + size t.right
+
+isEmpty t = t ->
+  Leaf = 1
+  Node = 0
+
+-- Add or replace the entry for k
+insert k v t = insertWith (\new _ -> new) k v t
+
+-- Add the entry for k, combining with an existing value: f new old
+insertWith f k v t = t ->
+  Leaf = singleton k v
+  Node = if (k < t.key) (_balance t.key t.val (insertWith f k v t.left) t.right) \
+         (if (t.key < k) (_balance t.key t.val t.left (insertWith f k v t.right)) \
+         (Node k (f v t.val) t.left t.right t.height))
+
+-- The value for k: Just v or Nothing
+lookup k t = t ->
+  Leaf = Nothing
+  Node = if (k < t.key) (lookup k t.left) (if (t.key < k) (lookup k t.right) (Just t.val))
+
+-- The value for k, or d when there is none
+findWithDefault d k t = default d (lookup k t)
+
+member k t = t ->
+  Leaf = 0
+  Node = if (k < t.key) (member k t.left) (if (t.key < k) (member k t.right) 1)
+
+-- Apply f to the value for k, if there is one
+adjust f k t = t ->
+  Leaf = Leaf
+  Node = if (k < t.key) (Node t.key t.val (adjust f k t.left) t.right t.height) \
+         (if (t.key < k) (Node t.key t.val t.left (adjust f k t.right) t.height) \
+         (Node t.key (f t.val) t.left t.right t.height))
+
+-- The smallest entry {key; val}, or Nothing
+minEntry t = t ->
+  Leaf = Nothing
+  Node = if (isEmpty t.left) (Just ({key = t.key; val = t.val})) (minEntry t.left)
+
+-- The largest entry {key; val}, or Nothing
+maxEntry t = t ->
+  Leaf = Nothing
+  Node = if (isEmpty t.right) (Just ({key = t.key; val = t.val})) (maxEntry t.right)
+
+_removeMin t = if (isEmpty t.left) t.right (_balance t.key t.val (_removeMin t.left) t.right)
+
+_join l r = if (isEmpty r) l (_joinMin l r (default ({key = 0; val = 0}) (minEntry r)))
+_joinMin l r m = _balance m.key m.val l (_removeMin r)
+
+-- Remove the entry for k (no change when there is none)
+delete k t = t ->
+  Leaf = Leaf
+  Node = if (k < t.key) (_balance t.key t.val (delete k t.left) t.right) \
+         (if (t.key < k) (_balance t.key t.val t.left (delete k t.right)) \
+         (_join t.left t.right))
+
+-- Fold over entries in key order: f acc key val
+foldWithKey f acc t = t ->
+  Leaf = acc
+  Node = foldWithKey f (f (foldWithKey f acc t.left) t.key t.val) t.right
+
+-- Entries in key order, as {key; val} records
+toList t = foldWithKey (\acc k v -> push acc ({key = k; val = v})) [] t
+keys t = foldWithKey (\acc k _ -> push acc k) [] t
+values t = foldWithKey (\acc _ v -> push acc v) [] t
+
+-- Build a map from {key; val} records (later entries win)
+fromList entries = fold (\acc e -> insert e.key e.val acc) Leaf entries
+
+-- Apply f to every value
+mapValues f t = t ->
+  Leaf = Leaf
+  Node = Node t.key (f t.val) (mapValues f t.left) (mapValues f t.right) t.height
+
+-- Keep the entries where pred key val is true
+filterWithKey pred t = foldWithKey (\acc k v -> if (pred k v) (insert k v acc) acc) Leaf t
+
+-- All entries of both maps; on a shared key the value from a wins
+union a b = foldWithKey (\acc k v -> insert k v acc) b a
+
+-- Combine shared keys with f: f valueA valueB
+unionWith f a b = foldWithKey (\acc k v -> insertWith (\new old -> f new old) k v acc) b a

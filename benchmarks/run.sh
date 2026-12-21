@@ -2,8 +2,8 @@
 # Benchmark runner: milang vs Python
 # Usage: ./run.sh [milang_binary]
 #
-# milang compiles to C which embeds an AST interpreter, so "milang (run)"
-# includes compile+link+interpret and "milang (bin)" is interpret only.
+# milang compiles to native C, so "milang (run)" includes compile+link+run
+# and "milang (bin)" is the pre-compiled binary only.
 
 MILANG="${1:-../milang}"
 cd "$(dirname "$0")"

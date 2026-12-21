@@ -1,0 +1,53 @@
+r = import "../random.mi"
+t = import "../../testing/testing.mi"
+{sort; nub} = import "std/list"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- Count of each value 0..k-1 in xs
+counts k xs = map (\v -> len (filter (\x -> x == v) xs)) (range 0 k)
+all_between lo hi xs = len (filter (\x -> x < lo || x > hi) xs) == 0
+
+main world =
+  g = r.seed 42
+  a = r.next g
+  b = r.next a.rng
+  check "deterministic" (t.eq (r.next (r.seed 42)).val a.val) world
+  check "sequence advances" (t.ok (a.val /= b.val)) world
+  check "32-bit range" (t.ok (a.val >= 0 && a.val < 4294967296 && b.val >= 0)) world
+  check "different seeds differ" (t.ok ((r.next (r.seed 1)).val /= (r.next (r.seed 2)).val)) world
+
+  rolls = (r.ints 600 1 6 g).val
+  check "ints count" (t.eq (len rolls) 600) world
+  check "ints in range" (t.ok (all_between 1 6 rolls)) world
+  check "ints cover range" (t.eq (sort (nub rolls)) [1, 2, 3, 4, 5, 6]) world
+  check "ints roughly uniform" (t.ok (len (filter (\c -> c < 60 || c > 140) (counts 7 (map (\x -> x) rolls))) <= 1)) world
+
+  fs = (r.replicate 200 r.float g).val
+  check "float in [0, 1)" (t.ok (len (filter (\x -> x < 0.0 || x >= 1.0) fs) == 0)) world
+  check "float mean near 0.5" (t.ok (sum fs / 200.0 > 0.4 && sum fs / 200.0 < 0.6)) world
+  check "floatIn" (t.ok (all_between 2.0 3.0 (r.replicate 50 (r.floatIn 2.0 3.0) g).val)) world
+
+  bs = (r.replicate 400 r.bool g).val
+  check "bool values" (t.eq (sort (nub bs)) [0, 1]) world
+  check "bool balanced" (t.ok (sum bs > 150 && sum bs < 250)) world
+  check "chance 0 and 1" (t.eq [(r.chance 0.0 g).val, (r.chance 1.0 g).val] [0, 1]) world
+
+  s = r.split g
+  check "split streams differ" (t.ok ((r.next s.left).val /= (r.next s.right).val)) world
+  check "split deterministic" (t.eq (r.next (r.split (r.seed 42)).left).val (r.next s.left).val) world
+
+  xs = [1, 2, 3, 4, 5, 6, 7, 8]
+  sh = (r.shuffle xs g).val
+  check "shuffle is a permutation" (t.eq (sort sh) xs) world
+  check "shuffle changes order" (t.ok (toString sh /= toString xs)) world
+  check "sample size and distinct" (t.eq (len (nub (r.sample 3 xs g).val)) 3) world
+  check "pick member" (t.ok (len (filter (\x -> Just x == (r.pick xs g).val) xs) == 1)) world
+  check "pick empty" (t.eq (r.pick [] g).val Nothing) world
+  ws = (r.replicate 400 (r.weighted [1, 3]) g).val
+  check "weighted bias" (t.ok (sum ws > 250 && sum ws < 350)) world
+
+  n = (r.next (r.fromWorld world)).val
+  check "fromWorld" (t.ok (n >= 0 && n < 4294967296)) world
+  0

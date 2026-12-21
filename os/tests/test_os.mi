@@ -1,0 +1,50 @@
+os = import "../os.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- A fake environment for the env helpers
+env name = \
+  if (name == "HOME") (Just "/home/ann") \
+  (if (name == "PORT") (Just " 8081 ") \
+  (if (name == "DEBUG") (Just "Yes") \
+  (if (name == "BAD") (Just "x1") Nothing)))
+
+status r = r ->
+  Ok = "ok"
+  Err = "ERR"
+
+main world =
+  check "getEnvOr" (t.eq [os.getEnvOr env "HOME" "?", os.getEnvOr env "NOPE" "?"] ["/home/ann", "?"]) world
+  check "envInt" (t.eq [os.envInt env "PORT" 80, os.envInt env "BAD" 80, os.envInt env "NOPE" 80] [8081, 80, 80]) world
+  check "envFlag" (t.eq [os.envFlag env "DEBUG", os.envFlag env "PORT", os.envFlag env "NOPE"] [1, 0, 0]) world
+  check "expandVars" (t.eq (os.expandVars env "$HOME/x and ${HOME}y $NOPE. $$5 $ end") "/home/ann/x and /home/anny . $5 $ end") world
+  check "expandVars unclosed" (t.eq (os.expandVars env "a${HOME") "a${HOME") world
+  check "real env" (t.ok (len (os.getEnvOr world.getEnv "PATH" "") > 0)) world
+
+  base = os.okOr "" (os.tempDir world.random world.fs.write "." "_os_test_")
+  check "tempDir" (t.ok (os.isDir world.fs.read base)) world
+  world.fs.write.mkdir (base + "/sub/deep")
+  world.fs.write.file (base + "/a.mi") "a"
+  world.fs.write.file (base + "/b.txt") ("bytes" + fromByte 0 + "!")
+  world.fs.write.file (base + "/sub/c.mi") "c"
+  world.fs.write.file (base + "/sub/deep/d.mi") "d"
+  n = len base + 1
+  rel ps = map (\p -> slice p n (len p)) ps
+  check "walk" (t.eq (rel (os.okOr [] (os.walk world.fs.read base))) ["a.mi", "b.txt", "sub", "sub/c.mi", "sub/deep", "sub/deep/d.mi"]) world
+  check "findFiles" (t.eq (rel (os.okOr [] (os.findFiles world.fs.read base ".mi"))) ["a.mi", "sub/c.mi", "sub/deep/d.mi"]) world
+  check "walk missing" (t.eq (status (os.walk world.fs.read (base + "/nope"))) "ERR") world
+  check "isFile" (t.eq [os.isFile world.fs.read (base + "/a.mi"), os.isFile world.fs.read (base + "/sub"), os.isDir world.fs.read (base + "/a.mi")] [1, 0, 0]) world
+  check "fileSize" (t.eq [os.fileSize world.fs.read (base + "/b.txt"), os.fileSize world.fs.read (base + "/nope")] [Just 7, Nothing]) world
+  check "copyFile" (t.eq (status (os.copyFile world.fs (base + "/b.txt") (base + "/sub/b2.txt"))) "ok") world
+  check "copy is exact" (t.eq (os.okOr "" (world.fs.read.file (base + "/sub/b2.txt"))) ("bytes" + fromByte 0 + "!")) world
+  check "copy missing" (t.eq (status (os.copyFile world.fs (base + "/nope") (base + "/x"))) "ERR") world
+  check "removeTree" (t.eq (status (os.removeTree world.fs base)) "ok") world
+  check "removed" (t.eq (world.fs.read.exists base) 0) world
+
+  check "execLines" (t.eq (os.execLines world.process "printf" ["a\\nb c\\n"]) (Ok ["a", "b c"])) world
+  check "exec failure" (t.eq (status (os.exec world.process "false" [])) "ERR") world
+  check "which" (t.ok (os.which world.process "sh" /= Nothing)) world
+  check "which missing" (t.eq (os.which world.process "no-such-program-xyz") Nothing) world
+  0

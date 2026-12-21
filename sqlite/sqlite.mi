@@ -1,0 +1,141 @@
+-- sqlite: SQLite databases (links libsqlite3)
+--
+-- Values going in and out of SQL are Sql values:
+--   Sql = {SqlNull; SqlInt v; SqlFloat v; SqlText v; SqlBlob v}
+-- (a blob is a milang string of raw bytes). Parameters are bound to ?
+-- placeholders in order, so values never need escaping.
+--
+--   s = import "sqlite/sqlite.mi"
+--   use db =
+--     s.exec db "CREATE TABLE t (name TEXT, n INTEGER)"
+--     s.run db "INSERT INTO t VALUES (?, ?)" [s.SqlText "ann", s.SqlInt 3]
+--     s.query db "SELECT name, n FROM t WHERE n > ?" [s.SqlInt 1]
+--   report r = r ->
+--     Ok = map (map s.show) r.value.rows   -- [["ann", "3"]]
+--     Err = r.msg
+--   main world = world.io.println (report (s.andThen use (s.open ":memory:")))
+--
+-- Every operation returns Ok value or Err msg. Statements written one after
+-- another in a function body run in that order; a query reads its whole
+-- result before returning. Note that C calls are outside milang's capability
+-- model: code that can import this module can read and write any database
+-- file the process can (see --no-ffi / --no-remote-ffi).
+
+Sql = {SqlNull; SqlInt v; SqlFloat v; SqlText v; SqlBlob v}
+
+-- C strings come back as Maybe (Nothing for NULL)
+_s m = default "" m
+
+_c = import' "sqlite_ffi.h" ({src = "sqlite_ffi.c"; flags = "-lsqlite3"})
+
+-- Open a database file (created if missing); ":memory:" for a private
+-- in-memory one. Ok db or Err msg. The connection is closed when the
+-- handle is garbage collected, or explicitly with close.
+open path = _open (gc_manage (_c.mis_open path) _c.mis_free_db)
+_open db = if (_c.mis_open_ok db) (Ok db) (Err (_s (_c.mis_errmsg db)))
+
+close db = _c.mis_close db
+
+-- Run one or more statements without parameters. Ok 0 or Err msg.
+exec db sql = if (_c.mis_exec db sql == 0) (Ok 0) (Err (_s (_c.mis_errmsg db)))
+
+-- Run one statement with parameters, discarding any rows. Ok n, where n is
+-- the number of rows changed, or Err msg.
+run db sql params = _run db (query db sql params)
+_run db r = r ->
+  Ok = Ok (_c.mis_changes db)
+  Err = r
+
+-- The rowid of the most recent INSERT
+lastInsertRowid db = _c.mis_last_rowid db
+
+-- Run a query: Ok {columns; rows}, rows being lists of Sql values. The
+-- whole result is read into memory.
+query db sql params = _query (gc_manage (_c.mis_prepare db sql) _c.mis_free_stmt) params
+_query st params = \
+  if (_c.mis_failed st) (Err (_s (_c.mis_error st))) \
+  (_fetch st (_bindAll st params))
+_fetch st bad = if (bad > 0) (Err (_s (_c.mis_error st))) (_fetched st (_c.mis_fetch_all st))
+_fetched st rc = if (rc /= 0) (Err (_s (_c.mis_error st))) (Ok (_result st (_c.mis_ncols st)))
+_result st nc = {columns = map (\c -> _s (_c.mis_col_name st c)) (range 0 nc); rows = map (\r -> _row st r nc) (range 0 (_c.mis_nrows st))}
+_row st r nc = map (\c -> _cell st r c (_c.mis_cell_type st r c)) (range 0 nc)
+_cell st r c ty = \
+  if (ty == 1) (SqlInt (_c.mis_cell_int st r c)) \
+  (if (ty == 2) (SqlFloat (_c.mis_cell_double st r c)) \
+  (if (ty == 3) (SqlText (_s (_c.mis_cell_text st r c))) \
+  (if (ty == 4) (SqlBlob (_blob st r c)) SqlNull)))
+_blob st r c = join "" (map (\k -> fromByte (_c.mis_cell_byte st r c k)) (range 0 (_c.mis_cell_len st r c)))
+
+-- Bind every parameter (to ?1, ?2, ...); the number that failed
+_bindAll st params = (fold (\acc p -> _bindNext st acc p) ({i = 1; bad = 0}) params).bad
+_bindNext st acc p = {i = acc.i + 1; bad = acc.bad + (if (_bind st acc.i p == 0) 0 1)}
+_bind st i p = p ->
+  SqlNull = _c.mis_bind_null st i
+  SqlInt = _c.mis_bind_int st i p.v
+  SqlFloat = _c.mis_bind_double st i p.v
+  SqlText = _c.mis_bind_text st i p.v (len p.v)
+  SqlBlob = _c.mis_bind_blob st i p.v (len p.v)
+
+-- ── Results ──────────────────────────────────────────────────────
+
+-- The rows of a query result, or d on error
+rowsOr d r = r ->
+  Ok = r.value.rows
+  Err = d
+
+-- Rows as records keyed by column name
+records res = map (\row -> _toRecord res.columns row) res.rows
+_toRecord cols row = (fold (\acc c -> {rec = setField acc.rec c (default SqlNull (head acc.rest)); rest = drop 1 acc.rest}) ({rec = {}; rest = row}) cols).rec
+
+-- Ok-chaining: f r.value when r is Ok, else r unchanged
+andThen f r = r ->
+  Ok = f r.value
+  Err = r
+
+-- The value of an Ok result, or d on error
+valueOr d r = r ->
+  Ok = r.value
+  Err = d
+
+-- Plain milang values from Sql values (with a default for other kinds)
+asInt d v = v ->
+  SqlInt = v.v
+  SqlFloat = floor v.v
+  _ = d
+asFloat d v = v ->
+  SqlFloat = v.v
+  SqlInt = v.v + 0.0
+  _ = d
+asText d v = v ->
+  SqlText = v.v
+  SqlBlob = v.v
+  SqlInt = toString v.v
+  SqlFloat = toString v.v
+  _ = d
+isNull v = v ->
+  SqlNull = 1
+  _ = 0
+
+-- A readable form of an Sql value (for printing)
+show v = v ->
+  SqlNull = "NULL"
+  SqlInt = toString v.v
+  SqlFloat = toString v.v
+  SqlText = v.v
+  SqlBlob = "<blob " + toString (len v.v) + " bytes>"
+
+-- Run f db inside a transaction: commit when it returns Ok, roll back on
+-- Err. Returns f's result (or the BEGIN / COMMIT error).
+transaction db f = _txn db f (exec db "BEGIN")
+_txn db f begun = begun ->
+  Ok = _txnEnd db (f db)
+  Err = begun
+_txnEnd db r = r ->
+  Ok = _committed r (exec db "COMMIT")
+  Err = _rolledBack r (exec db "ROLLBACK")
+_committed r c = c ->
+  Ok = r
+  Err = c
+_rolledBack r c = c ->
+  Ok = r
+  Err = r

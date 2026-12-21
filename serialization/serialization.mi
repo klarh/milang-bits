@@ -5,9 +5,8 @@
 -- CSV:  parse_csv, parse_dsv, parse_csv_table, format_row, format_csv
 -- INI:  parse_ini (key=value with # comments)
 --
--- Note: JSON serialization handles flat (non-nested) values only.
--- Nested records/lists require recursive serialization which is not
--- supported due to milang's module import constraints.
+-- JSON here covers flat values only; for nested values and parsing JSON,
+-- use json/json.mi.
 
 {startsWith} = import "std/string"
 
@@ -65,25 +64,23 @@ ja_seed = {out = ""; first = 1}
 -- Serialize flat list to JSON array string
 to_json_array xs = "[" + get_out (fold ja_step ja_seed xs) + "]"
 
--- CSV: parse into list of rows (list of field lists)
-parse_csv text = map (\row -> split row ",") (split text "\n")
+-- CSV (RFC 4180, via csv/csv.mi: quoted fields, "" escapes, CRLF):
+-- parse into a list of rows (lists of fields)
+parse_csv text = _csv.parse text
 
--- DSV: parse with custom delimiter
-parse_dsv delim text = map (\row -> split row delim) (split text "\n")
+-- DSV: parse with a custom single-character delimiter
+parse_dsv delim text = _csv.parseWith delim text
 
 -- CSV with header: returns {headers; rows}
-csv_table_step acc line_text = \
-  if (acc.first == 1) \
-    (setField (setField acc "first" 0) "headers" (split line_text ",")) \
-    (setField acc "rows" (push acc.rows (split line_text ",")))
-csv_table_seed = {headers = []; rows = []; first = 1}
-parse_csv_table text = fold csv_table_step csv_table_seed (split text "\n")
+parse_csv_table text = _csv.table text
 
--- Format a list as CSV row
-format_row xs = join "," (map toString xs)
+-- Format a list as a CSV row (fields quoted where needed)
+format_row xs = _csv.formatRow xs
 
 -- Format list of rows as CSV string
 format_csv rows = join "\n" (map format_row rows)
+
+_csv = import "../csv/csv.mi"
 
 -- INI/config parser (key=value, # comments, blank lines skipped)
 has_char s ch = indexOf s ch >= 0

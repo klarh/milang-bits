@@ -1,0 +1,56 @@
+d = import "../datetime.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+iso r = _iso r
+_iso r = r ->
+  Ok = d.toIso r.value
+  Err = "ERR " + r.msg
+
+main world =
+  check "epoch" (t.eq (d.toIso (d.fromUnix 0)) "1970-01-01T00:00:00Z") world
+  check "fromUnix" (t.eq (d.toIso (d.fromUnix 1700000000)) "2023-11-14T22:13:20Z") world
+  check "before epoch" (t.eq (d.toIso (d.fromUnix (0 - 1))) "1969-12-31T23:59:59Z") world
+  check "far past" (t.eq (d.toIso (d.fromUnix (0 - 2208988800))) "1900-01-01T00:00:00Z") world
+  check "leap day" (t.eq (d.toIso (d.fromUnix 951782400)) "2000-02-29T00:00:00Z") world
+  check "toUnix roundtrip" (t.eq (d.toUnix (d.fromUnix 1234567890)) 1234567890) world
+  check "toUnix date" (t.eq (d.toUnix (d.date 2038 1 19)) 2147472000) world
+  check "fractional seconds" (t.eq (d.fromUnix 61.5).second 1.5) world
+
+  check "leap years" (t.eq (map d.isLeapYear [1900, 2000, 2023, 2024]) [0, 1, 0, 1]) world
+  check "days in month" (t.eq (map (d.daysInMonth 2024) [1, 2, 4, 12]) [31, 29, 30, 31]) world
+  check "weekday" (t.eq (d.weekdayName (d.date 2024 7 4)) "Thursday") world
+  check "weekday before epoch" (t.eq (d.weekdayName (d.date 1969 7 20)) "Sunday") world
+  check "day of year" (t.eq (d.dayOfYear (d.date 2024 12 31)) 366) world
+
+  x = d.datetime 2024 1 31 23 30 0
+  check "addMinutes rolls over" (t.eq (d.toIso (d.addMinutes 45 x)) "2024-02-01T00:15:00Z") world
+  check "addDays" (t.eq (d.toIsoDate (d.addDays 30 x)) "2024-03-01") world
+  check "addDays negative" (t.eq (d.toIsoDate (d.addDays (0 - 31) x)) "2023-12-31") world
+  check "addMonths clamps" (t.eq (d.toIsoDate (d.addMonths 1 x)) "2024-02-29") world
+  check "addMonths across years" (t.eq (d.toIsoDate (d.addMonths (0 - 13) x)) "2022-12-31") world
+  check "addYears from leap day" (t.eq (d.toIsoDate (d.addYears 1 (d.date 2024 2 29))) "2025-02-28") world
+  check "diffDays" (t.eq (d.diffDays (d.date 2024 3 1) (d.date 2024 2 1)) 29) world
+  check "before" (t.eq [d.before (d.date 2020 1 1) x, d.before x (d.date 2020 1 1)] [1, 0]) world
+
+  check "format" (t.eq (d.format "%a %d %b %Y, %H:%M:%S (%j) %%" x) "Wed 31 Jan 2024, 23:30:00 (031) %") world
+  check "format full names" (t.eq (d.format "%A %B %u" x) "Wednesday January 3") world
+
+  check "parse date" (t.eq (iso (d.parseIso "2024-02-29")) "2024-02-29T00:00:00Z") world
+  check "parse datetime" (t.eq (iso (d.parseIso "2024-02-29T12:34:56Z")) "2024-02-29T12:34:56Z") world
+  check "parse offset" (t.eq (iso (d.parseIso "2024-03-01T01:00:00+02:00")) "2024-02-29T23:00:00Z") world
+  check "parse negative offset" (t.eq (iso (d.parseIso "2024-02-29T23:00:00-05:30")) "2024-03-01T04:30:00Z") world
+  check "parse fraction" (t.eq (_frac (d.parseIso "2024-01-01T00:00:01.25Z")) 1.25) world
+  check "reject bad day" (t.eq (iso (d.parseIso "2023-02-29")) "ERR date out of range: 2023-02-29") world
+  check "reject garbage" (t.eq (iso (d.parseIso "yesterday")) "ERR bad date: yesterday") world
+  check "reject bad time" (t.eq (iso (d.parseIso "2024-01-01T25:00:00")) "ERR time out of range: 2024-01-01T25:00:00") world
+
+  n = d.now world
+  check "now is recent" (t.ok (n.year >= 2024)) world
+  0
+
+_frac r = r ->
+  Ok = r.value.second
+  Err = 0 - 1

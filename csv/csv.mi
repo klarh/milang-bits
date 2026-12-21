@@ -1,0 +1,80 @@
+-- csv: RFC 4180 CSV reading and writing
+--
+-- Fields may be quoted with double quotes; a quoted field can hold the
+-- delimiter, newlines and doubled quotes (""). Lines may end in \n or \r\n.
+-- A final newline does not produce an empty row. Parsing is lenient: an
+-- unterminated quote runs to the end of the input, and text after a closing
+-- quote is kept.
+--
+--   c = import "csv/csv.mi"
+--   c.parse "name,note\nann,\"likes \"\"tea\"\", cake\"\n"
+--     -- [["name", "note"], ["ann", "likes \"tea\", cake"]]
+--   c.records "name,age\nann,31"      -- [{name = "ann"; age = "31"}]
+--   c.format [["a", "b,c"], ["1", "2"]]  -- "a,\"b,c\"\n1,2\n"
+--
+-- Every field is a string; convert with toInt / toFloat as needed.
+
+-- Parse CSV text into rows (lists of fields)
+parse text = parseWith "," text
+
+-- Parse with another single-character delimiter (e.g. "\t" or ";")
+parseWith delim text = _finish (fold (\acc c -> _step delim acc c) _start (split text ""))
+
+-- Parser state: st 0 = in an unquoted field, 1 = inside quotes, 2 = just
+-- after a quote inside quotes; q = the current field was quoted
+_start = {rows = []; row = []; field = ""; st = 0; q = 0}
+
+_step delim acc c = \
+  if (acc.st == 1) (_inQuotes acc c) \
+  (if (acc.st == 2 && c == "\"") (acc <- {field = acc.field + "\""; st = 1}) \
+  (if (c == delim) (acc <- {row = push acc.row acc.field; field = ""; st = 0; q = 0}) \
+  (if (c == "\n") (_endRow acc) \
+  (if (c == "\r") acc \
+  (if (c == "\"" && acc.st == 0 && acc.field == "" && acc.q == 0) (acc <- {st = 1; q = 1}) \
+  (acc <- {field = acc.field + c; st = 0}))))))
+
+_inQuotes acc c = if (c == "\"") (acc <- {st = 2}) (acc <- {field = acc.field + c})
+
+_endRow acc = acc <- {rows = push acc.rows (push acc.row acc.field); row = []; field = ""; st = 0; q = 0}
+
+_finish acc = \
+  if (len acc.row > 0 || acc.field /= "" || acc.q == 1) (push acc.rows (push acc.row acc.field)) \
+  acc.rows
+
+-- The first row as headers and the rest as rows: {headers; rows}
+table text = _table (parse text)
+_table rows = {headers = default [] (head rows); rows = drop 1 rows}
+
+-- Rows as records keyed by the header row. Missing fields are "", extra
+-- fields are dropped.
+records text = _records (parse text)
+_records rows = _recordsOf (default [] (head rows)) (drop 1 rows)
+_recordsOf hs rows = map (\r -> _record hs r) rows
+_record hs r = (fold (\acc h -> _recField acc h) ({rec = {}; rest = r}) hs).rec
+_recField acc h = {rec = setField acc.rec h (default "" (head acc.rest)); rest = drop 1 acc.rest}
+
+-- Column i of every row ("" where a row is too short)
+column i rows = map (\r -> default "" (head (drop i r))) rows
+
+-- ── Writing ──────────────────────────────────────────────────────
+
+-- A field, quoted when it holds the delimiter, a quote, a newline or
+-- leading/trailing spaces
+quoteField delim s = if (_needsQuote delim s) ("\"" + replace s "\"" "\"\"" + "\"") s
+_needsQuote delim s = \
+  indexOf s delim >= 0 || indexOf s "\"" >= 0 || indexOf s "\n" >= 0 || indexOf s "\r" >= 0 \
+  || startsWith s " " || endsWith s " "
+
+{startsWith; endsWith} = import "std/string"
+
+-- One row (fields may be any values; non-strings go through toString)
+formatRow row = formatRowWith "," row
+formatRowWith delim row = join delim (map (\f -> quoteField delim (_str f)) row)
+_str f = if (typeOf f == "Str") f (toString f)
+
+-- Rows as CSV text, each row ending in \n
+format rows = formatWith "," rows
+formatWith delim rows = join "" (map (\r -> formatRowWith delim r + "\n") rows)
+
+-- Records as CSV with a header row, taking the columns from `fields`
+formatRecords fields recs = format (concat [fields] (map (\r -> map (\f -> default "" (getField r f)) fields) recs))

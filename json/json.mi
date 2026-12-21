@@ -1,0 +1,243 @@
+-- json: parse and write JSON (RFC 8259), including nested values
+--
+-- A JSON value is one of
+--   JNull | JBool b | JNum n | JStr s | JArr items | JObj entries
+-- where entries is a list of {key; val} records in document order.
+--
+--   j = import "json/json.mi"
+--   doc = j.parse "{\"name\": \"milang\", \"tags\": [\"fp\", \"small\"]}"
+--   doc -> Ok = j.stringify (default j.JNull (j.get "tags" doc.value))
+--   -- "[\"fp\",\"small\"]"
+--   j.encode {name = "x"; sizes = [1, 2]}   -- "{\"name\":\"x\",\"sizes\":[1,2]}"
+--
+-- parse returns Ok value or Err msg (with the byte offset).
+
+{fromCodepoint} = import "std/string"
+
+Json = {JNull; JBool b; JNum n; JStr s; JArr items; JObj entries}
+
+-- ── Parsing ──────────────────────────────────────────────────────
+
+_ok v p = {ok = 1; val = v; pos = p; err = ""}
+_fail msg p = {ok = 0; val = JNull; pos = p; err = msg}
+
+_byte s i = default (0 - 1) (byteAt s i)
+_isWs b = b == 32 || b == 9 || b == 10 || b == 13
+_ws s i = if (_isWs (_byte s i)) (_ws s (i + 1)) i
+
+-- Parse a JSON document: Ok value, or Err "message at offset N"
+parse s = _finish s (_value s (_ws s 0))
+_finish s r = \
+  if (r.ok == 0) (Err (r.err + " at offset " + toString r.pos)) \
+  (if (_ws s r.pos < len s) (Err ("unexpected trailing data at offset " + toString (_ws s r.pos))) (Ok r.val))
+
+_value s i = _valueAt s i (_byte s i)
+_valueAt s i b = \
+  if (b == 123) (_object s (_ws s (i + 1))) \
+  (if (b == 91) (_array s (_ws s (i + 1))) \
+  (if (b == 34) (_strval s (i + 1)) \
+  (if (b == 116) (_lit s i "true" (JBool 1)) \
+  (if (b == 102) (_lit s i "false" (JBool 0)) \
+  (if (b == 110) (_lit s i "null" JNull) \
+  (if (b == 45 || (b >= 48 && b <= 57)) (_number s i) \
+  (if (b < 0) (_fail "unexpected end of input" i) (_fail "unexpected character" i))))))))
+
+_lit s i word v = if (slice s i (i + len word) == word) (_ok v (i + len word)) (_fail ("expected " + word) i)
+
+-- Numbers: -?digits(.digits)?([eE][+-]?digits)?
+_isDigit b = b >= 48 && b <= 57
+_digits s i = if (_isDigit (_byte s i)) (_digits s (i + 1)) i
+_number s i = _numInt s i (if (_byte s i == 45) (i + 1) i)
+_numInt s start i = if (_isDigit (_byte s i)) (_numFrac s start (_digits s i)) (_fail "expected digit" i)
+_numFrac s start i = \
+  if (_byte s i == 46) \
+    (if (_isDigit (_byte s (i + 1))) (_numExp s start (_digits s (i + 1)) 1) (_fail "expected digit after '.'" (i + 1))) \
+    (_numExp s start i 0)
+_numExp s start i isFloat = \
+  if (_byte s i == 101 || _byte s i == 69) \
+    (_numExp2 s start (if (_byte s (i + 1) == 43 || _byte s (i + 1) == 45) (i + 2) (i + 1))) \
+    (_numDone s start i isFloat)
+_numExp2 s start i = if (_isDigit (_byte s i)) (_numDone s start (_digits s i) 1) (_fail "expected exponent digits" i)
+_numDone s start i isFloat = _numConv (slice s start i) i isFloat
+_numConv text i isFloat = \
+  if (isFloat) (_numMaybe (toFloat text) i) (_numMaybe (toInt text) i)
+_numMaybe m i = m ->
+  Just = _ok (JNum m.val) i
+  Nothing = _fail "bad number" i
+
+-- Strings: plain runs are copied as slices; escapes are decoded
+_strval s i = _str s i i ""
+-- (self-recursive, so a long run of plain characters is a loop)
+_str s start i acc = \
+  if (_byte s i >= 32 && _byte s i /= 34 && _byte s i /= 92) (_str s start (i + 1) acc) \
+  (_strEnd s start i acc (_byte s i))
+_strEnd s start i acc b = \
+  if (b == 34) (_ok (JStr (acc + slice s start i)) (i + 1)) \
+  (if (b == 92) (_escape s (i + 1) (acc + slice s start i)) \
+  (if (b < 0) (_fail "unterminated string" i) (_fail "control character in string" i)))
+_escape s i acc = _escAt s i acc (_byte s i)
+_escAt s i acc b = \
+  if (b == 117) (_unicode s (i + 1) acc) \
+  (if (_escChar b == "") (_fail "bad escape" i) \
+  (_str s (i + 1) (i + 1) (acc + _escChar b)))
+_escChar b = \
+  if (b == 34) "\"" (if (b == 92) "\\" (if (b == 47) "/" \
+  (if (b == 98) (fromByte 8) (if (b == 102) (fromByte 12) \
+  (if (b == 110) "\n" (if (b == 114) "\r" (if (b == 116) "\t" "")))))))
+
+_hexVal b = \
+  if (b >= 48 && b <= 57) (b - 48) \
+  (if (b >= 97 && b <= 102) (b - 87) \
+  (if (b >= 65 && b <= 70) (b - 55) (0 - 1)))
+_hex4 s i = _hex4v (_hexVal (_byte s i)) (_hexVal (_byte s (i + 1))) (_hexVal (_byte s (i + 2))) (_hexVal (_byte s (i + 3)))
+_hex4v a b c d = if (a < 0 || b < 0 || c < 0 || d < 0) (0 - 1) (((a * 16 + b) * 16 + c) * 16 + d)
+
+-- \uXXXX, combining a UTF-16 surrogate pair into one code point
+_unicode s i acc = _unicode1 s i acc (_hex4 s i)
+_unicode1 s i acc cp = \
+  if (cp < 0) (_fail "bad \\u escape" i) \
+  (if (cp >= 55296 && cp <= 56319 && slice s (i + 4) (i + 6) == "\\u") \
+    (_surrogate s i acc cp (_hex4 s (i + 6))) \
+    (_str s (i + 4) (i + 4) (acc + fromCodepoint cp)))
+_surrogate s i acc hi lo = \
+  if (lo >= 56320 && lo <= 57343) \
+    (_str s (i + 10) (i + 10) (acc + fromCodepoint (65536 + (hi - 55296) * 1024 + (lo - 56320)))) \
+    (_str s (i + 4) (i + 4) (acc + fromCodepoint hi))
+
+-- Arrays and objects
+_array s i = if (_byte s i == 93) (_ok (JArr []) (i + 1)) (_arrItems s i [])
+_arrItems s i items = _arrNext s (_value s i) items
+_arrNext s r items = \
+  if (r.ok == 0) r \
+  (_arrSep s (_ws s r.pos) (push items r.val))
+_arrSep s i items = \
+  if (_byte s i == 44) (_arrItems s (_ws s (i + 1)) items) \
+  (if (_byte s i == 93) (_ok (JArr items) (i + 1)) (_fail "expected ',' or ']'" i))
+
+_object s i = if (_byte s i == 125) (_ok (JObj []) (i + 1)) (_objEntries s i [])
+_objEntries s i entries = \
+  if (_byte s i == 34) (_objKey s (_strval s (i + 1)) entries) (_fail "expected string key" i)
+_objKey s k entries = \
+  if (k.ok == 0) k \
+  (if (_byte s (_ws s k.pos) == 58) (_objVal s k.val.s (_value s (_ws s (_ws s k.pos + 1))) entries) \
+  (_fail "expected ':'" (_ws s k.pos)))
+_objVal s key r entries = \
+  if (r.ok == 0) r \
+  (_objSep s (_ws s r.pos) (push entries ({key = key; val = r.val})))
+_objSep s i entries = \
+  if (_byte s i == 44) (_objEntries s (_ws s (i + 1)) entries) \
+  (if (_byte s i == 125) (_ok (JObj entries) (i + 1)) (_fail "expected ',' or '}'" i))
+
+-- ── Writing ──────────────────────────────────────────────────────
+
+_hexDigit n = slice "0123456789abcdef" n (n + 1)
+_escByte b = \
+  if (b == 34) "\\\"" (if (b == 92) "\\\\" \
+  (if (b == 10) "\\n" (if (b == 13) "\\r" (if (b == 9) "\\t" \
+  (if (b < 32) ("\\u00" + _hexDigit (b / 16) + _hexDigit (b % 16)) "")))))
+
+-- A JSON string literal (quotes added; non-ASCII is written as UTF-8)
+quote str = "\"" + _quoteRun str 0 0 "" + "\""
+_plain b = b >= 32 && b /= 34 && b /= 92
+_quoteRun str start i acc = \
+  if (i >= len str) (acc + slice str start i) \
+  (if (_plain (_byte str i)) (_quoteRun str start (i + 1) acc) \
+  (_quoteRun str (i + 1) (i + 1) (acc + slice str start i + _escByte (_byte str i))))
+
+_num n = if (n /= n || n * 2 == n && n /= 0) "null" (toString n)
+
+-- Compact JSON text for a Json value
+stringify v = v ->
+  JNull = "null"
+  JBool = if (v.b) "true" "false"
+  JNum = _num v.n
+  JStr = quote v.s
+  JArr = "[" + join "," (map stringify v.items) + "]"
+  JObj = "{" + join "," (map (\e -> quote e.key + ":" + stringify e.val) v.entries) + "}"
+
+-- Indented JSON text (indent spaces per level)
+pretty indent v = _pretty indent "" v
+_pretty ind pad v = v ->
+  JArr = if (len v.items == 0) "[]" \
+    ("[\n" + join ",\n" (map (\x -> pad + _spaces ind + _pretty ind (pad + _spaces ind) x) v.items) + "\n" + pad + "]")
+  JObj = if (len v.entries == 0) "{}" \
+    ("{\n" + join ",\n" (map (\e -> pad + _spaces ind + quote e.key + ": " + _pretty ind (pad + _spaces ind) e.val) v.entries) + "\n" + pad + "}")
+  _ = stringify v
+_spaces n = slice "                                " 0 n
+
+-- ── Building and reading values ──────────────────────────────────
+
+-- Json for an ordinary milang value: records become objects, lists arrays,
+-- Strs strings, numbers numbers, Nothing null and Just x the JSON for x.
+-- Json values are kept as they are. Functions become null.
+fromValue v = _fromKind v (typeOf v)
+_fromKind v k = \
+  if (k == "Str") (JStr v) \
+  (if (k == "Int" || k == "Float") (JNum v) \
+  (if (k == "Record") (_fromRecord v (tag v)) JNull))
+_fromRecord v t = \
+  if (t == "Nil" || t == "Cons") (JArr (map fromValue v)) \
+  (if (t == "Nothing") JNull \
+  (if (t == "Just") (fromValue v.val) \
+  (if (_isJson t) v \
+  (JObj (map (\n -> {key = n; val = fromValue (default 0 (getField v n))}) (fieldNames v))))))
+_isJson t = t == "JNull" || t == "JBool" || t == "JNum" || t == "JStr" || t == "JArr" || t == "JObj"
+
+-- JSON text for an ordinary milang value (see fromValue)
+encode v = stringify (fromValue v)
+
+-- The value of a key in an object: Just value, or Nothing
+get key v = v ->
+  JObj = _lookup key v.entries
+  _ = Nothing
+_lookup key entries = fold (\acc e -> if (acc == Nothing && e.key == key) (Just e.val) acc) Nothing entries
+
+-- The element at an index of an array: Just value, or Nothing
+at i v = v ->
+  JArr = if (i >= 0 && i < len v.items) (head (drop i v.items)) Nothing
+  _ = Nothing
+
+-- Follow a path of steps: a key in an object, an index (as a Str) in an
+-- array: path ["tags", "0"] doc
+path steps v = fold (\acc st -> _step acc st) (Just v) steps
+_step acc st = acc ->
+  Nothing = Nothing
+  Just = _stepInto st acc.val
+_stepInto st v = v ->
+  JArr = at (default (0 - 1) (toInt st)) v
+  _ = get st v
+
+-- A JSON Pointer (RFC 6901): pointer "/tags/0" doc. "" is the whole document.
+pointer p v = if (p == "") (Just v) (path (map _unescapePtr (default [] (tail (split p "/")))) v)
+_unescapePtr s = replace (replace s "~1" "/") "~0" "~"
+
+-- The keys of an object, in order ([] for other values)
+keys v = v ->
+  JObj = map (\e -> e.key) v.entries
+  _ = []
+
+-- Plain values out of Json: a Str / number / list / Bool-as-Int, or d
+asStr d v = v ->
+  JStr = v.s
+  _ = d
+asNum d v = v ->
+  JNum = v.n
+  _ = d
+asBool d v = v ->
+  JBool = v.b
+  _ = d
+asList v = v ->
+  JArr = v.items
+  _ = []
+
+-- Build an object from {key; val} entries whose vals are Json
+object entries = JObj entries
+-- Add or replace a key of an object
+set key val v = v ->
+  JObj = JObj (_setEntry key val v.entries)
+  _ = v
+_setEntry key val entries = _setFin key val (fold (\acc e -> _setStep key val acc e) ({found = 0; out = []}) entries)
+_setStep key val acc e = \
+  if (e.key == key) ({found = 1; out = push acc.out ({key = key; val = val})}) \
+  ({found = acc.found; out = push acc.out e})
+_setFin key val r = if (r.found) r.out (push r.out ({key = key; val = val}))

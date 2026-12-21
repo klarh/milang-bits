@@ -93,7 +93,8 @@ shrink_none _ = []
 run_one gen prop seed = {passed = prop ro.val; val = ro.val; s = ro.s}
   ro = gen seed
 
--- Try to shrink a failing input (no mutual recursion — modules can't handle it)
+-- Try to shrink a failing input: take the first smaller candidate that still
+-- fails and shrink it further, up to depth steps
 try_shrink prop shrink val depth = if (depth <= 0) val (ts_find prop shrink val (shrink val) depth)
 
 ts_find prop shrink original candidates depth = \

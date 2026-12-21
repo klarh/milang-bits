@@ -1,0 +1,47 @@
+m = import "../map.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- n entries inserted in a scrambled order: key (i * 37 % n) -> its square
+build n = fold (\acc i -> m.insert (i * 37 % n) ((i * 37 % n) * (i * 37 % n)) acc) m.empty (range 0 n)
+
+sorted xs = fold (\acc x -> {ok = acc.ok && acc.prev < x; prev = x}) ({ok = 1; prev = 0 - 1}) xs
+
+main world =
+  e = m.empty
+  check "empty size" (t.eq (m.size e) 0) world
+  check "empty lookup" (t.eq (m.lookup 1 e) Nothing) world
+  a = m.fromList [{key = "bob"; val = 27}, {key = "ann"; val = 31}, {key = "cy"; val = 40}]
+  check "fromList keys sorted" (t.eq (m.keys a) ["ann", "bob", "cy"]) world
+  check "lookup hit" (t.eq (m.lookup "bob" a) (Just 27)) world
+  check "lookup miss" (t.eq (m.lookup "dee" a) Nothing) world
+  check "findWithDefault" (t.eq (m.findWithDefault 0 "dee" a) 0) world
+  check "insert replaces" (t.eq (m.lookup "bob" (m.insert "bob" 28 a)) (Just 28)) world
+  check "insertWith combines" (t.eq (m.lookup "ann" (m.insertWith (\n o -> n + o) "ann" 1 a)) (Just 32)) world
+  check "adjust" (t.eq (m.lookup "cy" (m.adjust (\v -> v * 2) "cy" a)) (Just 80)) world
+  check "delete" (t.eq (m.keys (m.delete "bob" a)) ["ann", "cy"]) world
+  check "delete missing" (t.eq (m.size (m.delete "zed" a)) 3) world
+  check "values" (t.eq (m.values a) [31, 27, 40]) world
+  check "mapValues" (t.eq (m.values (m.mapValues (\v -> v + 1) a)) [32, 28, 41]) world
+  check "filterWithKey" (t.eq (m.keys (m.filterWithKey (\k v -> v > 30) a)) ["ann", "cy"]) world
+  check "minEntry" (t.eq (default 0 (m.minEntry a)).key "ann") world
+  check "maxEntry" (t.eq (default 0 (m.maxEntry a)).key "cy") world
+  b = m.fromList [{key = "cy"; val = 1}, {key = "dee"; val = 2}]
+  check "union prefers left" (t.eq (m.toList (m.union a b)) [{key = "ann"; val = 31}, {key = "bob"; val = 27}, {key = "cy"; val = 40}, {key = "dee"; val = 2}]) world
+  check "unionWith" (t.eq (m.lookup "cy" (m.unionWith (\x y -> x + y) a b)) (Just 41)) world
+
+  -- A larger map stays balanced and ordered
+  big = build 1000
+  check "big size" (t.eq (m.size big) 1000) world
+  check "big ordered" (t.ok (sorted (m.keys big)).ok) world
+  check "big height is logarithmic" (t.ok (m.height big <= 15)) world
+  check "big lookup" (t.eq (m.lookup 999 big) (Just 998001)) world
+  half = fold (\acc i -> m.delete (i * 2) acc) big (range 0 500)
+  check "delete half size" (t.eq (m.size half) 500) world
+  check "delete half ordered" (t.ok (sorted (m.keys half)).ok) world
+  check "delete half balanced" (t.ok (m.height half <= 14)) world
+  check "delete half lookups" (t.eq [m.member 10 half, m.member 11 half] [0, 1]) world
+
+  0

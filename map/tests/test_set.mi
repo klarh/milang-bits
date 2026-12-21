@@ -1,0 +1,19 @@
+s = import "../set.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+main world =
+  -- Sets
+  xs = s.fromList [3, 1, 2, 3, 1]
+  check "set dedup sorted" (t.eq (s.toList xs) [1, 2, 3]) world
+  check "set member" (t.eq [s.member 2 xs, s.member 5 xs] [1, 0]) world
+  ys = s.fromList [2, 3, 4]
+  check "set union" (t.eq (s.toList (s.union xs ys)) [1, 2, 3, 4]) world
+  check "set intersection" (t.eq (s.toList (s.intersection xs ys)) [2, 3]) world
+  check "set difference" (t.eq (s.toList (s.difference xs ys)) [1]) world
+  check "set subset" (t.eq [s.isSubset (s.fromList [2, 3]) xs, s.isSubset ys xs] [1, 0]) world
+  check "set min/max" (t.eq [default 0 (s.minElem xs), default 0 (s.maxElem xs)] [1, 3]) world
+  check "set strings" (t.eq (s.toList (s.fromList ["pear", "apple", "fig"])) ["apple", "fig", "pear"]) world
+  0

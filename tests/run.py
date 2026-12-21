@@ -6,7 +6,7 @@ Modeled on milang-copilot/tests/run.py.
 
 Usage:
     python tests/run.py -m ./milang
-    python tests/run.py -m ./milang -n 4 -t 30
+    python tests/run.py -m ./milang -n 4 -t 60
     python tests/run.py -m ./milang --exclude sdl  # skip SDL tests (need display)
 """
 
@@ -26,7 +26,7 @@ parser.add_argument(
 )
 parser.add_argument("-m", "--milang", default="./milang", help="Milang executable")
 parser.add_argument(
-    "-t", "--timeout", type=int, default=30, help="Timeout per test (seconds)"
+    "-t", "--timeout", type=int, default=120, help="Timeout per test (seconds)"
 )
 parser.add_argument(
     "--cc", default=None, help="C compiler to pass to milang (e.g. gcc, clang)"

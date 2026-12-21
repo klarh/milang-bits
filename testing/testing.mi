@@ -1,7 +1,7 @@
 -- testing: lightweight test assertions for milang
 --
--- Returns "PASS" or "FAIL:reason" strings (not records, to avoid
--- compiler issues with record returns from modules).
+-- Returns "PASS" or "FAIL:reason" strings, so results print directly and
+-- compose with startsWith "PASS".
 
 {startsWith} = import "std/string"
 

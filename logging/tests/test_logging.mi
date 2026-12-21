@@ -1,0 +1,49 @@
+log = import "../logging.mi"
+t = import "../../testing/testing.mi"
+{startsWith; endsWith} = import "std/string"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+contents r = r ->
+  Ok = r.value
+  Err = "ERR " + r.msg
+
+-- A logger whose sink discards lines (for checking levels and formats)
+quiet level = log.new (\line -> 0) level
+
+main world =
+  lg = quiet log.levels.info
+  check "format" (t.eq (log.format lg log.levels.info "hello" []) "INFO hello") world
+  check "levels" (t.eq (map log.levelName [log.levels.debug, log.levels.info, log.levels.warn, log.levels.error, 35]) ["DEBUG", "INFO", "WARN", "ERROR", "WARN"]) world
+  check "levelFromName" (t.eq (map (log.levelFromName log.levels.info) ["debug", " Warning ", "ERROR", "off", "bogus"]) [log.levels.debug, log.levels.warn, log.levels.error, log.levels.off, log.levels.info]) world
+  check "enabled" (t.eq [log.enabled log.levels.debug lg, log.enabled log.levels.warn lg] [0, 1]) world
+
+  db = log.named "db" lg
+  check "named" (t.eq (log.format db log.levels.warn "slow" []) "WARN [db] slow") world
+  check "nested names" (t.eq (log.format (log.named "pool" db) log.levels.error "x" []) "ERROR [db.pool] x") world
+  check "fields" (t.eq (log.format db log.levels.info "q" [log.kv "ms" 812, log.kv "table" "users"]) "INFO [db] q ms=812 table=users") world
+  check "quoted field" (t.eq (log.format lg log.levels.info "m" [log.kv "who" "ann b", log.kv "e" ""]) "INFO m who=\"ann b\" e=\"\"") world
+  check "withFields" (t.eq (log.format (log.withFields [log.kv "req" 7] lg) log.levels.info "m" [log.kv "a" 1.5]) "INFO m req=7 a=1.5") world
+  check "json" (t.eq (log.format (log.json db) log.levels.info "say \"hi\"" [log.kv "n" 3, log.kv "ok" "yes"]) "{\"logger\":\"db\",\"level\":\"INFO\",\"msg\":\"say \\\"hi\\\"\",\"n\":3,\"ok\":\"yes\"}") world
+
+  timed = log.withClock world.time lg
+  line = log.format timed log.levels.info "t" []
+  check "clock" (t.ok (startsWith line "20" && endsWith line "Z INFO t" && len line == 27)) world
+  jline = log.format (log.json timed) log.levels.info "t" []
+  check "json clock" (t.ok (startsWith jline "{\"time\":\"20")) world
+
+  -- A file sink: only lines at or above the level arrive, in order
+  path = "_logging_test.log"
+  world.fs.write.file path ""
+  flg = log.file world.fs.write path log.levels.warn
+  log.debug flg "no"
+  log.info flg "no"
+  log.warn flg "first"
+  log.errorWith flg "second" [log.kv "code" 2]
+  log.info (log.withLevel log.levels.debug flg) "third"
+  check "file sink" (t.eq (contents (world.fs.read.file path)) "WARN first\nERROR second code=2\nINFO third\n") world
+  world.fs.write.remove path
+
+  check "returns 0" (t.eq [log.info lg "x", log.debug lg "y"] [0, 0]) world
+  0

@@ -1,0 +1,44 @@
+c = import "../csv.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+main world =
+  -- parse from a runtime string too, as real input would be
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+
+  check "simple" (t.eq (c.parse "a,b\n1,2") [["a", "b"], ["1", "2"]]) world
+  check "trailing newline" (t.eq (c.parse "a,b\n1,2\n") [["a", "b"], ["1", "2"]]) world
+  check "crlf" (t.eq (c.parse (dyn "a,b\r\n1,2\r\n")) [["a", "b"], ["1", "2"]]) world
+  check "empty fields" (t.eq (c.parse (dyn ",a,,\n")) [["", "a", "", ""]]) world
+  check "quoted comma" (t.eq (c.parse (dyn "\"a,b\",c")) [["a,b", "c"]]) world
+  check "doubled quotes" (t.eq (c.parse (dyn "\"say \"\"hi\"\"\",x")) [["say \"hi\"", "x"]]) world
+  check "quoted newline" (t.eq (c.parse (dyn "\"line1\nline2\",z\nnext,row")) [["line1\nline2", "z"], ["next", "row"]]) world
+  check "quoted empty" (t.eq (c.parse (dyn "\"\"")) [[""]]) world
+  check "quote mid-field kept" (t.eq (c.parse (dyn "ab\"c,d")) [["ab\"c", "d"]]) world
+  check "blank line" (t.eq (c.parse (dyn "a\n\nb")) [["a"], [""], ["b"]]) world
+  check "empty input" (t.eq (len (c.parse (dyn ""))) 0) world
+  check "utf-8" (t.eq (c.parse (dyn "café,日本\n")) [["café", "日本"]]) world
+  check "tab separated" (t.eq (c.parseWith "\t" (dyn "a\tb,c\n1\t2")) [["a", "b,c"], ["1", "2"]]) world
+
+  tb = c.table (dyn "name,age\nann,31\nbob,27")
+  check "table headers" (t.eq tb.headers ["name", "age"]) world
+  check "table rows" (t.eq tb.rows [["ann", "31"], ["bob", "27"]]) world
+  check "column" (t.eq (c.column 1 tb.rows) ["31", "27"]) world
+
+  rs = c.records (dyn "name,age\nann,31\nbob")
+  check "records" (t.eq (map (\r -> default "" (getField r "name")) rs) ["ann", "bob"]) world
+  check "records short row" (t.eq (map (\r -> default "?" (getField r "age")) rs) ["31", ""]) world
+
+  check "quoteField plain" (t.eq (c.quoteField "," "abc") "abc") world
+  check "quoteField escapes" (t.eq (c.quoteField "," "a \"b\", c") "\"a \"\"b\"\", c\"") world
+  check "quoteField spaces" (t.eq (c.quoteField "," " x") "\" x\"") world
+  check "format" (t.eq (c.format [["a", "b,c"], ["1", "line\nbreak"]]) "a,\"b,c\"\n1,\"line\nbreak\"\n") world
+  check "format numbers" (t.eq (c.formatRow [1, 2.5]) "1,2.5") world
+  check "formatRecords" (t.eq (c.formatRecords ["x", "y"] [({x = "1"; y = "a,b"}), ({x = "2"; y = ""})]) "x,y\n1,\"a,b\"\n2,\n") world
+
+  tricky = [["id", "text"], ["1", "she said \"hi, there\"\nand left"], ["2", ""]]
+  check "roundtrip" (t.eq (c.parse (dyn (c.format tricky))) tricky) world
+  0

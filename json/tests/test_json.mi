@@ -1,0 +1,76 @@
+j = import "../json.mi"
+t = import "../../testing/testing.mi"
+{startsWith} = import "std/string"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- parse then stringify, or "ERR message"
+rt0 s = _rt (j.parse s)
+_rt r = r ->
+  Ok = j.stringify r.value
+  Err = "ERR " + r.msg
+
+parsed0 s = _parsed (j.parse s)
+_parsed r = r ->
+  Ok = r.value
+  Err = j.JNull
+
+main world =
+  -- Inputs pass through dyn (append an empty string known only at run time)
+  -- so parsing happens at run time, as it does for real input. With
+  -- constant inputs the compiler evaluates every parse itself, which works
+  -- but makes this test several times slower to compile.
+  k = len world.argv
+  dyn str = str + slice "" 0 k
+  rt s = rt0 (dyn s)
+  parsed s = parsed0 (dyn s)
+  -- scalars
+  check "null" (t.eq (rt "null") "null") world
+  check "true/false" (t.eq (rt "[true, false]") "[true,false]") world
+  check "integers" (t.eq (rt "[0, -12, 1234567890123]") "[0,-12,1234567890123]") world
+  check "floats" (t.eq (rt "[1.5, -0.25, 2e3, 1E-2]") "[1.5,-0.25,2000,0.01]") world
+  check "whitespace" (t.eq (rt " \n\t{ \"a\" :\r\n 1 } ") "{\"a\":1}") world
+
+  -- strings and escapes
+  check "plain string" (t.eq (rt "\"hello\"") "\"hello\"") world
+  check "escapes" (t.eq (j.asStr "" (parsed "\"a\\\"b\\\\c\\/d\\ne\\tf\"")) "a\"b\\c/d\ne\tf") world
+  check "unicode escape" (t.eq (j.asStr "" (parsed "\"caf\\u00e9\"")) "café") world
+  check "surrogate pair" (t.eq (j.asStr "" (parsed "\"\\ud83d\\ude00\"")) "😀") world
+  check "utf-8 passes through" (t.eq (rt "\"日本\"") "\"日本\"") world
+  check "quote control chars" (t.eq (j.quote ("a" + fromByte 1 + "\"")) "\"a\\u0001\\\"\"") world
+
+  -- errors
+  check "trailing comma" (t.ok (startsWith (rt "[1, 2,]") "ERR")) world
+  check "missing colon" (t.eq (rt "{\"a\" 1}") "ERR expected ':' at offset 5") world
+  check "unterminated" (t.eq (rt "\"abc") "ERR unterminated string at offset 4") world
+  check "trailing data" (t.eq (rt "1 2") "ERR unexpected trailing data at offset 2") world
+  check "bad literal" (t.ok (startsWith (rt "nul") "ERR")) world
+  check "empty input" (t.ok (startsWith (rt "") "ERR")) world
+  check "digit after dot" (t.ok (startsWith (rt "1.") "ERR")) world
+
+
+  -- nesting
+  doc = parsed "{\"name\": \"milang\", \"tags\": [\"fp\", \"small\"], \"meta\": {\"stars\": 5, \"ok\": true, \"none\": null}}"
+  check "nested roundtrip" (t.eq (j.stringify doc) "{\"name\":\"milang\",\"tags\":[\"fp\",\"small\"],\"meta\":{\"stars\":5,\"ok\":true,\"none\":null}}") world
+  check "keys in order" (t.eq (j.keys doc) ["name", "tags", "meta"]) world
+  check "get" (t.eq (j.asStr "" (default j.JNull (j.get "name" doc))) "milang") world
+  check "get missing" (t.eq (j.get "nope" doc) Nothing) world
+  check "path" (t.eq (j.asNum 0 (default j.JNull (j.path ["meta", "stars"] doc))) 5) world
+  check "path with index" (t.eq (j.asStr "" (default j.JNull (j.path ["tags", "1"] doc))) "small") world
+  check "pointer" (t.eq (j.asStr "" (default j.JNull (j.pointer "/tags/0" doc))) "fp") world
+  check "path out of range" (t.eq (j.path ["tags", "7"] doc) Nothing) world
+  check "deep nesting" (t.eq (rt "[[[[[[1]]]]], {\"a\": {\"b\": {\"c\": []}}}]") "[[[[[[1]]]]],{\"a\":{\"b\":{\"c\":[]}}}]") world
+  check "empty containers" (t.eq (rt "[{}, [], \"\"]") "[{},[],\"\"]") world
+
+
+  check "pointer escapes" (t.eq (j.asNum 0 (default j.JNull (j.pointer "/a~1b/c~0d" (parsed "{\"a/b\": {\"c~d\": 7}}")))) 7) world
+  withY = j.set "y" (j.JNum 1) (parsed "{\"x\": 1}")
+  check "set" (t.eq (j.stringify (j.set "x" (j.JNum 2) withY)) "{\"x\":2,\"y\":1}") world
+
+  -- writing milang values
+  check "encode record" (t.eq (j.encode ({name = "x"; sizes = [1, 2]; ok = Just 1.5; gone = Nothing})) "{\"name\":\"x\",\"sizes\":[1,2],\"ok\":1.5,\"gone\":null}") world
+  check "encode nested" (t.eq (j.encode [({a = [({b = "q\""})]}), ({a = [({b = ""})]})]) "[{\"a\":[{\"b\":\"q\\\"\"}]},{\"a\":[{\"b\":\"\"}]}]") world
+  check "encode keeps Json" (t.eq (j.encode ({v = j.JBool 1; w = j.JNull})) "{\"v\":true,\"w\":null}") world
+  check "pretty" (t.eq (j.pretty 2 (parsed "{\"a\": [1, {\"b\": null}], \"c\": {}}")) "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": {}\n}") world
+  0

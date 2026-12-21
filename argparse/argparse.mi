@@ -37,12 +37,12 @@ build_defaults specs = fold apply_default ie specs
 format_option s = "  -" + s.short + ", --" + s.long + "  " + s.help
 help_text name desc specs = name + " - " + desc + "\n\nOptions:\n" + (join "\n" (map format_option specs))
 
--- State updaters (use setField to avoid record-literal closure bug in fold)
-set_opts acc v = setField acc "opts" v
-set_args acc v = setField acc "args" v
-set_pending acc v = setField acc "pending" v
-set_opt_val acc name val = set_pending (set_opts acc (setField acc.opts name val)) ""
-push_arg acc tok = set_args acc (push acc.args tok)
+-- State updaters
+set_opts acc v = acc <- {opts = v}
+set_args acc v = acc <- {args = v}
+set_pending acc v = acc <- {pending = v}
+set_opt_val acc name val = acc <- {opts = setField acc.opts name val; pending = ""}
+push_arg acc tok = acc <- {args = push acc.args tok}
 
 -- Handle pending: consume token as value for pending opt
 apply_pending acc tok = set_opt_val acc acc.pending tok

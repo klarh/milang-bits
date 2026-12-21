@@ -1,0 +1,70 @@
+s = import "../sqlite.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- Shapes of results, for comparing
+shown r = r ->
+  Ok = map (map s.show) r.value.rows
+  Err = [["ERR " + r.msg]]
+status r = r ->
+  Ok = "ok"
+  Err = "ERR " + r.msg
+
+cols r = (s.valueOr ({columns = []; rows = []}) r).columns
+firstCell r = s.asText "" (default s.SqlNull (head (default [] (head (s.rowsOr [] r)))))
+
+withDb r = r ->
+  Ok = r.value
+  Err = r
+
+main world = tests (withDb (s.open ":memory:")) world
+
+tests db world =
+  check "create" (t.eq (status (s.exec db "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT, age INTEGER, score REAL, photo BLOB)")) "ok") world
+  i1 = s.run db "INSERT INTO people (name, age, score) VALUES (?, ?, ?)" [s.SqlText "ann", s.SqlInt 31, s.SqlFloat 4.5]
+  check "insert changes" (t.eq (s.valueOr (0 - 1) i1) 1) world
+  check "last rowid" (t.eq (s.lastInsertRowid db) 1) world
+  i2 = s.run db "INSERT INTO people (name, age, score) VALUES (?, ?, ?)" [s.SqlText "bob \"the\" o'neil", s.SqlInt 27, s.SqlNull]
+  check "insert with quotes" (t.eq (status i2) "ok") world
+  i3 = s.run db "INSERT INTO people (name, age, photo) VALUES (?, ?, ?)" [s.SqlText "cy", s.SqlInt 40, s.SqlBlob ("a" + fromByte 0 + "b")]
+  check "insert blob" (t.eq (status i3) "ok") world
+
+  all = s.query db "SELECT name, age, score FROM people ORDER BY id" []
+  check "select all" (t.eq (shown all) [["ann", "31", "4.5"], ["bob \"the\" o'neil", "27", "NULL"], ["cy", "40", "NULL"]]) world
+  check "columns" (t.eq (cols all) ["name", "age", "score"]) world
+
+  older = s.query db "SELECT name FROM people WHERE age > ? ORDER BY age" [s.SqlInt 30]
+  check "parameters" (t.eq (shown older) [["ann"], ["cy"]]) world
+  check "no rows" (t.eq (shown (s.query db "SELECT name FROM people WHERE age > ?" [s.SqlInt 100])) []) world
+
+  blob = s.query db "SELECT photo FROM people WHERE name = ?" [s.SqlText "cy"]
+  check "blob roundtrip" (t.eq (firstCell blob == "a" + fromByte 0 + "b") 1) world
+
+  agg = s.query db "SELECT count(*), avg(age), sum(score) FROM people" []
+  check "aggregates" (t.eq (shown agg) [["3", "32.666666666666664", "4.5"]]) world
+  recs = s.query db "SELECT name, age FROM people WHERE age < 30" []
+  check "records" (t.eq (map (\r -> s.asInt 0 (default s.SqlNull (getField r "age"))) (s.records (s.valueOr ({columns = []; rows = []}) recs))) [27]) world
+
+  check "syntax error" (t.eq (status (s.exec db "SELEC nonsense")) "ERR near \"SELEC\": syntax error") world
+  check "query error" (t.eq (shown (s.query db "SELECT nope FROM people" [])) [["ERR no such column: nope"]]) world
+  check "bind range error" (t.eq (status (s.query db "SELECT ?" [s.SqlInt 1, s.SqlInt 2])) "ERR column index out of range") world
+  check "constraint error" (t.eq (status (s.run db "INSERT INTO people (id, name) VALUES (1, 'dup')" [])) "ERR UNIQUE constraint failed: people.id") world
+
+  ok = s.transaction db (\d -> s.run d "UPDATE people SET age = age + 1" [])
+  check "transaction commits" (t.eq (shown (s.query db "SELECT sum(age) FROM people" [])) [["101"]]) world
+  bad = s.transaction db (\d -> _thenFail d)
+  check "transaction error" (t.eq (status bad) "ERR no such table: nowhere") world
+  check "transaction rolls back" (t.eq (shown (s.query db "SELECT sum(age) FROM people" [])) [["101"]]) world
+  check "changes" (t.eq (status ok) "ok") world
+
+  check "open failure" (t.eq (status (s.open "/nonexistent-dir/x.db")) "ERR unable to open database file") world
+  check "close" (t.eq (s.close db) 0) world
+  check "closed db" (t.eq (status (s.exec db "SELECT 1")) "ERR database is closed") world
+  0
+
+_thenFail d = _fail2 d (s.run d "UPDATE people SET age = 0" [])
+_fail2 d r = r ->
+  Ok = s.query d "SELECT * FROM nowhere" []
+  Err = r

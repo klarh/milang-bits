@@ -15,7 +15,7 @@ where_ pred xs = filter pred xs
 -- Transform elements
 select f xs = map f xs
 
--- Helpers for order_by (non-recursive pad to avoid module recursion crash)
+-- Helpers for order_by
 zeros = "0000000000000000000000000000000000000000"
 pad n = (slice zeros 0 (10 - len (toString n))) + toString n
 get_at xs i = default 0 (head (drop i xs))

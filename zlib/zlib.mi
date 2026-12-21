@@ -1,0 +1,51 @@
+-- zlib: compression with zlib (links libz)
+--
+-- Data is a milang string of raw bytes (any byte, including 0). Each
+-- function compresses or decompresses a whole string at once.
+--
+--   z = import "zlib/zlib.mi"
+--   packed = z.compress text                  -- zlib format
+--   z.decompress packed                       -- Ok text
+--   z.gunzip (z.gzip text)                    -- Ok text; gzip as in .gz files
+--   z.crc32 "hello"                           -- 907060870
+--
+-- Decompression returns Ok bytes or Err msg (for corrupt or truncated
+-- input).
+
+_c = import' "zlib_ffi.h" ({src = "zlib_ffi.c"; flags = "-lz"})
+
+_fmtZlib = 0
+_fmtGzip = 1
+_fmtRaw = 2
+_fmtAuto = 3
+
+-- The bytes of a result buffer as a string
+_bytes b = join "" (map (\i -> fromByte (_c.miz_byte b i)) (range 0 (_c.miz_len b)))
+_result b = if (_c.miz_ok b) (Ok (_bytes b)) (Err (default "" (_c.miz_error b)))
+_buf h = gc_manage h _c.miz_free
+
+-- Compress at a level from 0 (store) to 9 (smallest); -1 is the default (6)
+compressLevel level data = _bytes (_buf (_c.miz_deflate data (len data) level _fmtZlib))
+compress data = compressLevel (0 - 1) data
+
+-- Decompress zlib data
+decompress data = _result (_buf (_c.miz_inflate data (len data) _fmtZlib))
+
+-- gzip format (a .gz file's contents), and decompressing gzip or zlib data
+gzipLevel level data = _bytes (_buf (_c.miz_deflate data (len data) level _fmtGzip))
+gzip data = gzipLevel (0 - 1) data
+gunzip data = _result (_buf (_c.miz_inflate data (len data) _fmtAuto))
+
+-- Raw deflate streams (no header or checksum), as used inside zip files
+deflateRaw data = _bytes (_buf (_c.miz_deflate data (len data) (0 - 1) _fmtRaw))
+inflateRaw data = _result (_buf (_c.miz_inflate data (len data) _fmtRaw))
+
+-- Checksums. The *Update forms continue a running checksum, so data can
+-- be fed in pieces: crc32Update (crc32 a) b == crc32 (a + b)
+crc32 data = crc32Update 0 data
+crc32Update crc data = _c.miz_crc32 crc data (len data)
+adler32 data = adler32Update 1 data
+adler32Update a data = _c.miz_adler32 a data (len data)
+
+-- The zlib library version, e.g. "1.3.1"
+version = default "" (_c.miz_version 0)
