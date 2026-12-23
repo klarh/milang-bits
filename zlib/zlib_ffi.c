@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct { unsigned char *p; long n; const char *err; } MizBuf;
+struct MizBuf { unsigned char *p; long n; const char *err; };
 
 static int window_bits(long format) {
     switch (format) {
@@ -38,7 +38,7 @@ static MizBuf *run(z_stream *zs, int deflating, const char *data, long n) {
     return b;
 }
 
-void *miz_deflate(const char *data, long n, long level, long format) {
+MizBuf *miz_deflate(const char *data, long n, long level, long format) {
     z_stream zs; memset(&zs, 0, sizeof zs);
     if (deflateInit2(&zs, (int)level, Z_DEFLATED, window_bits(format), 8, Z_DEFAULT_STRATEGY) != Z_OK) {
         MizBuf *b = calloc(1, sizeof *b);
@@ -48,7 +48,7 @@ void *miz_deflate(const char *data, long n, long level, long format) {
     return run(&zs, 1, data, n);
 }
 
-void *miz_inflate(const char *data, long n, long format) {
+MizBuf *miz_inflate(const char *data, long n, long format) {
     z_stream zs; memset(&zs, 0, sizeof zs);
     if (inflateInit2(&zs, window_bits(format)) != Z_OK) {
         MizBuf *b = calloc(1, sizeof *b);
@@ -58,14 +58,14 @@ void *miz_inflate(const char *data, long n, long format) {
     return run(&zs, 0, data, n);
 }
 
-long miz_ok(void *buf) { return ((MizBuf *)buf)->err == NULL; }
-const char *miz_error(void *buf) { MizBuf *b = buf; return b->err ? b->err : ""; }
-const char *miz_data(void *buf, long *len) {
+long miz_ok(MizBuf *buf) { return ((MizBuf *)buf)->err == NULL; }
+const char *miz_error(MizBuf *buf) { MizBuf *b = buf; return b->err ? b->err : ""; }
+const char *miz_data(MizBuf *buf, long *len) {
     MizBuf *b = buf;
     *len = b->n;
     return (const char *)b->p;
 }
-void miz_free(void *buf) { MizBuf *b = buf; free(b->p); free(b); }
+void miz_free(MizBuf *buf) { MizBuf *b = buf; free(b->p); free(b); }
 
 unsigned long miz_crc32(unsigned long crc, const char *data, long n) {
     return crc32(crc, (const Bytef *)data, (uInt)n);

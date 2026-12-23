@@ -6,32 +6,35 @@
 #define MI_SQLITE_FFI_H
 #include <stdint.h>
 
-void *mis_open(const char *path);
-long mis_open_ok(void *db);
-const char *mis_errmsg(void *db);
-long mis_close(void *db);
-void mis_free_db(void *db);
-long mis_exec(void *db, const char *sql);
-long mis_changes(void *db);
-int64_t mis_last_rowid(void *db);
+typedef struct MisDb MisDb;
+typedef struct MisStmt MisStmt;
 
-void *mis_prepare(void *db, const char *sql);
-long mis_failed(void *st);
-const char *mis_error(void *st);
-long mis_bind_null(void *st, long i);
-long mis_bind_int(void *st, long i, int64_t v);
-long mis_bind_double(void *st, long i, double v);
-long mis_bind_text(void *st, long i, const char *s, long n);
-long mis_bind_blob(void *st, long i, const char *s, long n);
-long mis_fetch_all(void *st);
-long mis_ncols(void *st);
-long mis_nrows(void *st);
-const char *mis_col_name(void *st, long c);
-long mis_cell_type(void *st, long r, long c);
-int64_t mis_cell_int(void *st, long r, long c);
-double mis_cell_double(void *st, long r, long c);
+MisDb *mis_open(const char *path);
+long mis_open_ok(MisDb *db);
+const char *mis_errmsg(MisDb *db);
+long mis_close(MisDb *db);
+void mis_free_db(MisDb *db);
+long mis_exec(MisDb *db, const char *sql);
+long mis_changes(MisDb *db);
+int64_t mis_last_rowid(MisDb *db);
+
+MisStmt *mis_prepare(MisDb *db, const char *sql);
+long mis_failed(MisStmt *st);
+const char *mis_error(MisStmt *st);
+long mis_bind_null(MisStmt *st, long i);
+long mis_bind_int(MisStmt *st, long i, int64_t v);
+long mis_bind_double(MisStmt *st, long i, double v);
+long mis_bind_text(MisStmt *st, long i, const char *s, long n);
+long mis_bind_blob(MisStmt *st, long i, const char *s, long n);
+long mis_fetch_all(MisStmt *st);
+long mis_ncols(MisStmt *st);
+long mis_nrows(MisStmt *st);
+const char *mis_col_name(MisStmt *st, long c);
+long mis_cell_type(MisStmt *st, long r, long c);
+int64_t mis_cell_int(MisStmt *st, long r, long c);
+double mis_cell_double(MisStmt *st, long r, long c);
 /* a text or blob cell's bytes, sized (ffi.bytes): NULs included */
-const char *mis_cell_bytes(void *st, long r, long c, long *len);
-void mis_free_stmt(void *st);
+const char *mis_cell_bytes(MisStmt *st, long r, long c, long *len);
+void mis_free_stmt(MisStmt *st);
 
 #endif

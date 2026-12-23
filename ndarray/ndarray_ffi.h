@@ -5,45 +5,47 @@
 #define MI_NDARRAY_FFI_H
 
 /* shape as text: "2,3" (a scalar: "") */
-void *mnd_new(const char *shape);
-void mnd_free(void *a);
-const char *mnd_last_error(void);
-long mnd_ok(void *a);
+typedef struct Nd Nd;
 
-long mnd_ndim(void *a);
-long mnd_dim(void *a, long axis);
-long mnd_size(void *a);
-double mnd_get(void *a, long flat);
+Nd *mnd_new(const char *shape);
+void mnd_free(Nd *a);
+const char *mnd_last_error(void);
+long mnd_ok(Nd *a);
+
+long mnd_ndim(Nd *a);
+long mnd_dim(Nd *a, long axis);
+long mnd_size(Nd *a);
+double mnd_get(Nd *a, long flat);
 /* only on an array being built (fresh from mnd_new / mnd_copy) */
-long mnd_set(void *a, long flat, double v);
-void *mnd_copy(void *a);
-void *mnd_reshape(void *a, const char *shape);
-void *mnd_transpose(void *a);
+long mnd_set(Nd *a, long flat, double v);
+Nd *mnd_copy(Nd *a);
+Nd *mnd_reshape(Nd *a, const char *shape);
+Nd *mnd_transpose(Nd *a);
 /* along axis: [start, end) with step */
-void *mnd_slice(void *a, long axis, long start, long end, long step);
+Nd *mnd_slice(Nd *a, long axis, long start, long end, long step);
 /* drop axis 0 by taking index i */
-void *mnd_index(void *a, long i);
-void *mnd_concat(void *a, void *b, long axis);
+Nd *mnd_index(Nd *a, long i);
+Nd *mnd_concat(Nd *a, Nd *b, long axis);
 
 /* elementwise with broadcasting; op: 0 + 1 - 2 * 3 / 4 pow 5 min 6 max
  * 7 == 8 < 9 <= 10 > 11 >= 12 != 13 mod */
-void *mnd_binary(void *a, void *b, long op);
-void *mnd_scalar(void *a, double x, long op, long scalarFirst);
+Nd *mnd_binary(Nd *a, Nd *b, long op);
+Nd *mnd_scalar(Nd *a, double x, long op, long scalarFirst);
 /* op: 0 neg 1 abs 2 sqrt 3 exp 4 log 5 sin 6 cos 7 tan 8 floor 9 ceil
  * 10 round 11 tanh 12 sign */
-void *mnd_unary(void *a, long op);
+Nd *mnd_unary(Nd *a, long op);
 /* op: 0 sum 1 prod 2 min 3 max 4 mean 5 argmin 6 argmax 7 var;
  * axis -1: the whole array (a scalar array) */
-void *mnd_reduce(void *a, long op, long axis);
-void *mnd_cumsum(void *a, long axis);
+Nd *mnd_reduce(Nd *a, long op, long axis);
+Nd *mnd_cumsum(Nd *a, long axis);
 
-void *mnd_matmul(void *a, void *b);
-double mnd_det(void *a);
-void *mnd_inv(void *a);
-void *mnd_solve(void *a, void *b);
+Nd *mnd_matmul(Nd *a, Nd *b);
+double mnd_det(Nd *a);
+Nd *mnd_inv(Nd *a);
+Nd *mnd_solve(Nd *a, Nd *b);
 
-void *mnd_arange(double start, double stop, double step);
-void *mnd_linspace(double a, double b, long n);
-void *mnd_eye(long n);
+Nd *mnd_arange(double start, double stop, double step);
+Nd *mnd_linspace(double a, double b, long n);
+Nd *mnd_eye(long n);
 
 #endif

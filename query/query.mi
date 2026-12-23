@@ -41,8 +41,8 @@ distinct xs = nub xs
 
 -- Group by key function — returns list of {key, items} records
 gb_step key acc x = gb_insert acc x (key x)
-gb_insert acc x k = if (any (\g -> toString g.key == toString k) acc) (gb_update acc x k) (push acc ({key = k; items = [x]}))
-gb_update acc x k = map (\g -> if (toString g.key == toString k) ({key = g.key; items = push g.items x}) (g)) acc
+gb_insert acc x k = if (any (\g -> toString g.key == toString k) acc) (gb_update acc x k) (push acc (key = k; items = [x]))
+gb_update acc x k = map (\g -> if (toString g.key == toString k) (key = g.key; items = push g.items x) (g)) acc
 group_by key xs = fold (gb_step key) [] xs
 
 -- Count elements
@@ -64,12 +64,12 @@ max_of xs = fold (\acc x -> if (x > acc) (x) (acc)) (default 0 (head xs)) (defau
 flat_map f xs = flatMap f xs
 
 -- Take while predicate holds
-tw_step pred acc x = if (acc.done == 1) (acc) (if (pred x) ({done = 0; items = push acc.items x}) ({done = 1; items = acc.items}))
-take_while pred xs = (fold (tw_step pred) ({done = 0; items = []}) xs).items
+tw_step pred acc x = if (acc.done == 1) (acc) (if (pred x) (done = 0; items = push acc.items x) (done = 1; items = acc.items))
+take_while pred xs = (fold (tw_step pred) (done = 0; items = []) xs).items
 
 -- Drop while predicate holds
-dw_step pred acc x = if (acc.dropping == 1) (if (pred x) (acc) ({dropping = 0; items = [x]})) ({dropping = 0; items = push acc.items x})
-drop_while pred xs = (fold (dw_step pred) ({dropping = 1; items = []}) xs).items
+dw_step pred acc x = if (acc.dropping == 1) (if (pred x) (acc) (dropping = 0; items = [x])) (dropping = 0; items = push acc.items x)
+drop_while pred xs = (fold (dw_step pred) (dropping = 1; items = []) xs).items
 
 -- Check if any/all elements match
 any_ pred xs = any pred xs
@@ -90,5 +90,5 @@ window n xs = map (\i -> take n (drop i xs)) (range 0 (len xs - n + 1))
 
 -- Frequencies: count occurrences
 fr_step acc x = fr_update acc (toString x)
-fr_update acc key = if (any (\f -> f.val == key) acc) (map (\f -> if (f.val == key) ({val = f.val; count = f.count + 1}) (f)) acc) (push acc ({val = key; count = 1}))
+fr_update acc key = if (any (\f -> f.val == key) acc) (map (\f -> if (f.val == key) (val = f.val; count = f.count + 1) (f)) acc) (push acc (val = key; count = 1))
 frequencies xs = fold fr_step [] xs

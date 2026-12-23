@@ -6,13 +6,13 @@
 -- and are not yet supported due to milang module import constraints.
 
 -- Create an empty graph
-empty = {nodes = []; edges = []; adj = "|"}
+empty = (nodes = []; edges = []; adj = "|")
 
 -- Add a node
 add_node g n = setField g "nodes" (push g.nodes n)
 
 -- Helper to build edge record
-make_edge from to = {from = from; to = to}
+make_edge from to = (from = from; to = to)
 
 -- Add a directed edge
 add_edge_inner g edge_rec adj_str = \

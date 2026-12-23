@@ -13,10 +13,10 @@
 -- of length 1 stretches). A shape mismatch stops the program with a
 -- message, like an index out of range.
 --
--- Arrays are values from C (typeOf gives "Pointer"); use toList, toRows or
--- show to see them. Axes are numbered from 0.
+-- Arrays are values from C (typeOf gives "Pointer", pointerType "Nd"); use
+-- toList, toRows or show to see them. Axes are numbered from 0.
 
-_c = import' "ndarray_ffi.h" ({src = "ndarray_ffi.c"; flags = "-lm"; annotate = _ann})
+_c = import' "ndarray_ffi.h" (src = "ndarray_ffi.c"; flags = "-lm"; annotate = _ann)
 _ann ffi ns = values =>
   ffi.nonnull "mnd_last_error"
 
@@ -25,7 +25,7 @@ _m = import "std/math"
 
 _wrap p = if (_c.mnd_ok p) (gc_manage p _c.mnd_free) (error (_c.mnd_last_error 0))
 _shapeText shape = join "," (_p.map (\n -> toString n) shape)
-_isArray x = typeOf x == "Pointer"
+_isArray x = typeOf x == "Pointer" && pointerType x == "Nd"
 
 -- ── Making arrays ────────────────────────────────────────────────
 
@@ -83,7 +83,7 @@ _getFlat a i = if (i < 0) (error "ndarray: index out of range") (_c.mnd_get a i)
 _flatIndex sh idx = \
   if (len idx /= len sh) (0 - 1) \
   (fold (\acc p -> if (acc < 0 || p.i < 0 || p.i >= p.n) (0 - 1) (acc * p.n + p.i)) 0 (_p.map (\k -> _axisIdx (_at sh k) (_at idx k)) (range 0 (len sh))))
-_axisIdx n i = {n = n; i = if (i < 0) (i + n) i}
+_axisIdx n i = (n = n; i = if (i < 0) (i + n) i)
 _at xs k = default 0 (head (drop k xs))
 
 -- The single value of a 0-d (or one-element) array

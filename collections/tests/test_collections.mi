@@ -100,7 +100,7 @@ main world =
   check "hm stress get" (te.eq (c.hm_get_or m2 "f" 0) 6) world
 
   -- hm_from_list
-  m3 = c.hm_from_list [{key = "a"; val = 1}, {key = "b"; val = 2}, {key = "c"; val = 3}]
+  m3 = c.hm_from_list [(key = "a"; val = 1), (key = "b"; val = 2), (key = "c"; val = 3)]
   check "hm_from_list size" (te.eq (c.hm_size m3) 3) world
   check "hm_from_list get" (te.eq (c.hm_get_or m3 "b" 0) 2) world
 
@@ -114,7 +114,7 @@ main world =
   check "hm_update" (te.eq (c.hm_get_or m3 "a" 0) 101) world
 
   -- hm_merge
-  m4 = c.hm_from_list [{key = "x"; val = 99}]
+  m4 = c.hm_from_list [(key = "x"; val = 99)]
   c.hm_merge m3 m4
   check "hm_merge" (te.eq (c.hm_get_or m3 "x" 0) 99) world
 

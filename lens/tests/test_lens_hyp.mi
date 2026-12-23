@@ -2,7 +2,7 @@
 hyp = import "../../testing/hypothesis.mi"
 l = import "../lens.mi"
 
-mk_x v = {x = v}
+mk_x v = (x = v)
 
 main world =
   world.io.println (hyp.check "get-set" 50 42 (hyp.gen_int 0 100) (\v -> l.view (l.field "x") (l.set (l.field "x") (mk_x 0) v) == v))

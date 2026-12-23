@@ -8,8 +8,8 @@ gen_data n s acc = if (n <= 0) acc \
   (gen_data (n - 1) (sort_rng s) (concat [s % 10000] acc))
 
 -- BST: use records with tag "Leaf" or "Node"
-mk_leaf = {tag = "L"}
-mk_node l v r = {tag = "N"; left = l; val = v; right = r}
+mk_leaf = (tag = "L")
+mk_node l v r = (tag = "N"; left = l; val = v; right = r)
 
 -- Insert into BST
 ins t x = if (t.tag == "L") (mk_node mk_leaf x mk_leaf) \

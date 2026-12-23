@@ -8,7 +8,7 @@
 --   doc = j.parse "{\"name\": \"milang\", \"tags\": [\"fp\", \"small\"]}"
 --   doc -> Ok = j.stringify (default j.JNull (j.get "tags" doc.value))
 --   -- "[\"fp\",\"small\"]"
---   j.encode {name = "x"; sizes = [1, 2]}   -- "{\"name\":\"x\",\"sizes\":[1,2]}"
+--   j.encode (name = "x"; sizes = [1, 2])   -- "{\"name\":\"x\",\"sizes\":[1,2]}"
 --
 -- parse returns Ok value or Err msg (with the byte offset).
 
@@ -18,8 +18,8 @@ Json = {JNull; JBool b; JNum n; JStr s; JArr items; JObj entries}
 
 -- ── Parsing ──────────────────────────────────────────────────────
 
-_ok v p = {ok = 1; val = v; pos = p; err = ""}
-_fail msg p = {ok = 0; val = JNull; pos = p; err = msg}
+_ok v p = (ok = 1; val = v; pos = p; err = "")
+_fail msg p = (ok = 0; val = JNull; pos = p; err = msg)
 
 _byte s i = default (0 - 1) (byteAt s i)
 _isWs b = b == 32 || b == 9 || b == 10 || b == 13
@@ -123,7 +123,7 @@ _objKey s k entries = \
   (_fail "expected ':'" (_ws s k.pos)))
 _objVal s key r entries = \
   if (r.ok == 0) r \
-  (_objSep s (_ws s r.pos) (push entries ({key = key; val = r.val})))
+  (_objSep s (_ws s r.pos) (push entries (key = key; val = r.val)))
 _objSep s i entries = \
   if (_byte s i == 44) (_objEntries s (_ws s (i + 1)) entries) \
   (if (_byte s i == 125) (_ok (JObj entries) (i + 1)) (_fail "expected ',' or '}'" i))
@@ -180,7 +180,7 @@ _fromRecord v t = \
   (if (t == "Nothing") JNull \
   (if (t == "Just") (fromValue v.val) \
   (if (_isJson t) v \
-  (JObj (map (\n -> {key = n; val = fromValue (default 0 (getField v n))}) (fieldNames v))))))
+  (JObj (map (\n -> (key = n; val = fromValue (default 0 (getField v n)))) (fieldNames v))))))
 _isJson t = t == "JNull" || t == "JBool" || t == "JNum" || t == "JStr" || t == "JArr" || t == "JObj"
 
 -- JSON text for an ordinary milang value (see fromValue)
@@ -236,8 +236,8 @@ object entries = JObj entries
 set key val v = v ->
   JObj = JObj (_setEntry key val v.entries)
   _ = v
-_setEntry key val entries = _setFin key val (fold (\acc e -> _setStep key val acc e) ({found = 0; out = []}) entries)
+_setEntry key val entries = _setFin key val (fold (\acc e -> _setStep key val acc e) (found = 0; out = []) entries)
 _setStep key val acc e = \
-  if (e.key == key) ({found = 1; out = push acc.out ({key = key; val = val})}) \
-  ({found = acc.found; out = push acc.out e})
-_setFin key val r = if (r.found) r.out (push r.out ({key = key; val = val}))
+  if (e.key == key) (found = 1; out = push acc.out (key = key; val = val)) \
+  (found = acc.found; out = push acc.out e)
+_setFin key val r = if (r.found) r.out (push r.out (key = key; val = val))

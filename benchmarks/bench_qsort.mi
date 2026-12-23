@@ -10,7 +10,7 @@ empty xs = default (0 - 1) (head xs) < 0
 hd xs = default 0 (head xs)
 tl xs = default [] (tail xs)
 
-partition p xs lo hi = if (empty xs) ({lo = lo; hi = hi}) \
+partition p xs lo hi = if (empty xs) (lo = lo; hi = hi) \
   (if (hd xs < p) \
     (partition p (tl xs) (concat [hd xs] lo) hi) \
     (partition p (tl xs) lo (concat [hd xs] hi)))

@@ -40,7 +40,7 @@ main world =
   check "urlDecode bad" (t.eq (show (enc.urlDecode "a%2")) "ERR url: bad % escape") world
   check "formEncode" (t.eq (enc.formEncode "a b+c") "a+b%2Bc") world
   check "formDecode" (t.eq (show (enc.formDecode "a+b%2Bc")) "a b+c") world
-  check "formQuery" (t.eq (enc.formQuery [{key = "q"; val = "milang lang"}, {key = "n"; val = "1"}]) "q=milang+lang&n=1") world
+  check "formQuery" (t.eq (enc.formQuery [(key = "q"; val = "milang lang"), (key = "n"; val = "1")]) "q=milang+lang&n=1") world
 
   zero16 = join "" (map (\_ -> fromByte 0) (range 0 16))
   check "uuidFormat" (t.eq (enc.uuidFormat (dyn zero16)) "00000000-0000-0000-0000-000000000000") world

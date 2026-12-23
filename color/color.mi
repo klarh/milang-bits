@@ -62,6 +62,6 @@ strip_step acc ch = \
     (if (ch == "m") (setField acc "skip" 0) (acc)) \
     (if (ch == "\x1b") (setField acc "skip" 1) \
     (setField acc "out" (acc.out + ch)))
-strip_seed = {out = ""; skip = 0}
+strip_seed = (out = ""; skip = 0)
 get_out r = r.out
 strip text = get_out (fold strip_step strip_seed (split text ""))

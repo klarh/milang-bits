@@ -6,15 +6,15 @@
 --   v = import "vector/vector.mi"
 --   a = v.vec2 3 4
 --   v.length a                      -- 5.0
---   v.add2 a (v.vec2 1 1)           -- {x = 4; y = 5}
---   v.cross (v.vec3 1 0 0) (v.vec3 0 1 0)   -- {x = 0; y = 0; z = 1}
+--   v.add2 a (v.vec2 1 1)           -- (x = 4; y = 5)
+--   v.cross (v.vec3 1 0 0) (v.vec3 0 1 0)   -- (x = 0; y = 0; z = 1)
 --   v.dot [1, 2, 3] [4, 5, 6]       -- 32 (list vectors)
 
 m = import "std/math"
 
 -- ── 2D ───────────────────────────────────────────────────────────
 
-vec2 x y = {x = x; y = y}
+vec2 x y = (x = x; y = y)
 zero2 = vec2 0 0
 
 add2 a b = vec2 (a.x + b.x) (a.y + b.y)
@@ -52,7 +52,7 @@ mid2 a b = lerp2 0.5 a b
 
 -- ── 3D ───────────────────────────────────────────────────────────
 
-vec3 x y z = {x = x; y = y; z = z}
+vec3 x y z = (x = x; y = y; z = z)
 zero3 = vec3 0 0 0
 
 add3 a b = vec3 (a.x + b.x) (a.y + b.y) (a.z + b.z)

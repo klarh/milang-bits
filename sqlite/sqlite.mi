@@ -28,7 +28,7 @@ _s m = default "" m
 
 _ann ffi ns = values =>
   ffi.bytes "mis_cell_bytes" 3
-_c = import' "sqlite_ffi.h" ({src = "sqlite_ffi.c"; flags = "-lsqlite3"; annotate = _ann})
+_c = import' "sqlite_ffi.h" (src = "sqlite_ffi.c"; flags = "-lsqlite3"; annotate = _ann)
 
 -- Open a database file (created if missing); ":memory:" for a private
 -- in-memory one. Ok db or Err msg. The connection is closed when the
@@ -59,7 +59,7 @@ _query st params = \
   (_fetch st (_bindAll st params))
 _fetch st bad = if (bad > 0) (Err (_s (_c.mis_error st))) (_fetched st (_c.mis_fetch_all st))
 _fetched st rc = if (rc /= 0) (Err (_s (_c.mis_error st))) (Ok (_result st (_c.mis_ncols st)))
-_result st nc = {columns = map (\c -> _s (_c.mis_col_name st c)) (range 0 nc); rows = map (\r -> _row st r nc) (range 0 (_c.mis_nrows st))}
+_result st nc = (columns = map (\c -> _s (_c.mis_col_name st c)) (range 0 nc); rows = map (\r -> _row st r nc) (range 0 (_c.mis_nrows st)))
 _row st r nc = map (\c -> _cell st r c (_c.mis_cell_type st r c)) (range 0 nc)
 _cell st r c ty = \
   if (ty == 1) (SqlInt (_c.mis_cell_int st r c)) \
@@ -69,8 +69,8 @@ _cell st r c ty = \
 _blob st r c = _c.mis_cell_bytes st r c
 
 -- Bind every parameter (to ?1, ?2, ...); the number that failed
-_bindAll st params = (fold (\acc p -> _bindNext st acc p) ({i = 1; bad = 0}) params).bad
-_bindNext st acc p = {i = acc.i + 1; bad = acc.bad + (if (_bind st acc.i p == 0) 0 1)}
+_bindAll st params = (fold (\acc p -> _bindNext st acc p) (i = 1; bad = 0) params).bad
+_bindNext st acc p = (i = acc.i + 1; bad = acc.bad + (if (_bind st acc.i p == 0) 0 1))
 _bind st i p = p ->
   SqlNull = _c.mis_bind_null st i
   SqlInt = _c.mis_bind_int st i p.v
@@ -87,7 +87,7 @@ rowsOr d r = r ->
 
 -- Rows as records keyed by column name
 records res = map (\row -> _toRecord res.columns row) res.rows
-_toRecord cols row = (fold (\acc c -> {rec = setField acc.rec c (default SqlNull (head acc.rest)); rest = drop 1 acc.rest}) ({rec = {}; rest = row}) cols).rec
+_toRecord cols row = (fold (\acc c -> (rec = setField acc.rec c (default SqlNull (head acc.rest)); rest = drop 1 acc.rest)) (rec = (); rest = row) cols).rec
 
 -- Ok-chaining: f r.value when r is Ok, else r unchanged
 andThen f r = r ->

@@ -79,7 +79,7 @@ Fixed-size dense vectors (Vec2, Vec3, Vec4) and matrices (Mat3, Mat4):
 A unified lazy iteration abstraction that works across `List`, `Array`,
 file lines, map entries, and any user-defined sequence:
 
-- **Core protocol**: `next` returns `Maybe` — `Just {val; rest}` or
+- **Core protocol**: `next` returns `Maybe` — `Just {val = x; rest = r}` or
   `Nothing`. Any type that implements `next` works with all combinators.
 - **Combinators**: `map`, `filter`, `take`, `drop`, `zip`, `flatMap`,
   `enumerate`, `takeWhile`, `dropWhile`, `scan`, `chunk`, `window`.

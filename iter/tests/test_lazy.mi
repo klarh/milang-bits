@@ -17,7 +17,7 @@ main world =
   check "iterate" (t.eq (show (it.toList (it.take 6 (it.iterate (\x -> x * 2) k)))) "[1, 2, 4, 8, 16, 32]") world
   check "repeat" (t.eq (show (it.toList (it.take 3 (it.repeat "a")))) "[a, a, a]") world
   check "cycle" (t.eq (show (it.toList (it.take 7 (it.cycle [1, 2, 3])))) "[1, 2, 3, 1, 2, 3, 1]") world
-  check "unfold" (t.eq (show (it.toList (it.unfold (\s -> if (s > 100) Nothing (Just ({val = s; seed = s * 3}))) k))) "[1, 3, 9, 27, 81]") world
+  check "unfold" (t.eq (show (it.toList (it.unfold (\s -> if (s > 100) Nothing (Just {val = s; seed = s * 3})) k))) "[1, 3, 9, 27, 81]") world
   check "drop" (t.eq (show (it.toList (it.drop 7 (it.range 0 n)))) "[7, 8, 9]") world
   check "drop past end" (t.eq (show (it.toList (it.drop 20 (it.range 0 n)))) "[]") world
   check "takeWhile" (t.eq (show (it.toList (it.takeWhile (\x -> x < 4) (it.from 0)))) "[0, 1, 2, 3]") world
@@ -46,6 +46,6 @@ main world =
   check "all fails" (t.eq (toString (it.all (\x -> x < 5) (it.from 0))) "0") world
   check "lines" (t.eq (show (it.toList (it.map (\l -> len l) (it.lines "ab\ncde\n\nf")))) "[2, 3, 0, 1]") world
   check "reusable" (t.eq (show (it.toList (it.take 2 (it.from k))) + show (it.toList (it.take 2 (it.from k)))) "[1, 2][1, 2]") world
-  check "make" (t.eq (show (it.toList (it.make (\_ -> Just ({val = 7; rest = it.empty}))))) "[7]") world
+  check "make" (t.eq (show (it.toList (it.make (\_ -> Just {val = 7; rest = it.empty})))) "[7]") world
   check "long pipeline (no stack growth)" (t.eq (toString (it.count (it.filter (\x -> x % 2 == 0) (it.range 0 (n * 100000))))) "500000") world
   0

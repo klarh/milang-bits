@@ -1,9 +1,9 @@
 -- Benchmark: Binary search tree — insert 10000 values, sum all nodes
 -- Tests: record creation, tree traversal, persistent data structures
 
-mk_leaf v = {val = v; left = Nothing; right = Nothing}
-mk_inner v l r = {val = v; left = l; right = r}
-empty_rec = {val = 0; left = Nothing; right = Nothing}
+mk_leaf v = (val = v; left = Nothing; right = Nothing)
+mk_inner v l r = (val = v; left = l; right = r)
+empty_rec = (val = 0; left = Nothing; right = Nothing)
 unwrap t = default empty_rec t
 
 bst_insert t v = if (t == Nothing) (Just (mk_leaf v)) \

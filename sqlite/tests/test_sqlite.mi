@@ -12,7 +12,7 @@ status r = r ->
   Ok = "ok"
   Err = "ERR " + r.msg
 
-cols r = (s.valueOr ({columns = []; rows = []}) r).columns
+cols r = (s.valueOr (columns = []; rows = []) r).columns
 firstCell r = s.asText "" (default s.SqlNull (head (default [] (head (s.rowsOr [] r)))))
 
 withDb r = r ->
@@ -47,7 +47,7 @@ tests db world =
   agg = s.query db "SELECT count(*), avg(age), sum(score) FROM people" []
   check "aggregates" (t.eq (shown agg) [["3", "32.666666666666664", "4.5"]]) world
   recs = s.query db "SELECT name, age FROM people WHERE age < 30" []
-  check "records" (t.eq (map (\r -> s.asInt 0 (default s.SqlNull (getField r "age"))) (s.records (s.valueOr ({columns = []; rows = []}) recs))) [27]) world
+  check "records" (t.eq (map (\r -> s.asInt 0 (default s.SqlNull (getField r "age"))) (s.records (s.valueOr (columns = []; rows = []) recs))) [27]) world
 
   check "syntax error" (t.eq (status (s.exec db "SELEC nonsense")) "ERR near \"SELEC\": syntax error") world
   check "query error" (t.eq (shown (s.query db "SELECT nope FROM people" [])) [["ERR no such column: nope"]]) world

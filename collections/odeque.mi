@@ -6,8 +6,8 @@
 -- O(1) reverse by swapping the two lists.
 
 -- Helpers for record construction (avoids {}-as-where-clause parsing ambiguity)
-oq_mk f b fs bs = {f = f; b = b; fs = fs; bs = bs}
-oq_result v r = {val = v; rest = r}
+oq_mk f b fs bs = (f = f; b = b; fs = fs; bs = bs)
+oq_result v r = (val = v; rest = r)
 
 -- Internal: reverse a list
 oq_rev xs = fold (\acc x -> concat [x] acc) [] xs

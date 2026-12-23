@@ -9,7 +9,7 @@
 --   c = import "csv/csv.mi"
 --   c.parse "name,note\nann,\"likes \"\"tea\"\", cake\"\n"
 --     -- [["name", "note"], ["ann", "likes \"tea\", cake"]]
---   c.records "name,age\nann,31"      -- [{name = "ann"; age = "31"}]
+--   c.records "name,age\nann,31"      -- [(name = "ann"; age = "31")]
 --   c.format [["a", "b,c"], ["1", "2"]]  -- "a,\"b,c\"\n1,2\n"
 --
 -- Every field is a string; convert with toInt / toFloat as needed.
@@ -22,20 +22,20 @@ parseWith delim text = _finish (fold (\acc c -> _step delim acc c) _start (split
 
 -- Parser state: st 0 = in an unquoted field, 1 = inside quotes, 2 = just
 -- after a quote inside quotes; q = the current field was quoted
-_start = {rows = []; row = []; field = ""; st = 0; q = 0}
+_start = (rows = []; row = []; field = ""; st = 0; q = 0)
 
 _step delim acc c = \
   if (acc.st == 1) (_inQuotes acc c) \
-  (if (acc.st == 2 && c == "\"") (acc <- {field = acc.field + "\""; st = 1}) \
-  (if (c == delim) (acc <- {row = push acc.row acc.field; field = ""; st = 0; q = 0}) \
+  (if (acc.st == 2 && c == "\"") (acc <- (field = acc.field + "\""; st = 1)) \
+  (if (c == delim) (acc <- (row = push acc.row acc.field; field = ""; st = 0; q = 0)) \
   (if (c == "\n") (_endRow acc) \
   (if (c == "\r") acc \
-  (if (c == "\"" && acc.st == 0 && acc.field == "" && acc.q == 0) (acc <- {st = 1; q = 1}) \
-  (acc <- {field = acc.field + c; st = 0}))))))
+  (if (c == "\"" && acc.st == 0 && acc.field == "" && acc.q == 0) (acc <- (st = 1; q = 1)) \
+  (acc <- (field = acc.field + c; st = 0)))))))
 
-_inQuotes acc c = if (c == "\"") (acc <- {st = 2}) (acc <- {field = acc.field + c})
+_inQuotes acc c = if (c == "\"") (acc <- (st = 2)) (acc <- (field = acc.field + c))
 
-_endRow acc = acc <- {rows = push acc.rows (push acc.row acc.field); row = []; field = ""; st = 0; q = 0}
+_endRow acc = acc <- (rows = push acc.rows (push acc.row acc.field); row = []; field = ""; st = 0; q = 0)
 
 _finish acc = \
   if (len acc.row > 0 || acc.field /= "" || acc.q == 1) (push acc.rows (push acc.row acc.field)) \
@@ -43,15 +43,15 @@ _finish acc = \
 
 -- The first row as headers and the rest as rows: {headers; rows}
 table text = _table (parse text)
-_table rows = {headers = default [] (head rows); rows = drop 1 rows}
+_table rows = (headers = default [] (head rows); rows = drop 1 rows)
 
 -- Rows as records keyed by the header row. Missing fields are "", extra
 -- fields are dropped.
 records text = _records (parse text)
 _records rows = _recordsOf (default [] (head rows)) (drop 1 rows)
 _recordsOf hs rows = map (\r -> _record hs r) rows
-_record hs r = (fold (\acc h -> _recField acc h) ({rec = {}; rest = r}) hs).rec
-_recField acc h = {rec = setField acc.rec h (default "" (head acc.rest)); rest = drop 1 acc.rest}
+_record hs r = (fold (\acc h -> _recField acc h) (rec = (); rest = r) hs).rec
+_recField acc h = (rec = setField acc.rec h (default "" (head acc.rest)); rest = drop 1 acc.rest)
 
 -- Column i of every row ("" where a row is too short)
 column i rows = map (\r -> default "" (head (drop i r))) rows

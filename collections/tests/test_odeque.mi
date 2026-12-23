@@ -4,7 +4,7 @@ te = import "../../testing/testing.mi"
 check :~ [console]
 check label result world = world.io.println (te.fmt label result)
 
-mk_def v r = {val = v; rest = r}
+mk_def v r = (val = v; rest = r)
 def_pop = mk_def 0 (dq.empty)
 
 main world =

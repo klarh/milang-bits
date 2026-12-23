@@ -6,12 +6,12 @@
 #include <string.h>
 #include <unistd.h>
 
-typedef struct {
+struct MisStream {
     FILE *f;
     char err[256];
     char *buf;      /* line or chunk storage, reused */
     size_t cap;
-} MisStream;
+};
 
 static char last_err[256];
 static char temp_path[4096];
@@ -20,7 +20,7 @@ static void set_err(MisStream *s, const char *what) {
     snprintf(s->err, sizeof s->err, "%s: %s", what, strerror(errno));
 }
 
-void *mis_open(const char *path, const char *mode) {
+MisStream *mis_open(const char *path, const char *mode) {
     MisStream *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     const char *m = strcmp(mode, "r") == 0 ? "rb" : strcmp(mode, "w") == 0 ? "wb"
@@ -31,8 +31,8 @@ void *mis_open(const char *path, const char *mode) {
     return s;
 }
 
-long mis_ok(void *h) { MisStream *s = h; return s && s->f && !s->err[0]; }
-const char *mis_error(void *h) { MisStream *s = h; return !s ? "out of memory" : s->err[0] ? s->err : s->f ? "" : "stream is closed"; }
+long mis_ok(MisStream *h) { MisStream *s = h; return s && s->f && !s->err[0]; }
+const char *mis_error(MisStream *h) { MisStream *s = h; return !s ? "out of memory" : s->err[0] ? s->err : s->f ? "" : "stream is closed"; }
 
 static int grow(MisStream *s, size_t need) {
     if (need <= s->cap) return 1;
@@ -44,7 +44,7 @@ static int grow(MisStream *s, size_t need) {
     return 1;
 }
 
-const char *mis_read_line(void *h, long *len, long *status) {
+const char *mis_read_line(MisStream *h, long *len, long *status) {
     MisStream *s = h;
     *len = 0;
     if (!s || !s->f) { *status = -1; return ""; }
@@ -59,7 +59,7 @@ const char *mis_read_line(void *h, long *len, long *status) {
     return s->buf;
 }
 
-const char *mis_read(void *h, long max, long *len, long *status) {
+const char *mis_read(MisStream *h, long max, long *len, long *status) {
     MisStream *s = h;
     *len = 0;
     if (!s || !s->f || max < 0) { *status = -1; return ""; }
@@ -74,21 +74,21 @@ const char *mis_read(void *h, long max, long *len, long *status) {
     return s->buf;
 }
 
-long mis_write(void *h, const char *data, long n) {
+long mis_write(MisStream *h, const char *data, long n) {
     MisStream *s = h;
     if (!s || !s->f) return -1;
     if (n > 0 && fwrite(data, 1, (size_t)n, s->f) != (size_t)n) { set_err(s, "write"); return -1; }
     return n;
 }
 
-long mis_flush(void *h) {
+long mis_flush(MisStream *h) {
     MisStream *s = h;
     if (!s || !s->f) return -1;
     if (fflush(s->f) != 0) { set_err(s, "flush"); return -1; }
     return 0;
 }
 
-long mis_seek(void *h, long offset, long whence) {
+long mis_seek(MisStream *h, long offset, long whence) {
     MisStream *s = h;
     if (!s || !s->f) return -1;
     int w = whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET;
@@ -96,7 +96,7 @@ long mis_seek(void *h, long offset, long whence) {
     return 0;
 }
 
-long mis_tell(void *h) {
+long mis_tell(MisStream *h) {
     MisStream *s = h;
     if (!s || !s->f) return -1;
     long p = ftell(s->f);
@@ -104,7 +104,7 @@ long mis_tell(void *h) {
     return p;
 }
 
-long mis_close(void *h) {
+long mis_close(MisStream *h) {
     MisStream *s = h;
     if (!s || !s->f) return 0;
     int rc = fclose(s->f);
@@ -113,7 +113,7 @@ long mis_close(void *h) {
     return 0;
 }
 
-void mis_free(void *h) {
+void mis_free(MisStream *h) {
     MisStream *s = h;
     if (!s) return;
     if (s->f) fclose(s->f);

@@ -5,7 +5,7 @@
 -- 1970-01-01T00:00:00Z), so arithmetic is plain addition.
 --
 --   d = import "datetime/datetime.mi"
---   t = d.fromUnix 1700000000           -- {year = 2023; month = 11; day = 14; ...}
+--   t = d.fromUnix 1700000000           -- (year = 2023; month = 11; day = 14; ...)
 --   d.format "%Y-%m-%d %H:%M:%S" t       -- "2023-11-14 22:13:20"
 --   d.toIso (d.addDays 30 t)
 --   d.parseIso "2024-02-29T12:00:00+02:00"  -- Ok {...} (converted to UTC)
@@ -38,19 +38,19 @@ _cfd3 era doe = _cfd4 era doe ((doe - doe / 1460 + doe / 36524 - doe / 146096) /
 _cfd4 era doe yoe = _cfd5 (yoe + era * 400) (doe - (365 * yoe + yoe / 4 - yoe / 100))
 _cfd5 y doy = _cfd6 y doy ((5 * doy + 2) / 153)
 _cfd6 y doy mp = _cfd7 y (doy - (153 * mp + 2) / 5 + 1) (if (mp < 10) (mp + 3) (mp - 9))
-_cfd7 y d m = {year = if (m <= 2) (y + 1) y; month = m; day = d}
+_cfd7 y d m = (year = if (m <= 2) (y + 1) y; month = m; day = d)
 
 -- A DateTime from Unix seconds (Int or Float)
 fromUnix secs = _fromUnix (floor secs) (secs - floor secs)
 _fromUnix whole frac = _fromUnix2 (civilFromDays (_fdiv whole 86400)) (_fmod whole 86400) frac
-_fromUnix2 date sod frac = {year = date.year; month = date.month; day = date.day; hour = sod / 3600; minute = (sod % 3600) / 60; second = sod % 60 + frac}
+_fromUnix2 date sod frac = (year = date.year; month = date.month; day = date.day; hour = sod / 3600; minute = (sod % 3600) / 60; second = sod % 60 + frac)
 
 -- Unix seconds for a DateTime (a Float when the seconds are)
 toUnix t = daysFromCivil t.year t.month t.day * 86400 + t.hour * 3600 + t.minute * 60 + t.second
 
 -- A DateTime from parts
-date y m d = {year = y; month = m; day = d; hour = 0; minute = 0; second = 0}
-datetime y m d hh mm ss = {year = y; month = m; day = d; hour = hh; minute = mm; second = ss}
+date y m d = (year = y; month = m; day = d; hour = 0; minute = 0; second = 0)
+datetime y m d hh mm ss = (year = y; month = m; day = d; hour = hh; minute = mm; second = ss)
 
 -- The current UTC time (needs the `time` capability)
 now world = fromUnix (world.time.now 0)
@@ -63,7 +63,7 @@ addDays n t = addSeconds (n * 86400) t
 -- Add calendar months, clamping the day (Jan 31 + 1 month = Feb 28/29)
 addMonths n t = _addMonths (t.year * 12 + (t.month - 1) + n) t
 _addMonths total t = _addMonths2 (_fdiv total 12) (_fmod total 12 + 1) t
-_addMonths2 y m t = t <- {year = y; month = m; day = if (t.day > daysInMonth y m) (daysInMonth y m) t.day}
+_addMonths2 y m t = t <- (year = y; month = m; day = if (t.day > daysInMonth y m) (daysInMonth y m) t.day)
 addYears n t = addMonths (n * 12) t
 
 -- Differences
@@ -149,7 +149,7 @@ _fracEnd s i = if (slice s 19 20 == ".") (_fracDigits s 20) 19
 _fracDigits s i = if (i < len s && slice s i (i + 1) >= "0" && slice s i (i + 1) <= "9") (_fracDigits s (i + 1)) i
 _checkTime s t fe = \
   if (t.hour > 23 || t.minute > 59 || t.second > 60) (Err ("time out of range: " + s)) \
-  (_withZone s (t <- {second = t.second + _frac (slice s 19 fe)}) (slice s fe (len s)))
+  (_withZone s (t <- (second = t.second + _frac (slice s 19 fe))) (slice s fe (len s)))
 _frac f = if (len f < 2) 0 (default 0.0 (toFloat ("0" + f)))
 _withZone s t z = \
   if (z == "" || z == "Z" || z == "z") (Ok t) \

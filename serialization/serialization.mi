@@ -48,7 +48,7 @@ jf_step rec acc name = \
       (acc.out + json_string name + ": " + json_val (unwrap_just (getField rec name)))) \
     (setField acc "out" \
       (acc.out + ", " + json_string name + ": " + json_val (unwrap_just (getField rec name))))
-jf_seed = {out = ""; first = 1}
+jf_seed = (out = ""; first = 1)
 get_out r = r.out
 
 -- Serialize flat record to JSON object string
@@ -59,7 +59,7 @@ ja_step acc v = \
   if (acc.first == 1) \
     (setField (setField acc "first" 0) "out" (acc.out + json_val v)) \
     (setField acc "out" (acc.out + ", " + json_val v))
-ja_seed = {out = ""; first = 1}
+ja_seed = (out = ""; first = 1)
 
 -- Serialize flat list to JSON array string
 to_json_array xs = "[" + get_out (fold ja_step ja_seed xs) + "]"
@@ -92,5 +92,5 @@ ini_line_step acc a_line = \
       (slice a_line 0 (indexOf a_line "=")) \
       (slice a_line ((indexOf a_line "=") + 1) (len a_line))) \
     (acc)))
-ini_seed = {_type = "ini"}
+ini_seed = (_type = "ini")
 parse_ini text = fold ini_line_step ini_seed (split text "\n")

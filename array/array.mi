@@ -7,7 +7,7 @@
 -- Note: Arrays store integer values. For general-purpose use with
 -- milang values (strings, records), use Lists.
 
-ffi = import' "array_ffi.h" ({src = "array_ffi.c"})
+ffi = import' "array_ffi.h" (src = "array_ffi.c")
 
 -- Create a new empty array with initial capacity
 new cap = gc_manage (ffi.mi_array_new cap) ffi.mi_array_free
@@ -89,10 +89,10 @@ from_range start end = gc_manage result ffi.mi_array_free
   dummy = fold (\_ i -> ffi.mi_array_push result i) 0 (range start end)
 
 -- List of {idx; val} records for each element
-arr_enumerate a = map (\i -> {idx = i; val = ffi.mi_array_get a i}) (range 0 (ffi.mi_array_len a))
+arr_enumerate a = map (\i -> (idx = i; val = ffi.mi_array_get a i)) (range 0 (ffi.mi_array_len a))
 
 -- Pair elements from two arrays as list of {fst; snd} records
-arr_zip a b = map (\i -> {fst = ffi.mi_array_get a i; snd = ffi.mi_array_get b i}) (range 0 n)
+arr_zip a b = map (\i -> (fst = ffi.mi_array_get a i; snd = ffi.mi_array_get b i)) (range 0 n)
   n = if (ffi.mi_array_len a < ffi.mi_array_len b) (ffi.mi_array_len a) (ffi.mi_array_len b)
 
 -- Combine two arrays element-wise with function f

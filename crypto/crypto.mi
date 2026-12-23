@@ -17,7 +17,7 @@ _ann ffi ns = values =>
   ffi.bytes "mic_hash" 3
   ffi.bytes "mic_hmac" 5
   ffi.bytes "mic_pbkdf2_sha256" 6
-_c = import' "crypto_ffi.h" ({src = "crypto_ffi.c"; annotate = _ann})
+_c = import' "crypto_ffi.h" (src = "crypto_ffi.c"; annotate = _ann)
 
 -- The C functions only compute: no effects to keep in order
 _hash :~ [pure]

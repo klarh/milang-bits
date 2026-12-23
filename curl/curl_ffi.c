@@ -5,13 +5,13 @@
 #include <string.h>
 
 typedef struct { char *p; size_t n, cap; } Buf;
-typedef struct {
+struct MiuRes {
     Buf body, headers;
     long status;
     char *url;
     char err[CURL_ERROR_SIZE];
     int failed;
-} MiuRes;
+};
 
 static void buf_add(Buf *b, const char *p, size_t n) {
     if (b->n + n + 1 > b->cap) {
@@ -34,7 +34,7 @@ static size_t on_header(char *p, size_t sz, size_t nm, void *ud) {
     return sz * nm;
 }
 
-void *miu_request(const char *method, const char *url, const char *body, long body_len,
+MiuRes *miu_request(const char *method, const char *url, const char *body, long body_len,
                   const char *headers, long timeout_ms, long follow) {
     static int inited = 0;
     if (!inited) { curl_global_init(CURL_GLOBAL_DEFAULT); inited = 1; }
@@ -81,17 +81,17 @@ void *miu_request(const char *method, const char *url, const char *body, long bo
     return r;
 }
 
-long miu_ok(void *res) { return !((MiuRes *)res)->failed; }
-const char *miu_error(void *res) { MiuRes *r = res; return r->failed ? r->err : ""; }
-long miu_status(void *res) { return ((MiuRes *)res)->status; }
-const char *miu_headers(void *res) { return ((MiuRes *)res)->headers.p; }
-const char *miu_effective_url(void *res) { return ((MiuRes *)res)->url; }
-const char *miu_body(void *res, long *len) {
+long miu_ok(MiuRes *res) { return !((MiuRes *)res)->failed; }
+const char *miu_error(MiuRes *res) { MiuRes *r = res; return r->failed ? r->err : ""; }
+long miu_status(MiuRes *res) { return ((MiuRes *)res)->status; }
+const char *miu_headers(MiuRes *res) { return ((MiuRes *)res)->headers.p; }
+const char *miu_effective_url(MiuRes *res) { return ((MiuRes *)res)->url; }
+const char *miu_body(MiuRes *res, long *len) {
     MiuRes *r = res;
     *len = (long)r->body.n;
     return r->body.p;
 }
-void miu_free(void *res) {
+void miu_free(MiuRes *res) {
     MiuRes *r = res;
     free(r->body.p); free(r->headers.p); free(r->url); free(r);
 }

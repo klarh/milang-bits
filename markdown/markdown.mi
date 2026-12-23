@@ -61,7 +61,7 @@ _headingAt t = _headingN t (_run t 0 35)
 _headingN t n = \
   if (n < 1 || n > 6) Nothing \
   (if (n < len t && not (_isSpaceB (_b t n))) Nothing \
-  (Just ({level = n; text = _closingHashes (trim (slice t n (len t)))})))
+  (Just {level = n; text = _closingHashes (trim (slice t n (len t)))}))
 -- "Title ##" -> "Title" (the closing run must follow a space)
 _closingHashes t = _closingFrom t (_hashStart t (len t))
 _hashStart t i = if (i > 0 && _b t (i - 1) == 35) (_hashStart t (i - 1)) i
@@ -78,7 +78,7 @@ _fence l = if (_indent l >= 4) Nothing (_fenceAt (_trimStart l) (_indent l))
 _fenceAt t ind = _fenceRun t ind (_b t 0) (_run t 0 (_b t 0))
 _fenceRun t ind c n = \
   if ((c == 96 || c == 126) && n >= 3 && not (c == 96 && indexOf (slice t n (len t)) "`" >= 0)) \
-    (Just ({c = c; n = n; info = trim (slice t n (len t)); ind = ind})) \
+    (Just {c = c; n = n; info = trim (slice t n (len t)); ind = ind}) \
     Nothing
 _closesFence f l = _indent l < 4 && _run (_trimStart l) 0 f.c >= f.n && _blank (slice (_trimStart l) (_run (_trimStart l) 0 f.c) (len (_trimStart l)))
 
@@ -86,12 +86,12 @@ _closesFence f l = _indent l < 4 && _run (_trimStart l) 0 f.c >= f.n && _blank (
 _marker l = if (_indent l >= 4) Nothing (_markerAt l (_indent l) (_trimStart l))
 _markerAt l ind t = \
   if ((_b t 0 == 45 || _b t 0 == 42 || _b t 0 == 43) && (len t == 1 || _isSpaceB (_b t 1))) \
-    (Just ({ordered = 0; start = 1; delim = _b t 0; width = ind + _markerPad t 1})) \
+    (Just {ordered = 0; start = 1; delim = _b t 0; width = ind + _markerPad t 1}) \
     (_ordered ind t (_digits t 0))
 _digits t i = if (i < 9 && _b t i >= 48 && _b t i <= 57) (_digits t (i + 1)) i
 _ordered ind t d = \
   if (d > 0 && (_b t d == 46 || _b t d == 41) && (len t == d + 1 || _isSpaceB (_b t (d + 1)))) \
-    (Just ({ordered = 1; start = default 1 (toInt (slice t 0 d)); delim = _b t d; width = ind + _markerPad t (d + 1)})) \
+    (Just {ordered = 1; start = default 1 (toInt (slice t 0 d)); delim = _b t d; width = ind + _markerPad t (d + 1)}) \
     Nothing
 -- marker plus the spaces after it (1 when the content is blank or starts
 -- with code indentation)
@@ -214,7 +214,7 @@ _hasContent cur = any (\l -> not (_blank l)) cur
 _itemOther opts m l rest cur items blankSeen loose acc mk = mk ->
   Just = \
     if (_sameList m mk.val && not (_isHr l)) \
-      (_items opts (m <- {width = mk.val.width}) rest [_firstLine l mk.val] (_pushItem cur items) 0 (loose || blankSeen) acc) \
+      (_items opts (m <- (width = mk.val.width)) rest [_firstLine l mk.val] (_pushItem cur items) 0 (loose || blankSeen) acc) \
       (_listDone opts m (Cons l rest) (_pushItem cur items) loose acc)
   Nothing = \
     if (not blankSeen && not (_interrupts l) && _lastIsPara cur) (_items opts m rest (Cons (_trimStart l) cur) items 0 loose acc) \
@@ -377,8 +377,8 @@ _destTitle t = _destSplit t (_titleStart t)
 _titleStart t = _titleFrom t (indexOf t " \"") (indexOf t " '")
 _titleFrom t a b = if (a >= 0 && (b < 0 || a < b)) a b
 _destSplit t k = \
-  if (k < 0) {dest = _angleDest t; title = ""} \
-  {dest = _angleDest (trim (slice t 0 k)); title = slice (trim (slice t k (len t))) 1 (len (trim (slice t k (len t))) - 1)}
+  if (k < 0) (dest = _angleDest t; title = "") \
+  (dest = _angleDest (trim (slice t 0 k)); title = slice (trim (slice t k (len t))) 1 (len (trim (slice t k (len t))) - 1))
 _angleDest d = if (startsWith d "<" && endsWith d ">") (slice d 1 (len d - 1)) d
 _linkHtml opts img text dt = \
   if (img) ("<img src=\"" + _url opts dt.dest + "\" alt=\"" + escapeHtml (_plain text) + "\"" + _titleAttr dt.title + " />") \
@@ -417,11 +417,11 @@ _isTag t = len t > 0 && (_htmlStart (_b t 0) || _b t 0 == 63)
 _lines src = split (replace (replace src "\r\n" "\n") "\t" "    ") "\n"
 
 -- Markdown text as HTML (raw HTML in the text is kept)
-toHtml src = _blocks {safe = 0} 0 (_lines src) []
+toHtml src = _blocks (safe = 0) 0 (_lines src) []
 
 -- Markdown text as HTML, with raw HTML escaped and javascript:/vbscript:/
 -- data:text/html links replaced by #: for text from untrusted users
-toHtmlSafe src = _blocks {safe = 1} 0 (_lines src) []
+toHtmlSafe src = _blocks (safe = 1) 0 (_lines src) []
 
 -- Inline markup only (no paragraphs): for a title or a table cell
-inline src = _inline {safe = 0} src
+inline src = _inline (safe = 0) src

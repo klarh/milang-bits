@@ -9,17 +9,17 @@
 
 -- Create a lens for a field name
 field_get name r = (getField r name).val
-field name = {get = field_get name; set = (\r v -> setField r name v)}
+field name = (get = field_get name; set = (\r v -> setField r name v))
 
 -- Create a lens with a custom default for missing fields
-field_default name dflt = {get = (\r -> default dflt (getField r name)); \
-  set = (\r v -> setField r name v)}
+field_default name dflt = (get = (\r -> default dflt (getField r name)); \
+  set = (\r v -> setField r name v))
 
 -- Compose two lenses: outer.inner
 -- compose (field "a") (field "b") accesses r.a.b
 compose outer inner = \
-  {get = (\r -> inner.get (outer.get r)); \
-   set = (\r v -> outer.set r (inner.set (outer.get r) v))}
+  (get = (\r -> inner.get (outer.get r)); \
+   set = (\r v -> outer.set r (inner.set (outer.get r) v)))
 
 -- View through a lens
 view lens r = lens.get r
@@ -31,23 +31,23 @@ set lens r v = lens.set r v
 over lens f r = lens.set r (f (lens.get r))
 
 -- Identity lens (returns the whole record)
-id_lens = {get = (\r -> r); set = (\r v -> v)}
+id_lens = (get = (\r -> r); set = (\r v -> v))
 
 -- Constant lens (always returns a fixed value, set is no-op)
-constant v = {get = (\r -> v); set = (\r x -> r)}
+constant v = (get = (\r -> v); set = (\r x -> r))
 
 -- Pair of lenses: view both at once (returns [a, b])
-pair l1 l2 = {get = (\r -> [l1.get r, l2.get r]); \
-  set = (\r v -> r)}
+pair l1 l2 = (get = (\r -> [l1.get r, l2.get r]); \
+  set = (\r v -> r))
 
 -- Lens that maps a function over the viewed value (read-only transform)
-mapped f lens = {get = (\r -> f (lens.get r)); set = lens.set}
+mapped f lens = (get = (\r -> f (lens.get r)); set = lens.set)
 
 -- Lens for first element of a list
-first_lens = {get = (\xs -> default 0 (head xs)); set = (\xs v -> push [v] (drop 1 xs))}
+first_lens = (get = (\xs -> default 0 (head xs)); set = (\xs v -> push [v] (drop 1 xs)))
 
 -- Lens for last element of a list
-last_lens = {get = (\xs -> default 0 (last xs)); set = (\xs v -> xs)}
+last_lens = (get = (\xs -> default 0 (last xs)); set = (\xs v -> xs))
 
 -- Path lens: access nested fields via list of names
 -- path_lens ["a", "b", "c"] accesses r.a.b.c

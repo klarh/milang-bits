@@ -4,7 +4,7 @@ ann ffi ns = values =>
   ffi.opaque "SDL_Event" |> ffi.include "<SDL2/SDL_events.h>" |> ffi.accessor "type" "uint32" |> ffi.accessor "key.keysym.sym" "int32" |> ffi.accessor "motion.x" "int32" |> ffi.accessor "motion.y" "int32" |> ffi.accessor "button.x" "int32" |> ffi.accessor "button.y" "int32"
   ffi.opaque "SDL_Surface" |> ffi.include "<SDL2/SDL_surface.h>" |> ffi.accessor "w" "int32" |> ffi.accessor "h" "int32"
 
-sdl = import' "/usr/include/SDL2/SDL_ttf.h" ({
+sdl = import' "/usr/include/SDL2/SDL_ttf.h" ((
   filter = ["SDL_Init", "SDL_Quit", "SDL_CreateWindow", "SDL_DestroyWindow",
             "SDL_CreateRenderer", "SDL_DestroyRenderer",
             "SDL_SetRenderDrawColor", "SDL_RenderClear", "SDL_RenderPresent",
@@ -30,7 +30,7 @@ sdl = import' "/usr/include/SDL2/SDL_ttf.h" ({
             "SDLK_a", "SDLK_d", "SDLK_s", "SDLK_w"];
   flags = "-lSDL2 -lSDL2_ttf";
   annotate = ann
-})
+))
 
 -- Event types (auto-extracted from SDL2 enums)
 evt_quit = sdl.SDL_QUIT
@@ -54,8 +54,8 @@ key_s = sdl.SDLK_s
 key_w = sdl.SDLK_w
 
 -- Color constructors
-color r g b a = {r = r; g = g; b = b; a = a}
-rgb r g b = {r = r; g = g; b = b; a = 255}
+color r g b a = (r = r; g = g; b = b; a = a)
+rgb r g b = (r = r; g = g; b = b; a = 255)
 black = rgb 0 0 0
 white = rgb 255 255 255
 red = rgb 255 0 0
@@ -67,10 +67,10 @@ magenta = rgb 255 0 255
 gray = rgb 128 128 128
 
 -- Rect constructor
-rect x y w h = {x = x; y = y; w = w; h = h}
+rect x y w h = (x = x; y = y; w = w; h = h)
 
 -- Window lifecycle
-init w h title = {window = win; renderer = ren; event = ev}
+init w h title = (window = win; renderer = ren; event = ev)
   d1 = sdl.SDL_Init sdl.SDL_INIT_VIDEO
   d2 = sdl.TTF_Init 0
   win = sdl.SDL_CreateWindow title sdl.SDL_WINDOWPOS_CENTERED sdl.SDL_WINDOWPOS_CENTERED w h sdl.SDL_WINDOW_SHOWN
@@ -113,7 +113,7 @@ next_event ctx = ev
   ekey = if (etype == sdl.SDL_KEYDOWN) (sdl.SDL_Event_key_keysym_sym ctx.event) (if (etype == sdl.SDL_KEYUP) (sdl.SDL_Event_key_keysym_sym ctx.event) 0)
   emx = if (etype == sdl.SDL_MOUSEMOTION) (sdl.SDL_Event_motion_x ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONDOWN) (sdl.SDL_Event_button_x ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_x ctx.event) 0))
   emy = if (etype == sdl.SDL_MOUSEMOTION) (sdl.SDL_Event_motion_y ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONDOWN) (sdl.SDL_Event_button_y ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_y ctx.event) 0))
-  ev = {type = etype; key = ekey; mx = emx; my = emy}
+  ev = (type = etype; key = ekey; mx = emx; my = emy)
 
 poll_event ctx = sdl.SDL_PollEvent ctx.event
 event_type ctx = sdl.SDL_Event_type ctx.event
@@ -139,7 +139,7 @@ try_font path rest size = result
 
 draw_text ctx text x y size c = r
   font = load_font size
-  sc = {r = c.r; g = c.g; b = c.b; a = c.a}
+  sc = (r = c.r; g = c.g; b = c.b; a = c.a)
   surf = (sdl.TTF_RenderText_Blended font text sc).val
   tex = sdl.SDL_CreateTextureFromSurface ctx.renderer surf
   sw = sdl.SDL_Surface_w surf

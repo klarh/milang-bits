@@ -5,13 +5,15 @@
 #define MI_ZLIB_FFI_H
 
 /* format: 0 zlib, 1 gzip, 2 raw deflate; level -1 (default) .. 9 */
-void *miz_deflate(const char *data, long n, long level, long format);
+typedef struct MizBuf MizBuf;
+
+MizBuf *miz_deflate(const char *data, long n, long level, long format);
 /* format: 0 zlib, 1 gzip, 2 raw deflate, 3 zlib or gzip (detected) */
-void *miz_inflate(const char *data, long n, long format);
-long miz_ok(void *buf);
-const char *miz_error(void *buf);
-const char *miz_data(void *buf, long *len);
-void miz_free(void *buf);
+MizBuf *miz_inflate(const char *data, long n, long format);
+long miz_ok(MizBuf *buf);
+const char *miz_error(MizBuf *buf);
+const char *miz_data(MizBuf *buf, long *len);
+void miz_free(MizBuf *buf);
 unsigned long miz_crc32(unsigned long crc, const char *data, long n);
 unsigned long miz_adler32(unsigned long adler, const char *data, long n);
 const char *miz_version(void);

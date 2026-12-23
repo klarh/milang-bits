@@ -69,8 +69,8 @@ main world =
   check "set" (t.eq (j.stringify (j.set "x" (j.JNum 2) withY)) "{\"x\":2,\"y\":1}") world
 
   -- writing milang values
-  check "encode record" (t.eq (j.encode ({name = "x"; sizes = [1, 2]; ok = Just 1.5; gone = Nothing})) "{\"name\":\"x\",\"sizes\":[1,2],\"ok\":1.5,\"gone\":null}") world
-  check "encode nested" (t.eq (j.encode [({a = [({b = "q\""})]}), ({a = [({b = ""})]})]) "[{\"a\":[{\"b\":\"q\\\"\"}]},{\"a\":[{\"b\":\"\"}]}]") world
-  check "encode keeps Json" (t.eq (j.encode ({v = j.JBool 1; w = j.JNull})) "{\"v\":true,\"w\":null}") world
+  check "encode record" (t.eq (j.encode (name = "x"; sizes = [1, 2]; ok = Just 1.5; gone = Nothing)) "{\"name\":\"x\",\"sizes\":[1,2],\"ok\":1.5,\"gone\":null}") world
+  check "encode nested" (t.eq (j.encode [(a = [(b = "q\"")]), (a = [(b = "")])]) "[{\"a\":[{\"b\":\"q\\\"\"}]},{\"a\":[{\"b\":\"\"}]}]") world
+  check "encode keeps Json" (t.eq (j.encode (v = j.JBool 1; w = j.JNull)) "{\"v\":true,\"w\":null}") world
   check "pretty" (t.eq (j.pretty 2 (parsed "{\"a\": [1, {\"b\": null}], \"c\": {}}")) "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": {}\n}") world
   0

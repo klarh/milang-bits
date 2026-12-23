@@ -5,9 +5,9 @@
 -- both hold Str; MStr is for text.
 --
 --   mp = import "msgpack/msgpack.mi"
---   bytes = mp.pack (mp.MMap [{key = mp.MStr "a"; val = mp.MInt 1}])
+--   bytes = mp.pack (mp.MMap [(key = mp.MStr "a"; val = mp.MInt 1)])
 --   mp.unpack bytes                     -- Ok (MMap [...])
---   mp.encode {name = "x"; tags = ["a"]} -- any milang value (see below)
+--   mp.encode (name = "x"; tags = ["a"]) -- any milang value (see below)
 --
 -- Integers are arbitrary-precision in milang; pack writes the smallest
 -- msgpack form and rejects (with error) integers outside int64/uint64.
@@ -26,7 +26,7 @@ _pow2 b = fold (\acc _ -> acc * 2) 1 (range 0 b)
 _pow2f e = if (e >= 0) (fold (\a _ -> a * 2.0) 1.0 (range 0 e)) (fold (\a _ -> a * 0.5) 1.0 (range 0 (0 - e)))
 
 -- a (> 0, finite) as m * 2^e with 1 <= m < 2
-_norm a e = if (a >= 2.0) (_norm (a * 0.5) (e + 1)) (if (a < 1.0) (_norm (a * 2.0) (e - 1)) {m = a; e = e})
+_norm a e = if (a >= 2.0) (_norm (a * 0.5) (e + 1)) (if (a < 1.0) (_norm (a * 2.0) (e - 1)) (m = a; e = e))
 
 -- The 64 bits of a double, as an Int
 _f64bits x = \
@@ -108,8 +108,8 @@ _signed u m = if (u >= m / 2) (u - m) u
 _f64at s i = _fromBits (_ub s i 8) 11 52 1023
 _f32at s i = _fromBits (_ub s i 4) 8 23 127
 
-_ok v i = {ok = 1; val = v; pos = i; err = ""}
-_fail msg i = {ok = 0; val = MNil; pos = i; err = msg}
+_ok v i = (ok = 1; val = v; pos = i; err = "")
+_fail msg i = (ok = 0; val = MNil; pos = i; err = msg)
 
 -- n bytes at i, if there are that many
 _need s i n k = if (i + n > len s) (_fail "msgpack: truncated input" i) (k 0)
@@ -223,7 +223,7 @@ _encodeRec t v = \
   (if (t == "Nothing") MNil \
   (if (t == "Just") (encode v.val) \
   (if (_isMsg t) v \
-  (MMap (map (\n -> {key = MStr n; val = encode (default 0 (getField v n))}) (fieldNames v))))))
+  (MMap (map (\n -> (key = MStr n; val = encode (default 0 (getField v n)))) (fieldNames v))))))
 _isMsg t = any (\n -> n == t) ["MNil", "MBool", "MInt", "MFloat", "MStr", "MBin", "MArr", "MMap", "MExt"]
 
 -- A Msg as a plain value is not possible in general (lists hold one type);

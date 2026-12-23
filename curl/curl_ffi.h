@@ -6,15 +6,17 @@
 
 /* headers: request header lines joined with "\n" ("" for none).
  * timeout_ms 0 means no timeout. follow: follow redirects. */
-void *miu_request(const char *method, const char *url, const char *body, long body_len,
+typedef struct MiuRes MiuRes;
+
+MiuRes *miu_request(const char *method, const char *url, const char *body, long body_len,
                   const char *headers, long timeout_ms, long follow);
-long miu_ok(void *res);
-const char *miu_error(void *res);
-long miu_status(void *res);
-const char *miu_headers(void *res);
-const char *miu_effective_url(void *res);
-const char *miu_body(void *res, long *len);
-void miu_free(void *res);
+long miu_ok(MiuRes *res);
+const char *miu_error(MiuRes *res);
+long miu_status(MiuRes *res);
+const char *miu_headers(MiuRes *res);
+const char *miu_effective_url(MiuRes *res);
+const char *miu_body(MiuRes *res, long *len);
+void miu_free(MiuRes *res);
 const char *miu_escape(const char *s, long n);
 const char *miu_unescape(const char *s, long n);
 const char *miu_file_url(const char *path);

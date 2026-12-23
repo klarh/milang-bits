@@ -16,7 +16,7 @@ _ann ffi ns = values =>
   ffi.bytes "miz_data" 1
   ffi.nonnull "miz_error"
   ffi.nonnull "miz_version"
-_c = import' "zlib_ffi.h" ({src = "zlib_ffi.c"; flags = "-lz"; annotate = _ann})
+_c = import' "zlib_ffi.h" (src = "zlib_ffi.c"; flags = "-lz"; annotate = _ann)
 
 _fmtZlib = 0
 _fmtGzip = 1

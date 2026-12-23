@@ -15,7 +15,7 @@
 --     world.io.println (show (http.get "https://example.com/"))
 --     world.io.println (show (http.post "https://httpbin.org/post" "application/json" "{\"a\": 1}"))
 --     -- anything else: start from http.request and change fields
---     world.io.println (show (http.send (http.request "https://example.com/" <- {method = "HEAD"; timeout = 5})))
+--     world.io.println (show (http.send (http.request "https://example.com/" <- (method = "HEAD"; timeout = 5))))
 --
 -- Note that C calls are outside milang's capability model: code that can
 -- import this module can reach the network and read local files (file://
@@ -23,18 +23,18 @@
 
 _ann ffi ns = values =>
   ffi.bytes "miu_body" 1
-_c = import' "curl_ffi.h" ({src = "curl_ffi.c"; flags = "-lcurl"; annotate = _ann})
+_c = import' "curl_ffi.h" (src = "curl_ffi.c"; flags = "-lcurl"; annotate = _ann)
 
 _s m = default "" m
 
 -- A request with the defaults: GET, no body or extra headers, a 30 second
 -- timeout, following redirects. Change fields with <-, then send it.
 -- headers are "Name: value" strings.
-request url = {method = "GET"; url = url; body = ""; headers = []; timeout = 30; follow = 1}
+request url = (method = "GET"; url = url; body = ""; headers = []; timeout = 30; follow = 1)
 
 send req = _response (gc_manage (_c.miu_request req.method req.url req.body (len req.body) (join "\n" req.headers) (floor (req.timeout * 1000)) req.follow) _c.miu_free)
 _response h = if (_c.miu_ok h) (Ok (_resp h)) (Err (_s (_c.miu_error h)))
-_resp h = {status = _c.miu_status h; headers = _parseHeaders (_s (_c.miu_headers h)); body = _body h; url = _s (_c.miu_effective_url h)}
+_resp h = (status = _c.miu_status h; headers = _parseHeaders (_s (_c.miu_headers h)); body = _body h; url = _s (_c.miu_effective_url h))
 _body h = _c.miu_body h
 
 -- "Name: value" lines after the status line
@@ -42,14 +42,14 @@ _parseHeaders text = fold (\acc l -> _headerLine acc l) [] (split text "\n")
 _headerLine acc l = _headerAt acc (trim l) (indexOf l ":")
 _headerAt acc line colon = \
   if (colon <= 0 || startsWith line "HTTP/") acc \
-  (push acc ({name = trim (slice line 0 colon); value = trim (slice line (colon + 1) (len line))}))
+  (push acc (name = trim (slice line 0 colon); value = trim (slice line (colon + 1) (len line))))
 
 {startsWith} = import "std/string"
 
 get url = send (request url)
-post url contentType body = send (request url <- {method = "POST"; body = body; headers = ["Content-Type: " + contentType]})
-put url contentType body = send (request url <- {method = "PUT"; body = body; headers = ["Content-Type: " + contentType]})
-delete url = send (request url <- {method = "DELETE"})
+post url contentType body = send (request url <- (method = "POST"; body = body; headers = ["Content-Type: " + contentType]))
+put url contentType body = send (request url <- (method = "PUT"; body = body; headers = ["Content-Type: " + contentType]))
+delete url = send (request url <- (method = "DELETE"))
 
 -- The value of a response header (name matched without regard to case)
 header name resp = _header (toLower name) resp.headers

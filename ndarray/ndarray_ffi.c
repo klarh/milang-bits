@@ -5,7 +5,7 @@
 #include <string.h>
 
 #define MAXD 8
-typedef struct { int nd; long shape[MAXD]; long size; double *d; } Nd;
+struct Nd { int nd; long shape[MAXD]; long size; double *d; };
 
 static char err[256];
 
@@ -40,30 +40,30 @@ static int parse_shape(const char *s, long *shape) {
     return nd;
 }
 
-void *mnd_new(const char *shape) {
+Nd *mnd_new(const char *shape) {
     long sh[MAXD];
     int nd = parse_shape(shape, sh);
     if (nd < 0) { snprintf(err, sizeof err, "ndarray: bad shape \"%s\"", shape); return NULL; }
     return alloc_shape(nd, sh);
 }
 
-void mnd_free(void *p) { Nd *a = p; if (a) { free(a->d); free(a); } }
+void mnd_free(Nd *p) { Nd *a = p; if (a) { free(a->d); free(a); } }
 const char *mnd_last_error(void) { return err; }
-long mnd_ok(void *a) { return a != NULL; }
-long mnd_ndim(void *p) { Nd *a = p; return a ? a->nd : 0; }
-long mnd_dim(void *p, long ax) { Nd *a = p; return a && ax >= 0 && ax < a->nd ? a->shape[ax] : 0; }
-long mnd_size(void *p) { Nd *a = p; return a ? a->size : 0; }
-double mnd_get(void *p, long i) { Nd *a = p; return a && i >= 0 && i < a->size ? a->d[i] : NAN; }
-long mnd_set(void *p, long i, double v) { Nd *a = p; if (!a || i < 0 || i >= a->size) return -1; a->d[i] = v; return 0; }
+long mnd_ok(Nd *a) { return a != NULL; }
+long mnd_ndim(Nd *p) { Nd *a = p; return a ? a->nd : 0; }
+long mnd_dim(Nd *p, long ax) { Nd *a = p; return a && ax >= 0 && ax < a->nd ? a->shape[ax] : 0; }
+long mnd_size(Nd *p) { Nd *a = p; return a ? a->size : 0; }
+double mnd_get(Nd *p, long i) { Nd *a = p; return a && i >= 0 && i < a->size ? a->d[i] : NAN; }
+long mnd_set(Nd *p, long i, double v) { Nd *a = p; if (!a || i < 0 || i >= a->size) return -1; a->d[i] = v; return 0; }
 
-void *mnd_copy(void *p) {
+Nd *mnd_copy(Nd *p) {
     Nd *a = p; if (!a) return NULL;
     Nd *r = alloc_shape(a->nd, a->shape);
     if (r) memcpy(r->d, a->d, a->size * sizeof(double));
     return r;
 }
 
-void *mnd_reshape(void *p, const char *shape) {
+Nd *mnd_reshape(Nd *p, const char *shape) {
     Nd *a = p; if (!a) return NULL;
     long sh[MAXD];
     int nd = parse_shape(shape, sh);
@@ -86,7 +86,7 @@ static void strides(const Nd *a, long *st) {
 }
 
 /* reverses the axes */
-void *mnd_transpose(void *p) {
+Nd *mnd_transpose(Nd *p) {
     Nd *a = p; if (!a) return NULL;
     long sh[MAXD], st[MAXD], idx[MAXD] = {0};
     for (int i = 0; i < a->nd; i++) sh[i] = a->shape[a->nd - 1 - i];
@@ -103,7 +103,7 @@ void *mnd_transpose(void *p) {
 
 static long norm_index(long i, long n) { return i < 0 ? i + n : i; }
 
-void *mnd_slice(void *p, long axis, long start, long end, long step) {
+Nd *mnd_slice(Nd *p, long axis, long start, long end, long step) {
     Nd *a = p; if (!a) return NULL;
     if (axis < 0 || axis >= a->nd) { snprintf(err, sizeof err, "slice: no axis %ld", axis); return NULL; }
     if (step <= 0) { snprintf(err, sizeof err, "slice: step must be positive"); return NULL; }
@@ -125,7 +125,7 @@ void *mnd_slice(void *p, long axis, long start, long end, long step) {
     return r;
 }
 
-void *mnd_index(void *p, long i) {
+Nd *mnd_index(Nd *p, long i) {
     Nd *a = p; if (!a) return NULL;
     if (a->nd == 0) { snprintf(err, sizeof err, "index: a scalar has no axes"); return NULL; }
     i = norm_index(i, a->shape[0]);
@@ -135,7 +135,7 @@ void *mnd_index(void *p, long i) {
     return r;
 }
 
-void *mnd_concat(void *pa, void *pb, long axis) {
+Nd *mnd_concat(Nd *pa, Nd *pb, long axis) {
     Nd *a = pa, *b = pb; if (!a || !b) return NULL;
     if (a->nd != b->nd || axis < 0 || axis >= a->nd) { snprintf(err, sizeof err, "concat: shapes do not match"); return NULL; }
     for (int i = 0; i < a->nd; i++) if (i != axis && a->shape[i] != b->shape[i]) { snprintf(err, sizeof err, "concat: shapes do not match"); return NULL; }
@@ -163,7 +163,7 @@ static double apply2(double x, double y, long op) {
     return NAN;
 }
 
-void *mnd_binary(void *pa, void *pb, long op) {
+Nd *mnd_binary(Nd *pa, Nd *pb, long op) {
     Nd *a = pa, *b = pb; if (!a || !b) return NULL;
     int nd = a->nd > b->nd ? a->nd : b->nd;
     long sh[MAXD], sa[MAXD], sb[MAXD], st[MAXD];
@@ -191,14 +191,14 @@ void *mnd_binary(void *pa, void *pb, long op) {
     return r;
 }
 
-void *mnd_scalar(void *pa, double x, long op, long first) {
+Nd *mnd_scalar(Nd *pa, double x, long op, long first) {
     Nd *a = pa; if (!a) return NULL;
     Nd *r = alloc_shape(a->nd, a->shape); if (!r) return NULL;
     for (long k = 0; k < a->size; k++) r->d[k] = first ? apply2(x, a->d[k], op) : apply2(a->d[k], x, op);
     return r;
 }
 
-void *mnd_unary(void *pa, long op) {
+Nd *mnd_unary(Nd *pa, long op) {
     Nd *a = pa; if (!a) return NULL;
     Nd *r = alloc_shape(a->nd, a->shape); if (!r) return NULL;
     for (long k = 0; k < a->size; k++) {
@@ -232,7 +232,7 @@ static double reduce_run(const double *d, long base, long n, long st, long op) {
     return NAN;
 }
 
-void *mnd_reduce(void *pa, long op, long axis) {
+Nd *mnd_reduce(Nd *pa, long op, long axis) {
     Nd *a = pa; if (!a) return NULL;
     if (axis < 0) {
         Nd *r = alloc_shape(0, NULL); if (!r) return NULL;
@@ -252,7 +252,7 @@ void *mnd_reduce(void *pa, long op, long axis) {
     return r;
 }
 
-void *mnd_cumsum(void *pa, long axis) {
+Nd *mnd_cumsum(Nd *pa, long axis) {
     Nd *a = pa; if (!a) return NULL;
     if (axis < 0) {
         Nd *r = alloc_shape(1, &a->size); if (!r) return NULL;
@@ -270,7 +270,7 @@ void *mnd_cumsum(void *pa, long axis) {
     return r;
 }
 
-void *mnd_matmul(void *pa, void *pb) {
+Nd *mnd_matmul(Nd *pa, Nd *pb) {
     Nd *a = pa, *b = pb; if (!a || !b) return NULL;
     if (a->nd == 1 && b->nd == 1) {
         if (a->size != b->size) { snprintf(err, sizeof err, "dot: lengths %ld and %ld differ", a->size, b->size); return NULL; }
@@ -328,7 +328,7 @@ static double eliminate(double *m, long n, double *x, long c) {
     return det;
 }
 
-double mnd_det(void *pa) {
+double mnd_det(Nd *pa) {
     Nd *a = pa; if (!square(a, "det")) return NAN;
     long n = a->shape[0];
     double *m = malloc((n * n + 1) * sizeof(double));
@@ -351,20 +351,20 @@ static void *solve_into(Nd *a, Nd *rhs, const char *what) {
     return rhs;
 }
 
-void *mnd_inv(void *pa) {
+Nd *mnd_inv(Nd *pa) {
     Nd *a = pa; if (!square(a, "inv")) return NULL;
     Nd *id = mnd_eye(a->shape[0]); if (!id) return NULL;
     return solve_into(a, id, "inv");
 }
 
-void *mnd_solve(void *pa, void *pb) {
+Nd *mnd_solve(Nd *pa, Nd *pb) {
     Nd *a = pa, *b = pb; if (!square(a, "solve") || !b) return NULL;
     if (b->nd < 1 || b->nd > 2 || b->shape[0] != a->shape[0]) { snprintf(err, sizeof err, "solve: right-hand side has the wrong shape"); return NULL; }
     Nd *x = mnd_copy(b); if (!x) return NULL;
     return solve_into(a, x, "solve");
 }
 
-void *mnd_arange(double start, double stop, double step) {
+Nd *mnd_arange(double start, double stop, double step) {
     if (step == 0) { snprintf(err, sizeof err, "arange: step is 0"); return NULL; }
     long n = (long)ceil((stop - start) / step); if (n < 0) n = 0;
     Nd *r = alloc_shape(1, &n); if (!r) return NULL;
@@ -372,14 +372,14 @@ void *mnd_arange(double start, double stop, double step) {
     return r;
 }
 
-void *mnd_linspace(double a, double b, long n) {
+Nd *mnd_linspace(double a, double b, long n) {
     if (n < 0) n = 0;
     Nd *r = alloc_shape(1, &n); if (!r) return NULL;
     for (long i = 0; i < n; i++) r->d[i] = n == 1 ? a : a + (b - a) * i / (n - 1);
     return r;
 }
 
-void *mnd_eye(long n) {
+Nd *mnd_eye(long n) {
     long sh[2] = {n, n};
     Nd *r = alloc_shape(2, sh); if (!r) return NULL;
     for (long i = 0; i < n; i++) r->d[i * n + i] = 1;

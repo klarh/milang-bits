@@ -14,11 +14,11 @@
 #include <unistd.h>
 #include <signal.h>
 
-typedef struct {
+struct MinSock {
     int fd;
     char err[256];
     char *rb; long rlen, rcap;   /* read-ahead buffer */
-} MinSock;
+};
 
 static MinSock *mk(int fd) {
     MinSock *s = calloc(1, sizeof *s);
@@ -46,7 +46,7 @@ static struct addrinfo *resolve(MinSock *s, const char *host, long port, int pas
     return res;
 }
 
-void *min_connect(const char *host, long port, long timeout_ms) {
+MinSock *min_connect(const char *host, long port, long timeout_ms) {
     ignore_sigpipe();
     MinSock *s = mk(-1);
     struct addrinfo *res = resolve(s, host, port, 0), *ai;
@@ -79,7 +79,7 @@ void *min_connect(const char *host, long port, long timeout_ms) {
     return s;
 }
 
-void *min_listen(const char *host, long port, long backlog) {
+MinSock *min_listen(const char *host, long port, long backlog) {
     ignore_sigpipe();
     MinSock *s = mk(-1);
     struct addrinfo *res = resolve(s, host, port, 1), *ai;
@@ -99,7 +99,7 @@ void *min_listen(const char *host, long port, long backlog) {
     return s;
 }
 
-void *min_accept(void *lp) {
+MinSock *min_accept(MinSock *lp) {
     MinSock *l = lp;
     MinSock *s = mk(-1);
     if (l->fd < 0) { snprintf(s->err, sizeof s->err, "accept: not listening"); return s; }
@@ -109,10 +109,10 @@ void *min_accept(void *lp) {
     return s;
 }
 
-long min_ok(void *s) { return ((MinSock *)s)->fd >= 0 && ((MinSock *)s)->err[0] == 0; }
-const char *min_error(void *s) { MinSock *m = s; return m->err[0] ? m->err : (m->fd < 0 ? "socket is closed" : ""); }
+long min_ok(MinSock *s) { return ((MinSock *)s)->fd >= 0 && ((MinSock *)s)->err[0] == 0; }
+const char *min_error(MinSock *s) { MinSock *m = s; return m->err[0] ? m->err : (m->fd < 0 ? "socket is closed" : ""); }
 
-long min_local_port(void *sp) {
+long min_local_port(MinSock *sp) {
     MinSock *s = sp;
     struct sockaddr_storage a; socklen_t al = sizeof a;
     if (s->fd < 0 || getsockname(s->fd, (struct sockaddr *)&a, &al) < 0) return -1;
@@ -121,7 +121,7 @@ long min_local_port(void *sp) {
     return -1;
 }
 
-const char *min_peer(void *sp) {
+const char *min_peer(MinSock *sp) {
     static char out[INET6_ADDRSTRLEN + 16];
     MinSock *s = sp;
     struct sockaddr_storage a; socklen_t al = sizeof a;
@@ -141,7 +141,7 @@ const char *min_peer(void *sp) {
     return out;
 }
 
-long min_set_timeout(void *sp, long ms) {
+long min_set_timeout(MinSock *sp, long ms) {
     MinSock *s = sp;
     struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
     if (s->fd < 0) return -1;
@@ -150,7 +150,7 @@ long min_set_timeout(void *sp, long ms) {
     return 0;
 }
 
-long min_send(void *sp, const char *data, long n) {
+long min_send(MinSock *sp, const char *data, long n) {
     MinSock *s = sp;
     if (s->fd < 0) { snprintf(s->err, sizeof s->err, "send: socket is closed"); return -1; }
     long sent = 0;
@@ -199,7 +199,7 @@ static int check_open(MinSock *s, long *len, long *status) {
     return 0;
 }
 
-const char *min_recv(void *sp, long max, long *len, long *status) {
+const char *min_recv(MinSock *sp, long max, long *len, long *status) {
     MinSock *s = sp;
     *status = 0;
     if (!check_open(s, len, status)) return "";
@@ -215,7 +215,7 @@ static long find(const char *h, long hn, const char *d, long dn) {
     return -1;
 }
 
-const char *min_recv_until(void *sp, const char *delim, long dlen, long max, long *len, long *status) {
+const char *min_recv_until(MinSock *sp, const char *delim, long dlen, long max, long *len, long *status) {
     MinSock *s = sp;
     *status = 0;
     if (!check_open(s, len, status)) return "";
@@ -237,7 +237,7 @@ const char *min_recv_until(void *sp, const char *delim, long dlen, long max, lon
     }
 }
 
-const char *min_recv_exact(void *sp, long n, long *len, long *status) {
+const char *min_recv_exact(MinSock *sp, long n, long *len, long *status) {
     MinSock *s = sp;
     *status = 0;
     if (!check_open(s, len, status)) return "";
@@ -249,12 +249,12 @@ const char *min_recv_exact(void *sp, long n, long *len, long *status) {
     return take(s, s->rlen < n ? s->rlen : n, len);
 }
 
-long min_shutdown_write(void *sp) {
+long min_shutdown_write(MinSock *sp) {
     MinSock *s = sp;
     return s->fd >= 0 ? shutdown(s->fd, SHUT_WR) : -1;
 }
 
-long min_close(void *sp) {
+long min_close(MinSock *sp) {
     MinSock *s = sp;
     if (s->fd < 0) return 0;
     int rc = close(s->fd);
@@ -262,7 +262,7 @@ long min_close(void *sp) {
     return rc;
 }
 
-void min_free(void *sp) {
+void min_free(MinSock *sp) {
     MinSock *s = sp;
     if (s->fd >= 0) close(s->fd);
     free(s->rb);

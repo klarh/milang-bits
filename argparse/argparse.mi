@@ -5,15 +5,15 @@
 --   spec = [ap.flag "v" "verbose" "increase verbosity",
 --           ap.opt  "o" "output"  "output file" "a.out"]
 --   result = ap.parse spec argv
---   -- result is ParseOk {verbose = 0, output = "a.out"} [] on no args
+--   -- result is ParseOk (verbose = 0; output = "a.out") [] on no args
 --   -- or ParseErr "message" on error
 
 -- Result ADT
 ParseResult = {ParseOk options args; ParseErr message}
 
 -- DSL builders
-flag short long help = {short = short; long = long; kind = "flag"; default = 0; help = help}
-opt short long help default = {short = short; long = long; kind = "opt"; default = default; help = help}
+flag short long help = (short = short; long = long; kind = "flag"; default = 0; help = help)
+opt short long help default = (short = short; long = long; kind = "opt"; default = default; help = help)
 
 -- Extend toString for ParseResult
 toString val = val ->
@@ -25,7 +25,7 @@ find_by_long specs name = filter (\s -> s.long == name) specs
 find_by_short specs ch = filter (\s -> s.short == ch) specs
 
 -- Sentinel for "no spec found"
-no_spec = {short = ""; long = ""; kind = ""; default = 0; help = ""}
+no_spec = (short = ""; long = ""; kind = ""; default = 0; help = "")
 
 starts_with s prefix = (indexOf s prefix) == 0
 
@@ -38,11 +38,11 @@ format_option s = "  -" + s.short + ", --" + s.long + "  " + s.help
 help_text name desc specs = name + " - " + desc + "\n\nOptions:\n" + (join "\n" (map format_option specs))
 
 -- State updaters
-set_opts acc v = acc <- {opts = v}
-set_args acc v = acc <- {args = v}
-set_pending acc v = acc <- {pending = v}
-set_opt_val acc name val = acc <- {opts = setField acc.opts name val; pending = ""}
-push_arg acc tok = acc <- {args = push acc.args tok}
+set_opts acc v = acc <- (opts = v)
+set_args acc v = acc <- (args = v)
+set_pending acc v = acc <- (pending = v)
+set_opt_val acc name val = acc <- (opts = setField acc.opts name val; pending = "")
+push_arg acc tok = acc <- (args = push acc.args tok)
 
 -- Handle pending: consume token as value for pending opt
 apply_pending acc tok = set_opt_val acc acc.pending tok
@@ -83,13 +83,13 @@ classify_token specs acc tok = \
   (push_arg acc tok))))
 
 -- Finalize: convert accumulator to ParseResult
-ie = {}
+ie = ()
 finalize acc = \
   if (acc.err /= "") (ParseErr acc.err) \
   (if (acc.pending /= "") (ParseErr ("--" + acc.pending + " requires a value")) \
   (ParseOk acc.opts acc.args))
 
 -- Public API
-make_init specs = {opts = build_defaults specs; args = []; pending = ""; err = ""}
+make_init specs = (opts = build_defaults specs; args = []; pending = ""; err = "")
 parse specs argv = finalize (fold (classify_token specs) (make_init specs) argv)
 parse_world specs world = parse specs (drop 1 world.argv)

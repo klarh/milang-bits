@@ -7,13 +7,13 @@ check label result world = world.io.println (t.fmt label result)
 -- n entries inserted in a scrambled order: key (i * 37 % n) -> its square
 build n = fold (\acc i -> m.insert (i * 37 % n) ((i * 37 % n) * (i * 37 % n)) acc) m.empty (range 0 n)
 
-sorted xs = fold (\acc x -> {ok = acc.ok && acc.prev < x; prev = x}) ({ok = 1; prev = 0 - 1}) xs
+sorted xs = fold (\acc x -> (ok = acc.ok && acc.prev < x; prev = x)) (ok = 1; prev = 0 - 1) xs
 
 main world =
   e = m.empty
   check "empty size" (t.eq (m.size e) 0) world
   check "empty lookup" (t.eq (m.lookup 1 e) Nothing) world
-  a = m.fromList [{key = "bob"; val = 27}, {key = "ann"; val = 31}, {key = "cy"; val = 40}]
+  a = m.fromList [(key = "bob"; val = 27), (key = "ann"; val = 31), (key = "cy"; val = 40)]
   check "fromList keys sorted" (t.eq (m.keys a) ["ann", "bob", "cy"]) world
   check "lookup hit" (t.eq (m.lookup "bob" a) (Just 27)) world
   check "lookup miss" (t.eq (m.lookup "dee" a) Nothing) world
@@ -28,8 +28,8 @@ main world =
   check "filterWithKey" (t.eq (m.keys (m.filterWithKey (\k v -> v > 30) a)) ["ann", "cy"]) world
   check "minEntry" (t.eq (default 0 (m.minEntry a)).key "ann") world
   check "maxEntry" (t.eq (default 0 (m.maxEntry a)).key "cy") world
-  b = m.fromList [{key = "cy"; val = 1}, {key = "dee"; val = 2}]
-  check "union prefers left" (t.eq (m.toList (m.union a b)) [{key = "ann"; val = 31}, {key = "bob"; val = 27}, {key = "cy"; val = 40}, {key = "dee"; val = 2}]) world
+  b = m.fromList [(key = "cy"; val = 1), (key = "dee"; val = 2)]
+  check "union prefers left" (t.eq (m.toList (m.union a b)) [(key = "ann"; val = 31), (key = "bob"; val = 27), (key = "cy"; val = 40), (key = "dee"; val = 2)]) world
   check "unionWith" (t.eq (m.lookup "cy" (m.unionWith (\x y -> x + y) a b)) (Just 41)) world
 
   -- A larger map stays balanced and ordered

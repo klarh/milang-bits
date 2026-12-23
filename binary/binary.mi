@@ -6,7 +6,7 @@
 _ann f ns = values =>
   f.bytes "mi_buf_read_cstring" 1
   f.bytes "mi_buf_read_bytes" 2
-ffi = import' "binary_ffi.h" ({src = "binary_ffi.c"; annotate = _ann})
+ffi = import' "binary_ffi.h" (src = "binary_ffi.c"; annotate = _ann)
 
 -- Buffer lifecycle
 buf_new cap = gc_manage (ffi.mi_buf_new cap) ffi.mi_buf_free

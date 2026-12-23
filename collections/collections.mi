@@ -6,7 +6,7 @@
 -- MinHeap: min-priority queue
 -- IntSet: integer set
 
-ffi = import' "collections_ffi.h" ({src = "collections_ffi.c"})
+ffi = import' "collections_ffi.h" (src = "collections_ffi.c")
 
 -- HashMap (string -> int)
 hm_new cap = gc_manage (ffi.mi_hm_new cap) ffi.mi_hm_free
@@ -54,7 +54,7 @@ hm_keys m = map (\i -> ffi.mi_hm_key_at m i) (range 0 (ffi.mi_hm_size m))
 
 hm_values m = map (\i -> ffi.mi_hm_val_at m i) (range 0 (ffi.mi_hm_size m))
 
-hm_to_list m = map (\i -> {key = ffi.mi_hm_key_at m i; val = ffi.mi_hm_val_at m i}) (range 0 (ffi.mi_hm_size m))
+hm_to_list m = map (\i -> (key = ffi.mi_hm_key_at m i; val = ffi.mi_hm_val_at m i)) (range 0 (ffi.mi_hm_size m))
 
 hm_put_all m entries = fold (\_ p -> ffi.mi_hm_put m p.key p.val) 0 entries
 

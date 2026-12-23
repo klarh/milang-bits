@@ -53,20 +53,20 @@ _text s a b acc = if (b > a) (Cons {kind = "text"; text = slice s a b; indent = 
 -- closing braces), or end -1 when unclosed
 _closeOf s p = if (startsWith (slice s p (p + 3)) "{{{") (_closeWith s (p + 3) "}}}") (_closeWith s (p + 2) "}}")
 _closeWith s from close = _closeAt s from (_indexFrom s close from) (len close)
-_closeAt s from q n = if (q < 0) ({inner = ""; end = 0 - 1; triple = 0}) ({inner = slice s from q; end = q + n; triple = if (n == 3) 1 0})
+_closeAt s from q n = if (q < 0) (inner = ""; end = 0 - 1; triple = 0) (inner = slice s from q; end = q + n; triple = if (n == 3) 1 0)
 
 _tag s cursor p c acc = \
   if (c.end < 0) (Err ("template: unclosed tag at byte " + toString p)) \
   (_classified s cursor p c.end (_classify c.inner c.triple) acc)
 
 _classify inner triple = \
-  if (triple) ({kind = "raw"; name = trim inner}) \
+  if (triple) (kind = "raw"; name = trim inner) \
   (_sigil (trim inner))
 _sigil t = _sigilOf t (slice t 0 1)
 _sigilOf t c = \
-  if (c == "#" || c == "^" || c == "/" || c == "!" || c == ">") ({kind = c; name = trim (slice t 1 (len t))}) \
-  (if (c == "&") ({kind = "raw"; name = trim (slice t 1 (len t))}) \
-  (if (c == "=") ({kind = "delims"; name = t}) ({kind = "var"; name = t})))
+  if (c == "#" || c == "^" || c == "/" || c == "!" || c == ">") (kind = c; name = trim (slice t 1 (len t))) \
+  (if (c == "&") (kind = "raw"; name = trim (slice t 1 (len t))) \
+  (if (c == "=") (kind = "delims"; name = t) (kind = "var"; name = t)))
 
 _standaloneKind k = k == "#" || k == "^" || k == "/" || k == "!" || k == ">"
 
@@ -98,7 +98,7 @@ _maybeStandalone s cursor p end tk ls le acc = \
 
 -- Tokens to nodes: {ok; nodes; rest; err}
 _nodes toks closing acc = toks ->
-  Nil = if (closing == "") ({ok = 1; nodes = reverse acc; rest = []; err = ""}) ({ok = 0; nodes = []; rest = []; err = "template: unclosed section " + closing})
+  Nil = if (closing == "") (ok = 1; nodes = reverse acc; rest = []; err = "") (ok = 0; nodes = []; rest = []; err = "template: unclosed section " + closing)
   Cons = _node toks.head toks.tail closing acc
 _node tk rest closing acc = \
   if (tk.kind == "/") (_close tk rest closing acc) \
@@ -110,8 +110,8 @@ _leaf tk acc = \
   (if (tk.kind == "raw") (Cons (NVar tk.text 1) acc) \
   (if (tk.kind == ">") (Cons (NPartial tk.text tk.indent) acc) acc)))
 _close tk rest closing acc = \
-  if (tk.text == closing && closing /= "") ({ok = 1; nodes = reverse acc; rest = rest; err = ""}) \
-  ({ok = 0; nodes = []; rest = []; err = "template: unexpected {{/" + tk.text + "}}" + (if (closing == "") "" (" (open section: " + closing + ")"))})
+  if (tk.text == closing && closing /= "") (ok = 1; nodes = reverse acc; rest = rest; err = "") \
+  (ok = 0; nodes = []; rest = []; err = "template: unexpected {{/" + tk.text + "}}" + (if (closing == "") "" (" (open section: " + closing + ")")))
 _section tk inner closing acc = \
   if (not inner.ok) inner \
   (_nodes inner.rest closing (Cons (NSection tk.text (if (tk.kind == "^") 1 0) inner.nodes) acc))

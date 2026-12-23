@@ -23,7 +23,7 @@ j = import "../json/json.mi"
 dt = import "../datetime/datetime.mi"
 
 -- Levels (any Int works; higher is more severe)
-levels = {debug = 10; info = 20; warn = 30; error = 40; off = 1000}
+levels = (debug = 10; info = 20; warn = 30; error = 40; off = 1000)
 _Debug = levels.debug
 _Info = levels.info
 _Warn = levels.warn
@@ -48,7 +48,7 @@ _levelFrom d s = \
 -- ── Loggers ──────────────────────────────────────────────────────
 
 -- A logger writing lines with sink (a function Str -> anything)
-new sink level = {sink = sink; level = level; name = ""; fields = []; clock = Nothing; format = 0}
+new sink level = (sink = sink; level = level; name = ""; fields = []; clock = Nothing; format = 0)
 
 -- Loggers for the console (pass world.io)
 stderr io level = new (\line -> io.eprintln line) level
@@ -58,20 +58,20 @@ stdout io level = new (\line -> io.println line) level
 file fsWrite path level = new (\line -> fsWrite.append path (line + "\n")) level
 
 -- Variations of a logger
-withLevel level lg = lg <- {level = level}
+withLevel level lg = lg <- (level = level)
 -- A component name, shown as [name]; nested names join with "."
-named name lg = lg <- {name = if (lg.name == "") name (lg.name + "." + name)}
+named name lg = lg <- (name = if (lg.name == "") name (lg.name + "." + name))
 -- Fields added to every line
-withFields fs lg = lg <- {fields = concat lg.fields fs}
+withFields fs lg = lg <- (fields = concat lg.fields fs)
 -- Start each line with the UTC time (pass world.time)
-withClock time lg = lg <- {clock = Just time}
+withClock time lg = lg <- (clock = Just time)
 -- One JSON object per line instead of text
-json lg = lg <- {format = 1}
+json lg = lg <- (format = 1)
 
 enabled level lg = level >= lg.level
 
 -- A key-value field; the value may be any value
-kv key val = {key = key; val = val}
+kv key val = (key = key; val = val)
 
 -- ── Logging ──────────────────────────────────────────────────────
 

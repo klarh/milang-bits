@@ -10,9 +10,10 @@
 --   it.from 1 |> it.map (\n -> n * n) |> it.filter (\n -> n % 3 == 1) |> it.take 5 |> it.toList
 --   -- [1, 4, 16, 25, 49]
 --
--- Anything can be iterable: build {step = \_ -> ...} (see make, unfold).
--- Note the parentheses in Just ({val = x; rest = r}): without them it would
--- be a Just whose own fields are val and rest.
+-- Anything can be iterable: build (step = \_ -> ...) (see make, unfold).
+-- Each step returns Just {val = x; rest = r}: braces after Just are its
+-- argument, the record of x and the rest (Just (val = x) would name Just's
+-- own field).
 --
 -- Iterators over pure data can be stepped any number of times; iterators
 -- that read input (fileio/stream lines) are single-pass.
@@ -23,50 +24,50 @@
 -- ── Making iterators ─────────────────────────────────────────────
 
 -- An iterator from a step function (step 0 -> Nothing | Just ({val; rest}))
-make step = {step = step}
+make step = (step = step)
 
 -- The next element and the rest: Nothing | Just ({val; rest})
 next it = it.step 0
 
 -- No elements
-empty = {step = \_ -> Nothing}
+empty = (step = \_ -> Nothing)
 
 -- x, then the elements of it
-cons x it = {step = \_ -> Just ({val = x; rest = it})}
+cons x it = (step = \_ -> Just {val = x; rest = it})
 
 -- One element
 once x = cons x empty
 
 -- The elements of a list
-fromList xs = {step = \_ -> _fromList xs}
+fromList xs = (step = \_ -> _fromList xs)
 _fromList xs = xs ->
   Nil = Nothing
-  Cons = Just ({val = xs.head; rest = fromList xs.tail})
+  Cons = Just {val = xs.head; rest = fromList xs.tail}
 
 -- a, a+1, ..., b-1
-range a b = {step = \_ -> if (a >= b) Nothing (Just ({val = a; rest = range (a + 1) b}))}
+range a b = (step = \_ -> if (a >= b) Nothing (Just {val = a; rest = range (a + 1) b}))
 
 -- n, n+1, n+2, ... (forever)
-from n = {step = \_ -> Just ({val = n; rest = from (n + 1)})}
+from n = (step = \_ -> Just {val = n; rest = from (n + 1)})
 
 -- x, f x, f (f x), ... (forever)
-iterate f x = {step = \_ -> Just ({val = x; rest = iterate f (f x)})}
+iterate f x = (step = \_ -> Just {val = x; rest = iterate f (f x)})
 
 -- x, x, x, ... (forever)
-repeat x = {step = \_ -> Just ({val = x; rest = repeat x})}
+repeat x = (step = \_ -> Just {val = x; rest = repeat x})
 
 -- The elements of xs over and over (forever; empty if xs is)
 cycle xs = xs -> Nil = empty; Cons = _cycle xs xs
-_cycle all xs = {step = \_ -> _cycleStep all xs}
+_cycle all xs = (step = \_ -> _cycleStep all xs)
 _cycleStep all xs = xs ->
   Nil = next (_cycle all all)
-  Cons = Just ({val = xs.head; rest = _cycle all xs.tail})
+  Cons = Just {val = xs.head; rest = _cycle all xs.tail}
 
 -- Elements from a seed: f seed gives Nothing to stop, or Just ({val; seed})
-unfold f seed = {step = \_ -> _unfold f (f seed)}
+unfold f seed = (step = \_ -> _unfold f (f seed))
 _unfold f r = r ->
   Nothing = Nothing
-  Just = Just ({val = r.val.val; rest = unfold f r.val.seed})
+  Just = Just {val = r.val.val; rest = unfold f r.val.seed}
 
 -- The lines of a string (split on \n)
 lines s = fromList (split s "\n")
@@ -74,50 +75,50 @@ lines s = fromList (split s "\n")
 -- ── Transforming ─────────────────────────────────────────────────
 
 -- f of each element
-map f it = {step = \_ -> _map f (next it)}
+map f it = (step = \_ -> _map f (next it))
 _map f r = r ->
   Nothing = Nothing
-  Just = Just ({val = f r.val.val; rest = map f r.val.rest})
+  Just = Just {val = f r.val.val; rest = map f r.val.rest}
 
 -- The elements for which p holds
-filter p it = {step = \_ -> _filter p (next it)}
+filter p it = (step = \_ -> _filter p (next it))
 _filter p r = r ->
   Nothing = Nothing
-  Just = if (p r.val.val) (Just ({val = r.val.val; rest = filter p r.val.rest})) (_filter p (next r.val.rest))
+  Just = if (p r.val.val) (Just {val = r.val.val; rest = filter p r.val.rest}) (_filter p (next r.val.rest))
 
 -- The first n elements
-take n it = {step = \_ -> if (n <= 0) Nothing (_take n (next it))}
+take n it = (step = \_ -> if (n <= 0) Nothing (_take n (next it)))
 _take n r = r ->
   Nothing = Nothing
-  Just = Just ({val = r.val.val; rest = take (n - 1) r.val.rest})
+  Just = Just {val = r.val.val; rest = take (n - 1) r.val.rest}
 
 -- All but the first n elements
-drop n it = {step = \_ -> next (_skip n it)}
+drop n it = (step = \_ -> next (_skip n it))
 _skip n it = if (n <= 0) it (_skipNext n (next it))
 _skipNext n r = r ->
   Nothing = empty
   Just = _skip (n - 1) r.val.rest
 
 -- Elements while p holds
-takeWhile p it = {step = \_ -> _takeWhile p (next it)}
+takeWhile p it = (step = \_ -> _takeWhile p (next it))
 _takeWhile p r = r ->
   Nothing = Nothing
-  Just = if (p r.val.val) (Just ({val = r.val.val; rest = takeWhile p r.val.rest})) Nothing
+  Just = if (p r.val.val) (Just {val = r.val.val; rest = takeWhile p r.val.rest}) Nothing
 
 -- The elements from the first for which p does not hold
-dropWhile p it = {step = \_ -> _dropWhile p (next it)}
+dropWhile p it = (step = \_ -> _dropWhile p (next it))
 _dropWhile p r = r ->
   Nothing = Nothing
   Just = if (p r.val.val) (_dropWhile p (next r.val.rest)) r
 
 -- The elements of a, then those of b
-append a b = {step = \_ -> _append (next a) b}
+append a b = (step = \_ -> _append (next a) b)
 _append r b = r ->
   Nothing = next b
-  Just = Just ({val = r.val.val; rest = append r.val.rest b})
+  Just = Just {val = r.val.val; rest = append r.val.rest b}
 
 -- The elements of each iterator of an iterator, in turn
-flatten its = {step = \_ -> _flatten (next its)}
+flatten its = (step = \_ -> _flatten (next its))
 _flatten r = r ->
   Nothing = Nothing
   Just = next (append r.val.val (flatten r.val.rest))
@@ -126,51 +127,51 @@ _flatten r = r ->
 flatMap f it = flatten (map f it)
 
 -- f of corresponding elements, as long as both have them
-zipWith f a b = {step = \_ -> _zipWith f (next a) b}
+zipWith f a b = (step = \_ -> _zipWith f (next a) b)
 _zipWith f ra b = ra ->
   Nothing = Nothing
   Just = _zipWith2 f ra.val (next b)
 _zipWith2 f x rb = rb ->
   Nothing = Nothing
-  Just = Just ({val = f x.val rb.val.val; rest = zipWith f x.rest rb.val.rest})
+  Just = Just {val = f x.val rb.val.val; rest = zipWith f x.rest rb.val.rest}
 
 -- Corresponding elements as {fst; snd}
-zip a b = zipWith (\x y -> {fst = x; snd = y}) a b
+zip a b = zipWith (\x y -> (fst = x; snd = y)) a b
 
 -- Each element with its position, as {index; val}
-enumerate it = zipWith (\i x -> {index = i; val = x}) (from 0) it
+enumerate it = zipWith (\i x -> (index = i; val = x)) (from 0) it
 
 -- The running results of f: f init x0, f (f init x0) x1, ...
-scan f init it = {step = \_ -> _scan f init (next it)}
+scan f init it = (step = \_ -> _scan f init (next it))
 _scan f acc r = r ->
   Nothing = Nothing
   Just = _scanned f (f acc r.val.val) r.val.rest
-_scanned f acc rest = Just ({val = acc; rest = scan f acc rest})
+_scanned f acc rest = Just {val = acc; rest = scan f acc rest}
 
 -- Consecutive lists of n elements (the last may be shorter)
-chunk n it = {step = \_ -> _chunk n (_takeList n it [])}
-_chunk n got = if (len got.items == 0) Nothing (Just ({val = got.items; rest = chunk n got.rest}))
+chunk n it = (step = \_ -> _chunk n (_takeList n it []))
+_chunk n got = if (len got.items == 0) Nothing (Just {val = got.items; rest = chunk n got.rest})
 -- up to n elements as a list, and the iterator after them
-_takeList n it acc = if (n <= 0) {items = reverse acc; rest = it} (_takeListNext n it acc (next it))
+_takeList n it acc = if (n <= 0) (items = reverse acc; rest = it) (_takeListNext n it acc (next it))
 _takeListNext n it acc r = r ->
-  Nothing = {items = reverse acc; rest = empty}
+  Nothing = (items = reverse acc; rest = empty)
   Just = _takeList (n - 1) r.val.rest (Cons r.val.val acc)
 
 -- Every run of n consecutive elements, as lists (none if there are fewer)
 window n it = _window n (_takeList n it [])
 _window n got = if (len got.items < n || n <= 0) empty (_windows got.items got.rest)
-_windows w rest = {step = \_ -> Just ({val = w; rest = _windowNext w (next rest)})}
+_windows w rest = (step = \_ -> Just {val = w; rest = _windowNext w (next rest)})
 _windowNext w r = r ->
   Nothing = empty
   Just = _windows (concat (default [] (tail w)) [r.val.val]) r.val.rest
 
 -- Elements with consecutive repeats removed
-dedup it = {step = \_ -> _dedupFirst (next it)}
+dedup it = (step = \_ -> _dedupFirst (next it))
 _dedupFirst r = r ->
   Nothing = Nothing
-  Just = Just ({val = r.val.val; rest = _dedupAfter r.val.val r.val.rest})
+  Just = Just {val = r.val.val; rest = _dedupAfter r.val.val r.val.rest}
 _dedupAfter prev it = _dedupRest (dropWhile (\x -> x == prev) it)
-_dedupRest rest = {step = \_ -> _dedupFirst (next rest)}
+_dedupRest rest = (step = \_ -> _dedupFirst (next rest))
 
 -- ── Consuming ────────────────────────────────────────────────────
 

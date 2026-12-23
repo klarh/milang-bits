@@ -1,8 +1,8 @@
 -- dataframe: tables of named columns (pandas-like), in pure milang
 --
 --   df = import "dataframe/dataframe.mi"
---   t = df.fromRecords [{city = "Oslo"; temp = 3}, {city = "Rome"; temp = 14}, {city = "Oslo"; temp = 5}]
---   df.show (df.groupBy ["city"] [{name = "avg"; col = "temp"; op = "mean"}] t)
+--   t = df.fromRecords [(city = "Oslo"; temp = 3), (city = "Rome"; temp = 14), (city = "Oslo"; temp = 5)]
+--   df.show (df.groupBy ["city"] [(name = "avg"; col = "temp"; op = "mean")] t)
 --   -- city | avg
 --   -- -----+----
 --   -- Oslo |   4
@@ -10,7 +10,7 @@
 --
 -- Cells are Ints, Floats, Strs, or Nothing for a missing value. Functions
 -- that look at rows (filter, withColumn, ...) get each row as a record of
--- its columns ({city = "Oslo"; temp = 3}). Tables are immutable: every
+-- its columns ((city = "Oslo"; temp = 3)). Tables are immutable: every
 -- operation returns a new one.
 --
 -- fromCsv reads a header line and infers each column: Int if every
@@ -22,7 +22,7 @@ _list = import "std/list"
 _p = import "prelude"
 
 -- {names; rows}: rows are lists of cells in column order
-_df names rows = {names = names; rows = rows}
+_df names rows = (names = names; rows = rows)
 _at xs i = default Nothing (_justAt xs i)
 _justAt xs i = head (drop i xs)
 _indexOf names n = _idx names n 0
@@ -46,7 +46,7 @@ _field r n = _orNothing (getField r n)
 _orNothing m = m -> Just = m.val; Nothing = Nothing
 
 -- Columns as a record of lists, all the same length:
--- fromColumns {name = ["a", "b"]; n = [1, 2]}
+-- fromColumns (name = ["a", "b"]; n = [1, 2])
 fromColumns cols = _df (fieldNames cols) (_transpose (fields cols))
 _transpose cols = if (len cols == 0) [] (_p.map (\i -> _p.map (\c -> _cell c i) cols) (range 0 (len (default [] (head cols)))))
 
@@ -75,7 +75,7 @@ column n df = _p.map (\r -> _cell r (_col df n)) df.rows
 
 -- Row i as a record
 row i df = _record df.names (default [] (_justAt df.rows i))
-_record names cells = fold (\r i -> setField r (_cell names i) (_cell cells i)) {} (range 0 (len names))
+_record names cells = fold (\r i -> setField r (_cell names i) (_cell cells i)) () (range 0 (len names))
 
 toRecords df = _p.map (\r -> _record df.names r) df.rows
 toRows df = df.rows
@@ -132,9 +132,8 @@ sortBy n df = _sorted n 1 df
 -- Descending
 sortByDesc n df = _sorted n (0 - 1) df
 _sorted n dir df = _sortedAt (_col df n) dir df
--- (ties keep their order: rows are numbered, and equal cells compare by number)
-_sortedAt i dir df = _df df.names (_p.map (\p -> p.r) (_list.sortBy (\a b -> _tie (dir * _cmp (_cell a.r i) (_cell b.r i)) (a.n - b.n)) (_p.map (\n -> {n = n; r = _cell df.rows n}) (range 0 (len df.rows)))))
-_tie c d = if (c == 0) d c
+-- (std/list's sortBy is stable: ties keep their order)
+_sortedAt i dir df = _df df.names (_list.sortBy (\a b -> dir * _cmp (_cell a i) (_cell b i)) df.rows)
 
 -- compare two cells: negative, 0 or positive
 _cmp a b = _cmpKinds (_rank a) (_rank b) a b
@@ -161,11 +160,11 @@ groupBy keys aggs df = _groupIdx keys aggs (_p.map (\k -> _col df k) keys) df
 _groupIdx keys aggs kidx df = _groups keys aggs kidx df (_grouped kidx df.rows [] [])
 -- groups: {key; vals; rows} in first-appearance order (rows reversed)
 _grouped kidx rows order acc = rows ->
-  Nil = _p.map (\g -> g <- {rows = reverse g.rows}) (reverse acc)
+  Nil = _p.map (\g -> g <- (rows = reverse g.rows)) (reverse acc)
   Cons = _addRow kidx rows.head rows.tail order acc (_key (_p.map (\i -> _cell rows.head i) kidx))
 _addRow kidx r rest order acc k = \
   if (any (\g -> g.key == k) acc) \
-    (_grouped kidx rest order (_p.map (\g -> if (g.key == k) (g <- {rows = Cons r g.rows}) g) acc)) \
+    (_grouped kidx rest order (_p.map (\g -> if (g.key == k) (g <- (rows = Cons r g.rows)) g) acc)) \
     (_grouped kidx rest order (Cons {key = k; vals = _p.map (\i -> _cell r i) kidx; rows = [r]} acc))
 _groups keys aggs kidx df groups = _df (concat keys (_p.map (\a -> a.name) aggs)) (_p.map (\g -> concat g.vals (_p.map (\a -> _agg a.op (_p.map (\r -> _cell r (_col df a.col)) g.rows)) aggs)) groups)
 
@@ -185,11 +184,11 @@ _aggPresent op n vs = \
 _sum vs = fold (\a b -> a + b) 0 vs
 
 -- Rows per distinct value of a column: {n; count}, most frequent first
-valueCounts n df = sortByDesc "count" (groupBy [n] [{name = "count"; col = n; op = "size"}] df)
+valueCounts n df = sortByDesc "count" (groupBy [n] [(name = "count"; col = n; op = "size")] df)
 
 -- count, mean, min and max of each numeric column
 describe df = fromRecords (_p.map (\n -> _describeCol n (_p.filter (\v -> _isNumber v) (column n df))) (_p.filter (\n -> any (\v -> _isNumber v) (column n df)) df.names))
-_describeCol n vs = {column = n; count = len vs; mean = float (_sum vs) / float (len vs); min = _agg "min" vs; max = _agg "max" vs}
+_describeCol n vs = (column = n; count = len vs; mean = float (_sum vs) / float (len vs); min = _agg "min" vs; max = _agg "max" vs)
 
 -- ── Joining ──────────────────────────────────────────────────────
 

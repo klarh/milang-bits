@@ -23,10 +23,10 @@ main world =
   check "json_val false" (s.json_val False) "false" world
   check "json_val null" (s.json_val Nothing) "null" world
   -- to_json
-  rec = {name = "Alice"; age = 30}
+  rec = (name = "Alice"; age = 30)
   check "to_json" (s.to_json rec) "{\"name\": \"Alice\", \"age\": 30}" world
   -- to_json with booleans
-  rec2 = {active = True; count = 0}
+  rec2 = (active = True; count = 0)
   check "to_json bool" (s.to_json rec2) "{\"active\": true, \"count\": 0}" world
   -- to_json_array
   check "json_array nums" (s.to_json_array [1, 2, 3]) "[1, 2, 3]" world

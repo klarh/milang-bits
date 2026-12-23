@@ -80,8 +80,8 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 | Library | Description |
 |---------|-------------|
 | **[math](math/)** | Numeric utilities: `abs`, `sign`, `clamp`, `min`/`max`, `factorial`, `pow`, `is_even`/`is_odd`, `min_list`/`max_list`. (Floating-point functions such as `sqrt`, `sin` and `log` are in milang's `std/math`.) |
-| **[vector](vector/)** | 2D and 3D vectors as `{x; y}` / `{x; y; z}` records (`add2`, `dot3`, `cross`, `length`, `normalize`, `rotate`, `rotateAxis`, `lerp2`, `project2`, `reflect3`, ...) and n-dimensional list vectors (`add`, `dot`, `norm`, `cosine`, `centroid`). |
-| **[random](random/)** | A pure, splittable pseudo-random generator (mulberry32): `seed`, `fromWorld`, `next`, `int`, `float`, `floatIn`, `bool`, `chance`, `split`, `replicate`, `ints`, `pick`, `shuffle`, `sample`, `weighted`. Each returns `{val; rng}`. |
+| **[vector](vector/)** | 2D and 3D vectors as `(x = …; y = …)` / `(x = …; y = …; z = …)` records (`add2`, `dot3`, `cross`, `length`, `normalize`, `rotate`, `rotateAxis`, `lerp2`, `project2`, `reflect3`, ...) and n-dimensional list vectors (`add`, `dot`, `norm`, `cosine`, `centroid`). |
+| **[random](random/)** | A pure, splittable pseudo-random generator (mulberry32): `seed`, `fromWorld`, `next`, `int`, `float`, `floatIn`, `bool`, `chance`, `split`, `replicate`, `ints`, `pick`, `shuffle`, `sample`, `weighted`. Each returns `(val = …; rng = …)`. |
 | **[query](query/)** | LINQ-style collection query DSL: `where_`, `select`, `order_by`, `group_by`, `limit`, `offset`, `distinct`, `count`, `sum_of`, `avg_of`, `min_of`, `max_of`. |
 | **[iter](iter/)** | List combinators beyond the prelude: `takeWhile`, `dropWhile`, `find`, `findIndex`, `partition`, `intersperse`, `zip_with`, `chunks`, `windows`, `span`, `uniq`. |
 | **[iter/lazy](iter/lazy.mi)** | Lazy (possibly infinite) iterators: `range`, `from`, `iterate`, `repeat`, `cycle`, `unfold`, `map`, `filter`, `take`, `drop`, `zip`, `enumerate`, `scan`, `chunk`, `window`, `flatMap`, `fold`, `toList`, `find`, ... |
@@ -125,16 +125,16 @@ lines:
 milang run array/tests/test_array.mi
 ```
 
-Run the whole suite in parallel with `tests/run.py`, pointing `-m` at your
-milang binary (it defaults to `./milang`):
+Run the whole suite in parallel with `milang test` (SDL tests need a
+display, so leave them out unless you have one):
 
 ```sh
-python3 tests/run.py -m path/to/milang          # compiled
-python3 tests/run.py -m path/to/milang --interpret
+milang test --exclude sdl                # compiled
+milang test --exclude sdl --interpret
 ```
 
-SDL tests are skipped by default (they need a display); pass `--exclude` with
-an empty list to include them.
+`tests/run.py -m path/to/milang` does the same for older milang versions
+(it skips SDL by default, and also runs the files in `bugs/`).
 
 ## License
 

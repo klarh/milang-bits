@@ -5,7 +5,7 @@
 -- O(log n).
 --
 --   m = import "map/map.mi"
---   ages = m.fromList [{key = "ann"; val = 31}, {key = "bob"; val = 27}]
+--   ages = m.fromList [(key = "ann"; val = 31), (key = "bob"; val = 27)]
 --   m.lookup "bob" ages             -- Just 27
 --   m.keys (m.insert "cy" 40 ages)  -- ["ann", "bob", "cy"]
 
@@ -83,16 +83,16 @@ adjust f k t = t ->
 -- The smallest entry {key; val}, or Nothing
 minEntry t = t ->
   Leaf = Nothing
-  Node = if (isEmpty t.left) (Just ({key = t.key; val = t.val})) (minEntry t.left)
+  Node = if (isEmpty t.left) (Just {key = t.key; val = t.val}) (minEntry t.left)
 
 -- The largest entry {key; val}, or Nothing
 maxEntry t = t ->
   Leaf = Nothing
-  Node = if (isEmpty t.right) (Just ({key = t.key; val = t.val})) (maxEntry t.right)
+  Node = if (isEmpty t.right) (Just {key = t.key; val = t.val}) (maxEntry t.right)
 
 _removeMin t = if (isEmpty t.left) t.right (_balance t.key t.val (_removeMin t.left) t.right)
 
-_join l r = if (isEmpty r) l (_joinMin l r (default ({key = 0; val = 0}) (minEntry r)))
+_join l r = if (isEmpty r) l (_joinMin l r (default (key = 0; val = 0) (minEntry r)))
 _joinMin l r m = _balance m.key m.val l (_removeMin r)
 
 -- Remove the entry for k (no change when there is none)
@@ -108,7 +108,7 @@ foldWithKey f acc t = t ->
   Node = foldWithKey f (f (foldWithKey f acc t.left) t.key t.val) t.right
 
 -- Entries in key order, as {key; val} records
-toList t = foldWithKey (\acc k v -> push acc ({key = k; val = v})) [] t
+toList t = foldWithKey (\acc k v -> push acc (key = k; val = v)) [] t
 keys t = foldWithKey (\acc k _ -> push acc k) [] t
 values t = foldWithKey (\acc _ v -> push acc v) [] t
 

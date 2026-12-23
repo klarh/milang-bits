@@ -6,7 +6,7 @@ check label got expected world = \
     (world.io.println ("PASS: " + label)) \
     (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
 
-person = {name = "Alice"; age = 30; address = {city = "NYC"; zip = "10001"}}
+person = (name = "Alice"; age = 30; address = (city = "NYC"; zip = "10001"))
 
 main world =
   -- field lens: int

@@ -8,7 +8,7 @@
 --   toml = import "toml/toml.mi"
 --   cfg = toml.parse "[server]\nhost = \"localhost\"\nport = 8080\n"
 --   cfg -> Ok = toml.asInt 80 (toml.path ["server", "port"] cfg.value)   -- 8080
---   toml.stringify (TTable [{key = "name"; val = TStr "x"}])           -- "name = \"x\"\n"
+--   toml.stringify (TTable [(key = "name"; val = TStr "x")])           -- "name = \"x\"\n"
 --
 -- parse returns Ok table or Err "message (line N)".
 
@@ -18,8 +18,8 @@ Toml = {TStr s; TInt n; TFloat f; TBool b; TDate s; TArr items; TTable entries}
 
 -- ── Parse results ────────────────────────────────────────────────
 
-_ok v p = {ok = 1; val = v; pos = p; err = ""}
-_fail msg p = {ok = 0; val = TBool 0; pos = p; err = msg}
+_ok v p = (ok = 1; val = v; pos = p; err = "")
+_fail msg p = (ok = 0; val = TBool 0; pos = p; err = msg)
 
 _byte s i = default (0 - 1) (byteAt s i)
 _isDigit b = b >= 48 && b <= 57
@@ -44,7 +44,7 @@ _eolAt s i = \
 -- ── Documents ────────────────────────────────────────────────────
 
 -- Parse a TOML document: Ok (TTable entries), or Err msg
-parse s = _finish s (_doc s 0 ({root = TTable []; cur = []; defined = []}))
+parse s = _finish s (_doc s 0 (root = TTable []; cur = []; defined = []))
 _finish s r = \
   if (r.ok == 0) (Err (r.err + " (line " + toString (_lineNo s r.pos) + ")")) (Ok r.val.root)
 
@@ -66,7 +66,7 @@ _tableDefine s e keys st = \
   (if (any (\d -> d == keys) st.defined) (_fail ("table [" + join "." keys + "] defined twice") e.pos) \
   (_afterHeader s e.pos (_ensureTable st.root keys) keys st))
 _afterHeader s i r keys st = r ->
-  Ok = _doc s i ({root = r.value; cur = keys; defined = Cons keys st.defined})
+  Ok = _doc s i (root = r.value; cur = keys; defined = Cons keys st.defined)
   Err = _fail r.msg i
 
 -- [[a.b]]
@@ -79,7 +79,7 @@ _arrayDefine s e keys st = \
   if (e.ok == 0) e \
   (_afterArray s e.pos (_appendTable st.root keys) keys st)
 _afterArray s i r keys st = r ->
-  Ok = _doc s i ({root = r.value; cur = keys; defined = filter (\d -> not (_hasPrefix keys d)) st.defined})
+  Ok = _doc s i (root = r.value; cur = keys; defined = filter (\d -> not (_hasPrefix keys d)) st.defined)
   Err = _fail r.msg i
 _hasPrefix p xs = len xs > len p && take (len p) xs == p
 
@@ -96,7 +96,7 @@ _kvEol s keys v e st = \
   if (e.ok == 0) e \
   (_kvSet s e.pos (_setPath st.root (concat st.cur keys) v.val) st)
 _kvSet s i r st = r ->
-  Ok = _doc s i (st <- {root = r.value})
+  Ok = _doc s i (st <- (root = r.value))
   Err = _fail r.msg i
 
 -- ── Keys ─────────────────────────────────────────────────────────
@@ -121,7 +121,7 @@ _strBody r = if (r.ok == 0) r (_ok r.val.s r.pos)
 _lookup k entries = entries ->
   Nil = Nothing
   Cons = if (entries.head.key == k) (Just entries.head.val) (_lookup k entries.tail)
-_replace k v entries = map (\e -> if (e.key == k) {key = k; val = v} e) entries
+_replace k v entries = map (\e -> if (e.key == k) (key = k; val = v) e) entries
 
 -- Follow an existing value into the table it stands for: a table, or the
 -- last table of an array of tables
@@ -161,24 +161,24 @@ _atExisting entries k rest op old inner = inner ->
   Just = _childDone entries k (_wrapTable old (_atEntries inner.val rest op)) 0
   Nothing = Err ("key " + k + " is already a value, not a table")
 _childDone entries k r isNew = r ->
-  Ok = Ok (if (isNew) (push entries {key = k; val = r.value}) (_replace k r.value entries))
+  Ok = Ok (if (isNew) (push entries (key = k; val = r.value)) (_replace k r.value entries))
   Err = r
 
 -- key = value at a dotted path
-_setPath tbl keys v = _atTable tbl (default [] (init keys)) ({kind = 0; key = default "" (last keys); val = v})
+_setPath tbl keys v = _atTable tbl (default [] (init keys)) (kind = 0; key = default "" (last keys); val = v)
 _setKey entries k v = _setKeyIn entries k v (_lookup k entries)
 _setKeyIn entries k v existing = existing ->
   Just = Err ("duplicate key " + k)
-  Nothing = Ok (push entries {key = k; val = v})
+  Nothing = Ok (push entries (key = k; val = v))
 
 -- [a.b]: make sure the table exists
-_ensureTable tbl keys = _atTable tbl keys ({kind = 1; key = ""; val = TBool 0})
+_ensureTable tbl keys = _atTable tbl keys (kind = 1; key = ""; val = TBool 0)
 
 -- [[a.b]]: append a new table to the array at a.b
-_appendTable tbl keys = _atTable tbl (default [] (init keys)) ({kind = 2; key = default "" (last keys); val = TBool 0})
+_appendTable tbl keys = _atTable tbl (default [] (init keys)) (kind = 2; key = default "" (last keys); val = TBool 0)
 _appendKey entries k = _appendKeyIn entries k (_lookup k entries)
 _appendKeyIn entries k existing = existing ->
-  Nothing = Ok (push entries {key = k; val = TArr [TTable []]})
+  Nothing = Ok (push entries (key = k; val = TArr [TTable []]))
   Just = _appendTo entries k existing.val
 _appendTo entries k old = old ->
   TArr = Ok (_replace k (TArr (push old.items (TTable []))) entries)

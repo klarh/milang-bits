@@ -25,7 +25,7 @@ _ann ffi ns = values =>
   ffi.nonnull "mis_error"
   ffi.nonnull "mis_temp_file"
   ffi.nonnull "mis_last_error"
-_c = import' "stream_ffi.h" ({src = "stream_ffi.c"; annotate = _ann})
+_c = import' "stream_ffi.h" (src = "stream_ffi.c"; annotate = _ann)
 
 -- ── Opening and closing ──────────────────────────────────────────
 
@@ -77,16 +77,16 @@ _readAllNext h acc c = c ->
 
 -- The remaining lines, lazily (an iter/lazy iterator; single-pass: each
 -- step reads the next line)
-lines h = {step = \_ -> _lineStep h (readLine h)}
+lines h = (step = \_ -> _lineStep h (readLine h))
 _lineStep h l = l ->
   Nothing = Nothing
-  Just = Just ({val = l.val; rest = lines h})
+  Just = Just {val = l.val; rest = lines h}
 
 -- The remaining data in chunks of up to n bytes, lazily
-chunks h n = {step = \_ -> _chunkStep h n (read h n)}
+chunks h n = (step = \_ -> _chunkStep h n (read h n))
 _chunkStep h n c = c ->
   Nothing = Nothing
-  Just = Just ({val = c.val; rest = chunks h n})
+  Just = Just {val = c.val; rest = chunks h n}
 
 -- Combine the lines of a file from the first: Ok (f (f init l0) l1 ...),
 -- reading one line at a time

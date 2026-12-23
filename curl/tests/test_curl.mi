@@ -23,18 +23,18 @@ main world =
   world.fs.write.remove "_curl_test.txt"
 
   -- Nothing listens on port 9 (discard) on localhost
-  refused = http.send (http.request "http://127.0.0.1:9/" <- {timeout = 5})
+  refused = http.send (http.request "http://127.0.0.1:9/" <- (timeout = 5))
   check "connection refused" (t.eq (failed refused) 1) world
   check "bad scheme" (t.eq (failed (http.get "nope://x")) 1) world
 
   check "escape" (t.eq (http.escape "a b&c=d/é") "a%20b%26c%3Dd%2F%C3%A9") world
   check "unescape" (t.eq (http.unescape "a%20b%26c%3Dd%2F%C3%A9") "a b&c=d/é") world
-  check "query" (t.eq (http.query [({key = "q"; val = "milang lang"}), ({key = "n"; val = "1"})]) "q=milang%20lang&n=1") world
+  check "query" (t.eq (http.query [(key = "q"; val = "milang lang"), (key = "n"; val = "1")]) "q=milang%20lang&n=1") world
 
-  resp = {status = 200; headers = [({name = "Content-Type"; value = "text/plain"})]; body = ""; url = ""}
+  resp = (status = 200; headers = [(name = "Content-Type"; value = "text/plain")]; body = ""; url = "")
   check "header lookup" (t.eq (http.header "content-type" resp) (Just "text/plain")) world
   check "header missing" (t.eq (http.header "x-nope" resp) Nothing) world
-  check "isSuccess" (t.eq [http.isSuccess resp, http.isSuccess (resp <- {status = 404})] [1, 0]) world
+  check "isSuccess" (t.eq [http.isSuccess resp, http.isSuccess (resp <- (status = 404))] [1, 0]) world
   check "version" (t.ok (startsWith http.version "libcurl/")) world
   0
 

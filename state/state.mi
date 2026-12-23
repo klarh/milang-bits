@@ -9,7 +9,7 @@
 --   m3 = run m ["start", "pause", "resume"]  -- apply event sequence
 
 -- Create a transition rule
-transition from event to = {from = from; to = to; event = event}
+transition from event to = (from = from; to = to; event = event)
 
 -- Build string-encoded lookup table from rules
 -- Format: |from:event:to|from:event:to|...
@@ -17,7 +17,7 @@ bt_step acc r = acc + toString r.from + ":" + toString r.event + ":" + toString 
 build_table rules = fold bt_step "|" rules
 
 -- Create a new machine with initial state and transition rules
-machine initial_state rules = {state = initial_state; rules = rules; table = build_table rules}
+machine initial_state rules = (state = initial_state; rules = rules; table = build_table rules)
 
 -- String-based rule lookup (avoids nested fold)
 lookup_key state event = "|" + state + ":" + event + ":"
@@ -56,7 +56,7 @@ ve_step state acc rule = \
   if (toString rule.from == toString state) \
     (setField acc "events" (push acc.events rule.event)) \
     (acc)
-ve_seed = {events = []}
+ve_seed = (events = [])
 get_events r = r.events
 valid_events m = get_events (fold (ve_step m.state) ve_seed m.rules)
 
@@ -65,6 +65,6 @@ rs_step state acc rule = \
   if (toString rule.from == toString state) \
     (setField acc "states" (push acc.states rule.to)) \
     (acc)
-rs_seed = {states = []}
+rs_seed = (states = [])
 get_states r = r.states
 reachable m = get_states (fold (rs_step m.state) rs_seed m.rules)

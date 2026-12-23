@@ -37,7 +37,7 @@ main world =
   check "quoteField spaces" (t.eq (c.quoteField "," " x") "\" x\"") world
   check "format" (t.eq (c.format [["a", "b,c"], ["1", "line\nbreak"]]) "a,\"b,c\"\n1,\"line\nbreak\"\n") world
   check "format numbers" (t.eq (c.formatRow [1, 2.5]) "1,2.5") world
-  check "formatRecords" (t.eq (c.formatRecords ["x", "y"] [({x = "1"; y = "a,b"}), ({x = "2"; y = ""})]) "x,y\n1,\"a,b\"\n2,\n") world
+  check "formatRecords" (t.eq (c.formatRecords ["x", "y"] [(x = "1"; y = "a,b"), (x = "2"; y = "")]) "x,y\n1,\"a,b\"\n2,\n") world
 
   tricky = [["id", "text"], ["1", "she said \"hi, there\"\nand left"], ["2", ""]]
   check "roundtrip" (t.eq (c.parse (dyn (c.format tricky))) tricky) world
