@@ -41,6 +41,8 @@ tests db world =
 
   blob = s.query db "SELECT photo FROM people WHERE name = ?" [s.SqlText "cy"]
   check "blob roundtrip" (t.eq (firstCell blob == "a" + fromByte 0 + "b") 1) world
+  nulText = s.query db "SELECT ?" [s.SqlText ("x" + fromByte 0 + "y")]
+  check "text with NUL" (t.eq (len (firstCell nulText)) 3) world
 
   agg = s.query db "SELECT count(*), avg(age), sum(score) FROM people" []
   check "aggregates" (t.eq (shown agg) [["3", "32.666666666666664", "4.5"]]) world

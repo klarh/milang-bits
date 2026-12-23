@@ -1,0 +1,228 @@
+-- ndarray: N-dimensional arrays of floats (NumPy-like), backed by C
+--
+--   nd = import "ndarray/ndarray.mi"
+--   a = nd.matrix [[1, 2], [3, 4]]
+--   b = nd.add a 10                  -- [[11, 12], [13, 14]] (numbers broadcast)
+--   nd.show (nd.matmul a (nd.inv a)) -- "[[1, 0], [0, 1]]"
+--   nd.sum a                         -- 10.0
+--   nd.toRows (nd.sumAxis 0 a)       -- column sums: [4.0, 6.0]
+--
+-- Arrays are row-major, up to 8 axes, and immutable: every operation makes
+-- a new array. Arithmetic takes arrays or numbers on either side and
+-- broadcasts as NumPy does (shapes are matched from the last axis; an axis
+-- of length 1 stretches). A shape mismatch stops the program with a
+-- message, like an index out of range.
+--
+-- Arrays are values from C (typeOf gives "Pointer"); use toList, toRows or
+-- show to see them. Axes are numbered from 0.
+
+_c = import' "ndarray_ffi.h" ({src = "ndarray_ffi.c"; flags = "-lm"; annotate = _ann})
+_ann ffi ns = values =>
+  ffi.nonnull "mnd_last_error"
+
+_p = import "prelude"
+_m = import "std/math"
+
+_wrap p = if (_c.mnd_ok p) (gc_manage p _c.mnd_free) (error (_c.mnd_last_error 0))
+_shapeText shape = join "," (_p.map (\n -> toString n) shape)
+_isArray x = typeOf x == "Pointer"
+
+-- ── Making arrays ────────────────────────────────────────────────
+
+-- All zeros, e.g. zeros [2, 3]
+zeros shape = _wrap (_c.mnd_new (_shapeText shape))
+
+-- Every element v
+full shape v = _wrap (_c.mnd_scalar (zeros shape) (float v) 0 0)
+
+ones shape = full shape 1
+
+-- An array of the given shape from a flat list of numbers (row-major)
+fromList shape xs = _fromList (zeros shape) xs
+_fromList a xs = \
+  if (len xs /= size a) (error ("ndarray: " + toString (len xs) + " values for shape " + _showShape (shape a))) \
+  (_filled a xs)
+-- (statements run in order: the array is returned after it is filled)
+_filled a xs =
+  filled = _fill a xs 0
+  a
+_fill a xs i = xs ->
+  Nil = 0
+  Cons = _fillNext a xs.tail i (_c.mnd_set a i (float xs.head))
+_fillNext a rest i done = _fill a rest (i + 1)
+
+-- A 1-D array of numbers
+vector xs = fromList [len xs] xs
+
+-- A 2-D array from a list of rows
+matrix rows = fromList [len rows, default 0 (head (_p.map (\r -> len r) rows))] (_flat rows)
+_flat rows = fold (\acc r -> concat acc r) [] rows
+
+-- A 0-dimensional array holding x
+scalar x = fromList [] [x]
+
+-- start, start+step, ... below stop
+arange start stop step = _wrap (_c.mnd_arange (float start) (float stop) (float step))
+
+-- n evenly spaced numbers from a to b (inclusive)
+linspace a b n = _wrap (_c.mnd_linspace (float a) (float b) n)
+
+-- The n x n identity matrix
+eye n = _wrap (_c.mnd_eye n)
+
+-- ── Shape and elements ───────────────────────────────────────────
+
+ndim a = _c.mnd_ndim a
+size a = _c.mnd_size a
+shape a = _p.map (\i -> _c.mnd_dim a i) (range 0 (ndim a))
+_showShape s = "(" + join ", " (_p.map (\n -> toString n) s) + ")"
+
+-- The element at a list of indices (negative ones count from the end)
+get idx a = _getFlat a (_flatIndex (shape a) idx)
+_getFlat a i = if (i < 0) (error "ndarray: index out of range") (_c.mnd_get a i)
+_flatIndex sh idx = \
+  if (len idx /= len sh) (0 - 1) \
+  (fold (\acc p -> if (acc < 0 || p.i < 0 || p.i >= p.n) (0 - 1) (acc * p.n + p.i)) 0 (_p.map (\k -> _axisIdx (_at sh k) (_at idx k)) (range 0 (len sh))))
+_axisIdx n i = {n = n; i = if (i < 0) (i + n) i}
+_at xs k = default 0 (head (drop k xs))
+
+-- The single value of a 0-d (or one-element) array
+value a = if (size a == 1) (_c.mnd_get a 0) (error ("ndarray: value of an array of shape " + _showShape (shape a)))
+
+-- All elements, row-major, as Floats
+toList a = _p.map (\i -> _c.mnd_get a i) (range 0 (size a))
+
+-- A 1-D array as a list, a 2-D array as a list of rows (as lists)
+toRows a = if (ndim a == 2) (_p.map (\r -> toList (index r a)) (range 0 (_c.mnd_dim a 0))) (toList a)
+
+-- f applied to every element
+map f a = fromList (shape a) (_mapList f (toList a))
+_mapList f xs = xs -> Nil = []; Cons = Cons (f xs.head) (_mapList f xs.tail)
+
+-- Text like [[1, 2], [3, 4]]
+show a = _showAt (shape a) (toList a)
+_showAt sh xs = sh ->
+  Nil = _num (default 0.0 (head xs))
+  Cons = "[" + join ", " (_showRows sh.head sh.tail xs) + "]"
+_showRows n rest xs = _mapList (\k -> _showAt rest (slice xs (k * _prod rest) ((k + 1) * _prod rest))) (range 0 n)
+_prod xs = fold (\a b -> a * b) 1 xs
+_num x = _numText x (toString x)
+_numText x t = if (x == float (_p.round x) && x < 1e15 && x > 0 - 1e15) (toString (_p.round x)) t
+
+-- ── Rearranging ──────────────────────────────────────────────────
+
+-- The same elements in a new shape (one axis may be -1: inferred)
+reshape sh a = _wrap (_c.mnd_reshape a (_shapeText sh))
+
+-- One axis
+flatten a = reshape [0 - 1] a
+
+-- Axes reversed (rows and columns swapped for a matrix)
+transpose a = _wrap (_c.mnd_transpose a)
+
+-- Element i along the first axis (a row of a matrix)
+index i a = _wrap (_c.mnd_index a i)
+
+-- Elements start..end-1 along an axis (negative indices count from the end)
+slice' axis start end a = _wrap (_c.mnd_slice a axis start end 1)
+
+-- Every step-th element of start..end-1 along an axis
+sliceStep axis start end step a = _wrap (_c.mnd_slice a axis start end step)
+
+-- a then b along an axis
+concatAlong axis a b = _wrap (_c.mnd_concat a b axis)
+
+-- ── Arithmetic (arrays or numbers, broadcasting) ─────────────────
+
+_bin op x y = \
+  if (_isArray x && _isArray y) (_wrap (_c.mnd_binary x y op)) \
+  (if (_isArray x) (_wrap (_c.mnd_scalar x (float y) op 0)) \
+  (if (_isArray y) (_wrap (_c.mnd_scalar y (float x) op 1)) \
+  (error "ndarray: neither argument is an array")))
+
+add x y = _bin 0 x y
+sub x y = _bin 1 x y
+mul x y = _bin 2 x y
+div x y = _bin 3 x y
+pow x y = _bin 4 x y
+minimum x y = _bin 5 x y
+maximum x y = _bin 6 x y
+mod x y = _bin 13 x y
+
+-- Comparisons give arrays of 1.0 (true) and 0.0
+eq x y = _bin 7 x y
+lt x y = _bin 8 x y
+le x y = _bin 9 x y
+gt x y = _bin 10 x y
+ge x y = _bin 11 x y
+ne x y = _bin 12 x y
+
+_un op a = _wrap (_c.mnd_unary a op)
+neg a = _un 0 a
+abs a = _un 1 a
+sqrt a = _un 2 a
+exp a = _un 3 a
+log a = _un 4 a
+sin a = _un 5 a
+cos a = _un 6 a
+tan a = _un 7 a
+floor a = _un 8 a
+ceil a = _un 9 a
+round a = _un 10 a
+tanh a = _un 11 a
+sign a = _un 12 a
+
+-- Elements of a where mask is nonzero, else of b (all broadcast)
+where' mask a b = add (mul (ne mask 0) a) (mul (eq mask 0) b)
+
+-- ── Reductions ───────────────────────────────────────────────────
+
+_all op a = _c.mnd_get (_wrap (_c.mnd_reduce a op (0 - 1))) 0
+_along op axis a = _wrap (_c.mnd_reduce a op axis)
+
+-- Over all elements: a Float
+sum a = _all 0 a
+prod a = _all 1 a
+min a = _all 2 a
+max a = _all 3 a
+mean a = _all 4 a
+var a = _all 7 a
+std a = _m.sqrt (var a)
+-- the flat index of the smallest / largest element
+argmin a = _p.round (_all 5 a)
+argmax a = _p.round (_all 6 a)
+
+-- Along one axis (which disappears from the shape)
+sumAxis axis a = _along 0 axis a
+prodAxis axis a = _along 1 axis a
+minAxis axis a = _along 2 axis a
+maxAxis axis a = _along 3 axis a
+meanAxis axis a = _along 4 axis a
+argminAxis axis a = _along 5 axis a
+argmaxAxis axis a = _along 6 axis a
+varAxis axis a = _along 7 axis a
+
+-- Running sums of all elements (1-D), or along an axis
+cumsum a = _wrap (_c.mnd_cumsum a (0 - 1))
+cumsumAxis axis a = _wrap (_c.mnd_cumsum a axis)
+
+-- ── Linear algebra ───────────────────────────────────────────────
+
+-- Matrix product (2-D x 2-D, 2-D x 1-D, 1-D x 2-D), or the dot product of
+-- two 1-D arrays (a 0-d array)
+matmul a b = _wrap (_c.mnd_matmul a b)
+
+-- The dot product of two vectors: a Float
+dot a b = value (matmul a b)
+
+-- Determinant of a square matrix
+det a = _c.mnd_det a
+
+-- Inverse of a square matrix (stops on a singular one)
+inv a = _wrap (_c.mnd_inv a)
+
+-- x with matmul a x = b (b a vector or a matrix)
+solve a b = _wrap (_c.mnd_solve a b)
+
+-- Euclidean length of all elements
+norm a = _m.sqrt (sum (mul a a))

@@ -140,11 +140,10 @@ static MisCell *cell(MisStmt *s, long r, long c) {
 long mis_cell_type(void *st, long r, long c) { MisCell *x = cell(st, r, c); return x ? x->type : SQLITE_NULL; }
 int64_t mis_cell_int(void *st, long r, long c) { MisCell *x = cell(st, r, c); return x ? x->i : 0; }
 double mis_cell_double(void *st, long r, long c) { MisCell *x = cell(st, r, c); return x ? x->d : 0.0; }
-const char *mis_cell_text(void *st, long r, long c) { MisCell *x = cell(st, r, c); return x && x->data ? x->data : ""; }
-long mis_cell_len(void *st, long r, long c) { MisCell *x = cell(st, r, c); return x ? x->len : 0; }
-long mis_cell_byte(void *st, long r, long c, long k) {
+const char *mis_cell_bytes(void *st, long r, long c, long *len) {
     MisCell *x = cell(st, r, c);
-    return x && x->data && k >= 0 && k < x->len ? (unsigned char)x->data[k] : 0;
+    *len = x && x->data ? x->len : 0;
+    return x ? x->data : NULL;
 }
 
 void mis_free_stmt(void *st) {

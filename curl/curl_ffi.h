@@ -1,5 +1,6 @@
 /* libcurl for milang: one blocking request per call. The response is a
- * handle; its body is read back byte by byte (it may contain NULs). */
+ * handle; its body comes back with miu_body as sized bytes (ffi.bytes), so
+ * it may contain NULs. */
 #ifndef MI_CURL_FFI_H
 #define MI_CURL_FFI_H
 
@@ -12,8 +13,7 @@ const char *miu_error(void *res);
 long miu_status(void *res);
 const char *miu_headers(void *res);
 const char *miu_effective_url(void *res);
-long miu_body_len(void *res);
-long miu_body_byte(void *res, long i);
+const char *miu_body(void *res, long *len);
 void miu_free(void *res);
 const char *miu_escape(const char *s, long n);
 const char *miu_unescape(const char *s, long n);

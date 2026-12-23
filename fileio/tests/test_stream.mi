@@ -1,0 +1,83 @@
+st = import "../stream.mi"
+it = import "../../iter/lazy.mi"
+t = import "../../testing/testing.mi"
+{startsWith} = import "std/string"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+okStr r = r -> Ok = toString r.value; Err = "error: " + r.msg
+valOr d r = r -> Ok = r.value; Err = d
+lineOr l = l -> Just = l.val; Nothing = "<eof>"
+
+main world =
+  path = valOr "" (st.tempFile "." "stream_test_")
+  check "temp file made" (t.ok (len path > 0)) world
+  -- write
+  w = valOr 0 (st.openWrite path)
+  r1 = st.writeLine w "first line"
+  r2 = st.write w ("second" + fromByte 0 + "nul\r\n")
+  r3 = st.writeAll w ["third\n", "", "last (no newline)"]
+  c1 = st.close w
+  check "writeLine" (t.eq (okStr r1) "11") world
+  check "writeAll" (t.eq (okStr r3) "23") world
+  check "close" (t.eq (okStr c1) "0") world
+  check "file contents" (t.eq (valOr "" (world.fs.read.file path)) ("first line\nsecond" + fromByte 0 + "nul\r\nthird\nlast (no newline)")) world
+  -- read lines one at a time
+  h = valOr 0 (st.openRead path)
+  l1 = st.readLine h
+  l2 = st.readLine h
+  l3 = st.readLine h
+  l4 = st.readLine h
+  l5 = st.readLine h
+  check "readLine 1" (t.eq (lineOr l1) "first line") world
+  check "readLine keeps NUL, drops \\r\\n" (t.eq (lineOr l2) ("second" + fromByte 0 + "nul")) world
+  check "readLine 3" (t.eq (lineOr l3) "third") world
+  check "readLine without final newline" (t.eq (lineOr l4) "last (no newline)") world
+  check "readLine at end" (t.eq (lineOr l5) "<eof>") world
+  -- seek, tell, read chunks
+  s0 = st.seek h 6
+  c = st.read h 4
+  pos = st.tell h
+  check "seek + read" (t.eq (lineOr c) "line") world
+  check "tell" (t.eq (okStr pos) "10") world
+  e = st.seekEnd h
+  size = st.tell h
+  check "size via seekEnd" (t.eq (okStr size) "46") world
+  atEnd = st.read h 10
+  check "read at end" (t.eq (lineOr atEnd) "<eof>") world
+  s1 = st.seek h 0
+  check "readAll" (t.eq (len (st.readAll h)) 46) world
+  cl = st.close h
+  -- lazy lines
+  h2 = valOr 0 (st.openRead path)
+  firstTwo = it.toList (it.map (\l -> len l) (it.take 2 (st.lines h2)))
+  check "lines iterator (take 2)" (t.eq (toString firstTwo) "[10, 10]") world
+  after = st.readLine h2
+  check "iterator consumed only 2 lines" (t.eq (lineOr after) "third") world
+  -- chunks
+  h3 = valOr 0 (st.openRead path)
+  sizes = it.toList (it.map (\b -> len b) (st.chunks h3 20))
+  check "chunks" (t.eq (toString sizes) "[20, 20, 6]") world
+  -- foldLines
+  n = st.foldLines path (\acc l -> acc + 1) 0
+  check "foldLines count" (t.eq (okStr n) "4") world
+  longest = st.foldLines path (\acc l -> max acc (len l)) 0
+  check "foldLines max" (t.eq (okStr longest) "17") world
+  -- withFile
+  wf = st.withFile path "r" (\fh -> lineOr (st.readLine fh))
+  check "withFile" (t.eq (okStr wf) "first line") world
+  -- append
+  ap = st.withFile path "a" (\fh -> st.write fh "\nappended")
+  check "append" (t.eq (okStr (st.foldLines path (\acc l -> l) "")) "appended") world
+  -- atomic write
+  aw = st.atomicWrite path "replaced"
+  check "atomicWrite" (t.eq (okStr aw) "0") world
+  check "atomicWrite contents" (t.eq (valOr "" (world.fs.read.file path)) "replaced") world
+  -- errors
+  check "open missing" (t.ok (startsWith (okStr (st.openRead "/nonexistent/x")) "error: /nonexistent/x: ")) world
+  check "bad mode" (t.eq (okStr (st.open path "q")) "error: open: unknown mode \"q\" (r, w, a or r+)") world
+  check "foldLines missing" (t.ok (startsWith (okStr (st.foldLines "/nonexistent/y" (\a l -> a) 0)) "error:")) world
+  check "tempFile bad dir" (t.ok (startsWith (okStr (st.tempFile "/nonexistent" "x")) "error: temp file:")) world
+  rm = world.fs.write.remove path
+  0

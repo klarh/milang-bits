@@ -1,0 +1,211 @@
+-- template: Mustache-style templates (https://mustache.github.io)
+--
+--   tpl = import "template/template.mi"
+--   tpl.render "Hello {{name}}!{{#items}} [{{.}}]{{/items}}" {name = "Ann"; items = ["a", "b"]}
+--   -- Ok "Hello Ann! [a] [b]"
+--
+-- Data is any milang value: records (fields by name, dotted names like
+-- {{user.name}} look inside), lists, Maybe, strings and numbers.
+--
+--   {{name}}          the value, HTML-escaped
+--   {{{name}}}        the value as it is ({{& name}} too)
+--   {{#name}}..{{/name}}  a list: the inside once per element (the element
+--                     becomes the context, {{.}} is the element itself);
+--                     Nothing, an empty list, 0, "" or False: skipped;
+--                     anything else: the inside once with the value as context
+--   {{^name}}..{{/name}}  the inside only when the value is missing or false
+--   {{! comment }}    nothing
+--   {{> name}}        a partial: another template, from the list given to
+--                     renderWith (indented like the tag when it stands alone)
+--
+-- Names are looked up in the innermost context first, then outward, as in
+-- Mustache. Section, comment and partial tags alone on a line take the
+-- whole line with them. Changing the delimiters ({{=<% %>=}}) and lambdas
+-- are not supported.
+
+{startsWith} = import "std/string"
+
+Node = {NText s; NVar name raw; NSection name inverted body; NPartial name indent}
+
+-- ── Escaping ─────────────────────────────────────────────────────
+
+-- Escape & < > " ' for HTML
+escapeHtml s = replace (replace (replace (replace (replace s "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;") "'" "&#39;"
+
+-- ── Parsing ──────────────────────────────────────────────────────
+
+_b s i = default 0 (byteAt s i)
+_isBlank c = c == 32 || c == 9
+
+-- Tokens: {kind; text}; kind is "text", "var", "raw", "#", "^", "/", "!", ">"
+-- (">" tokens also carry indent)
+_tokens s = _scan s 0 0 []
+-- cursor: start of the text not yet emitted; i: where to look for "{{"
+_scan s cursor i acc = _found s cursor (_indexFrom s "{{" i) acc
+_indexFrom s sub i = _rel (indexOf (slice s i (len s)) sub) i
+_rel r i = if (r < 0) r (r + i)
+_found s cursor p acc = \
+  if (p < 0) (Ok (reverse (_text s cursor (len s) acc))) \
+  (_tag s cursor p (_closeOf s p) acc)
+_text s a b acc = if (b > a) (Cons {kind = "text"; text = slice s a b; indent = ""} acc) acc
+
+-- where the tag starting at p ends: {inner; end} (end: just after the
+-- closing braces), or end -1 when unclosed
+_closeOf s p = if (startsWith (slice s p (p + 3)) "{{{") (_closeWith s (p + 3) "}}}") (_closeWith s (p + 2) "}}")
+_closeWith s from close = _closeAt s from (_indexFrom s close from) (len close)
+_closeAt s from q n = if (q < 0) ({inner = ""; end = 0 - 1; triple = 0}) ({inner = slice s from q; end = q + n; triple = if (n == 3) 1 0})
+
+_tag s cursor p c acc = \
+  if (c.end < 0) (Err ("template: unclosed tag at byte " + toString p)) \
+  (_classified s cursor p c.end (_classify c.inner c.triple) acc)
+
+_classify inner triple = \
+  if (triple) ({kind = "raw"; name = trim inner}) \
+  (_sigil (trim inner))
+_sigil t = _sigilOf t (slice t 0 1)
+_sigilOf t c = \
+  if (c == "#" || c == "^" || c == "/" || c == "!" || c == ">") ({kind = c; name = trim (slice t 1 (len t))}) \
+  (if (c == "&") ({kind = "raw"; name = trim (slice t 1 (len t))}) \
+  (if (c == "=") ({kind = "delims"; name = t}) ({kind = "var"; name = t})))
+
+_standaloneKind k = k == "#" || k == "^" || k == "/" || k == "!" || k == ">"
+
+_classified s cursor p end tk acc = \
+  if (tk.kind == "delims") (Err "template: changing delimiters is not supported") \
+  (if (_standaloneKind tk.kind) (_maybeStandalone s cursor p end tk (_lineStart s p) (_lineEnd s end) acc) \
+  (_scan s end end (Cons {kind = tk.kind; text = tk.name; indent = ""} (_text s cursor p acc))))
+
+-- back from p over blanks: the start of the line if only blanks precede
+-- the tag on it, else -1
+_lineStart s p = _back s p (p - 1)
+_back s p j = \
+  if (j < 0) 0 \
+  (if (_b s j == 10) (j + 1) \
+  (if (_isBlank (_b s j)) (_back s p (j - 1)) (0 - 1)))
+-- forward from end over blanks: just after the line's newline (or the end
+-- of the template) if only blanks follow, else -1
+_lineEnd s end = _fwd s end
+_fwd s j = \
+  if (j >= len s) j \
+  (if (_b s j == 10) (j + 1) \
+  (if (_b s j == 13 && _b s (j + 1) == 10) (j + 2) \
+  (if (_isBlank (_b s j)) (_fwd s (j + 1)) (0 - 1))))
+
+_maybeStandalone s cursor p end tk ls le acc = \
+  if (ls >= cursor && ls >= 0 && le >= 0) \
+    (_scan s le le (Cons {kind = tk.kind; text = tk.name; indent = slice s ls p} (_text s cursor ls acc))) \
+    (_scan s end end (Cons {kind = tk.kind; text = tk.name; indent = ""} (_text s cursor p acc)))
+
+-- Tokens to nodes: {ok; nodes; rest; err}
+_nodes toks closing acc = toks ->
+  Nil = if (closing == "") ({ok = 1; nodes = reverse acc; rest = []; err = ""}) ({ok = 0; nodes = []; rest = []; err = "template: unclosed section " + closing})
+  Cons = _node toks.head toks.tail closing acc
+_node tk rest closing acc = \
+  if (tk.kind == "/") (_close tk rest closing acc) \
+  (if (tk.kind == "#" || tk.kind == "^") (_section tk (_nodes rest tk.text []) closing acc) \
+  (_nodes rest closing (_leaf tk acc)))
+_leaf tk acc = \
+  if (tk.kind == "text") (Cons (NText tk.text) acc) \
+  (if (tk.kind == "var") (Cons (NVar tk.text 0) acc) \
+  (if (tk.kind == "raw") (Cons (NVar tk.text 1) acc) \
+  (if (tk.kind == ">") (Cons (NPartial tk.text tk.indent) acc) acc)))
+_close tk rest closing acc = \
+  if (tk.text == closing && closing /= "") ({ok = 1; nodes = reverse acc; rest = rest; err = ""}) \
+  ({ok = 0; nodes = []; rest = []; err = "template: unexpected {{/" + tk.text + "}}" + (if (closing == "") "" (" (open section: " + closing + ")"))})
+_section tk inner closing acc = \
+  if (not inner.ok) inner \
+  (_nodes inner.rest closing (Cons (NSection tk.text (if (tk.kind == "^") 1 0) inner.nodes) acc))
+
+-- Parse a template: Ok nodes, or Err msg
+compile src = _compiled (_tokens src)
+_compiled r = r ->
+  Ok = _tree (_nodes r.value "" [])
+  Err = r
+_tree t = if (t.ok) (Ok t.nodes) (Err t.err)
+
+-- ── Rendering ────────────────────────────────────────────────────
+
+-- The value of a name in a context stack (innermost first)
+_lookup name stack = \
+  if (name == ".") (head stack) \
+  (_path (split name ".") stack)
+_path parts stack = _inner (default [] (tail parts)) (_first (default "" (head parts)) stack)
+_first part stack = stack ->
+  Nil = Nothing
+  Cons = _firstIn part stack.head stack.tail (_field stack.head part)
+_firstIn part ctx rest r = r ->
+  Just = r
+  Nothing = _first part rest
+_inner parts v = parts ->
+  Nil = v
+  Cons = (v -> Just = _inner parts.tail (_field v.val parts.head); Nothing = Nothing)
+-- a field of a record (looking through Just)
+_field v name = \
+  if (typeOf v /= "Record") Nothing \
+  (if (tag v == "Just") (_field v.val name) \
+  (if (tag v == "Cons" || tag v == "Nil" || tag v == "Nothing") Nothing (getField v name)))
+
+_falsy v = _falsyKind (typeOf v) v
+_falsyKind k v = \
+  if (k == "Int" || k == "Float") (v == 0) \
+  (if (k == "Str") (len v == 0) \
+  (if (k == "Record") (_falsyTag (tag v)) 0))
+_falsyTag t = t == "Nothing" || t == "Nil" || t == "False"
+
+-- A value as text
+_text1 v = _textKind (typeOf v) v
+_textKind k v = \
+  if (k == "Str") v \
+  (if (k == "Int" || k == "Float") (toString v) \
+  (if (k == "Record") (_textRec (tag v) v) ""))
+_textRec t v = \
+  if (t == "Just") (_text1 v.val) \
+  (if (t == "Nothing") "" \
+  (if (t == "True") "true" \
+  (if (t == "False") "false" (toString v))))
+
+_render nodes stack partials depth = join "" (map (\n -> _renderNode n stack partials depth) nodes)
+_renderNode n stack partials depth = n ->
+  NText = n.s
+  NVar = _var (_lookup n.name stack) n.raw
+  NSection = _section1 n (_lookup n.name stack) stack partials depth
+  NPartial = _partial n stack partials depth
+_var m raw = m ->
+  Nothing = ""
+  Just = if (raw) (_text1 m.val) (escapeHtml (_text1 m.val))
+_section1 n m stack partials depth = \
+  if (n.inverted) (_inverted n m stack partials depth) \
+  (m -> Nothing = ""; Just = _sectionVal n m.val stack partials depth)
+_inverted n m stack partials depth = m ->
+  Nothing = _render n.body stack partials depth
+  Just = if (_falsy m.val) (_render n.body stack partials depth) ""
+_sectionVal n v stack partials depth = \
+  if (_falsy v) "" \
+  (if (typeOf v == "Record" && tag v == "Cons") (join "" (map (\item -> _render n.body (Cons item stack) partials depth) v)) \
+  (_render n.body (Cons v stack) partials depth))
+
+_partial n stack partials depth = \
+  if (depth > 50) "" \
+  (_partialSrc n (filter (\p -> p.name == n.name) partials) stack partials depth)
+_partialSrc n found stack partials depth = found ->
+  Nil = ""
+  Cons = _partialNodes (compile (_indent n.indent found.head.template)) stack partials depth
+_partialNodes r stack partials depth = r ->
+  Ok = _render r.value stack partials (depth + 1)
+  Err = ""
+-- indent every line that has content after a newline
+_indent ind src = if (len ind == 0) src (ind + _indentRest ind src)
+_indentRest ind src = _indentJoin ind (split src "\n")
+_indentJoin ind lines = join "\n" (Cons (default "" (head lines)) (map (\l -> if (len l > 0) (ind + l) l) (default [] (tail lines))))
+
+-- Render compiled nodes with data and partials ([{name; template}])
+renderNodes nodes data partials = _render nodes [data] partials 0
+
+-- Render a template with data: Ok text, or Err msg for a malformed template
+render src data = renderWith [] src data
+
+-- Render with partials: a list of {name; template}
+renderWith partials src data = _rendered (compile src) data partials
+_rendered r data partials = r ->
+  Ok = Ok (renderNodes r.value data partials)
+  Err = r

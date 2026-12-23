@@ -1,0 +1,126 @@
+-- encoding: hex, base64, percent-encoding and UUIDs (pure milang)
+--
+-- Strings are bytes, so these work on any binary data. Decoders return
+-- Ok bytes or Err msg.
+--
+--   enc = import "encoding/encoding.mi"
+--   enc.hex "hi"                  -- "6869"
+--   enc.unhex "6869"              -- Ok "hi"
+--   enc.base64 "hello"            -- "aGVsbG8="
+--   enc.unbase64 "aGVsbG8="       -- Ok "hello"
+--   enc.base64url "\xfb\xff"      -- "-_8" (URL-safe alphabet, no padding)
+--   enc.urlEncode "a b&c"         -- "a%20b%26c"
+--   enc.uuid4 world               -- "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
+
+_byte s i = default 0 (byteAt s i)
+_bytes s = map (\i -> _byte s i) (range 0 (len s))
+_hexDigits = "0123456789abcdef"
+_hexDigit n = slice _hexDigits n (n + 1)
+
+-- ── Hex ──────────────────────────────────────────────────────────
+
+-- Lowercase hex, two digits per byte
+hex s = join "" (map (\b -> _hexDigit (b / 16) + _hexDigit (b % 16)) (_bytes s))
+
+-- Uppercase hex
+hexUpper s = toUpper (hex s)
+
+-- The value of a hex digit (either case), or -1
+_hexVal c = \
+  if (c >= 48 && c <= 57) (c - 48) \
+  (if (c >= 97 && c <= 102) (c - 87) \
+  (if (c >= 65 && c <= 70) (c - 55) (0 - 1)))
+
+-- Decode hex (either case): Ok bytes, or Err for odd length / bad digits
+unhex s = \
+  if (len s % 2 /= 0) (Err "hex: odd length") \
+  (_unhexPairs s (map (\k -> _hexVal (_byte s (k * 2)) * 16 + _hexVal (_byte s (k * 2 + 1))) (range 0 (len s / 2))))
+_unhexPairs s vals = \
+  if (any (\i -> _hexVal (_byte s i) < 0) (range 0 (len s))) (Err "hex: invalid digit") \
+  (Ok (join "" (map (\v -> fromByte v) vals)))
+
+-- ── Base64 (RFC 4648) ────────────────────────────────────────────
+
+_b64std = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_b64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+-- Encode with an alphabet; pad with = when pad is 1
+_b64enc alphabet pad s = join "" (map (\g -> _b64group alphabet pad s (g * 3)) (range 0 ((len s + 2) / 3)))
+_b64group alphabet pad s i = _b64quad alphabet pad (len s - i) (_byte s i * 65536 + _byte s (i + 1) * 256 + _byte s (i + 2))
+_b64quad alphabet pad n v = \
+  _b64ch alphabet (v / 262144) + _b64ch alphabet ((v / 4096) % 64) + \
+  (if (n > 1) (_b64ch alphabet ((v / 64) % 64)) (if (pad) "=" "")) + \
+  (if (n > 2) (_b64ch alphabet (v % 64)) (if (pad) "=" ""))
+_b64ch alphabet n = slice alphabet n (n + 1)
+
+-- Standard base64 with padding
+base64 s = _b64enc _b64std 1 s
+
+-- URL- and filename-safe base64 (- and _), without padding
+base64url s = _b64enc _b64url 0 s
+
+-- The 6-bit value of a base64 character (either alphabet), or -1
+_b64val c = \
+  if (c >= 65 && c <= 90) (c - 65) \
+  (if (c >= 97 && c <= 122) (c - 71) \
+  (if (c >= 48 && c <= 57) (c + 4) \
+  (if (c == 43 || c == 45) 62 \
+  (if (c == 47 || c == 95) 63 (0 - 1)))))
+
+-- Decode base64, standard or URL-safe, padded or not; ASCII whitespace
+-- (as in MIME line breaks) is skipped
+unbase64 s = _b64str (join "" (map (\c -> fromByte c) (filter (\c -> not (c == 32 || c == 9 || c == 10 || c == 13)) (_bytes s))))
+_b64str t = _b64check t (len t) (_unpadded t (len t) 0)
+_unpadded t n k = if (k < 2 && n > 0 && _byte t (n - 1) == 61) (_unpadded t (n - 1) (k + 1)) n
+_b64check t total n = \
+  if (any (\i -> _b64val (_byte t i) < 0) (range 0 n)) (Err "base64: invalid character") \
+  (if (n % 4 == 1) (Err "base64: bad length") \
+  (if (total > n && total % 4 /= 0) (Err "base64: bad padding") \
+  (Ok (join "" (map (\g -> _b64out t (g * 4) (min 4 (n - g * 4))) (range 0 ((n + 3) / 4)))))))
+_b64out t i k = _b64bytes (_qv t i k 0 * 262144 + _qv t i k 1 * 4096 + _qv t i k 2 * 64 + _qv t i k 3) k
+_qv t i k j = if (j < k) (_b64val (_byte t (i + j))) 0
+_b64bytes v n = \
+  fromByte (v / 65536) + \
+  (if (n > 2) (fromByte ((v / 256) % 256)) "") + \
+  (if (n > 3) (fromByte (v % 256)) "")
+
+-- ── Percent-encoding (RFC 3986) ──────────────────────────────────
+
+_unreserved c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) \
+  || c == 45 || c == 46 || c == 95 || c == 126
+
+-- Encode every byte except unreserved ones (A-Z a-z 0-9 - . _ ~)
+urlEncode s = join "" (map (\c -> if (_unreserved c) (fromByte c) ("%" + toUpper (_hexDigit (c / 16) + _hexDigit (c % 16)))) (_bytes s))
+
+-- Like urlEncode, but a space becomes + (HTML form encoding)
+formEncode s = join "+" (map urlEncode (split s " "))
+
+-- Decode %XX escapes (and + as space when plus is 1): Ok bytes, or Err
+_urlDecode plus s = _pctParts plus s (split s "%")
+_pctParts plus s parts = _pctJoin plus (default "" (head parts)) (default [] (tail parts))
+_pctJoin plus first rest = \
+  if (any (\p -> len p < 2 || _hexVal (_byte p 0) < 0 || _hexVal (_byte p 1) < 0) rest) (Err "url: bad % escape") \
+  (Ok (join "" (Cons (_plus plus first) (map (\p -> fromByte (_hexVal (_byte p 0) * 16 + _hexVal (_byte p 1)) + _plus plus (slice p 2 (len p))) rest))))
+_plus plus p = if (plus) (replace p "+" " ") p
+urlDecode s = _urlDecode 0 s
+formDecode s = _urlDecode 1 s
+
+-- name=value pairs joined with &, form-encoded
+formQuery pairs = join "&" (map (\p -> formEncode p.key + "=" + formEncode p.val) pairs)
+
+-- ── UUIDs ────────────────────────────────────────────────────────
+
+-- The usual 8-4-4-4-12 form of 16 bytes
+uuidFormat b16 = _uuidHex (hex b16)
+_uuidHex h = slice h 0 8 + "-" + slice h 8 12 + "-" + slice h 12 16 + "-" + slice h 16 20 + "-" + slice h 20 32
+
+-- A version 4 (random) UUID from 16 random bytes
+uuidFromBytes b = uuidFormat (slice b 0 6 + fromByte (bitOr (bitAnd (_byte b 6) 15) 64) + slice b 7 8 + fromByte (bitOr (bitAnd (_byte b 8) 63) 128) + slice b 9 16)
+
+-- A fresh random UUID (needs the random capability)
+uuid4 :~ [random]
+uuid4 world = uuidFromBytes (world.random.bytes 16)
+
+-- The 16 bytes of a UUID string (dashes optional): Ok bytes or Err
+uuidParse s = _uuidParse (replace s "-" "")
+_uuidParse h = if (len h /= 32) (Err "uuid: expected 32 hex digits") (unhex h)

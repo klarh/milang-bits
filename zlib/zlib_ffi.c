@@ -60,10 +60,10 @@ void *miz_inflate(const char *data, long n, long format) {
 
 long miz_ok(void *buf) { return ((MizBuf *)buf)->err == NULL; }
 const char *miz_error(void *buf) { MizBuf *b = buf; return b->err ? b->err : ""; }
-long miz_len(void *buf) { return ((MizBuf *)buf)->n; }
-long miz_byte(void *buf, long i) {
+const char *miz_data(void *buf, long *len) {
     MizBuf *b = buf;
-    return i >= 0 && i < b->n ? b->p[i] : 0;
+    *len = b->n;
+    return (const char *)b->p;
 }
 void miz_free(void *buf) { MizBuf *b = buf; free(b->p); free(b); }
 

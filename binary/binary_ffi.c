@@ -182,22 +182,23 @@ long mi_buf_read_u64le(MiBuffer* b) {
     return v;
 }
 
-char* mi_buf_read_cstring(MiBuffer* b) {
-    if (b->pos >= b->len) return strdup("");
-    char* start = (char*)&b->data[b->pos];
-    long slen = strlen(start);
+const char* mi_buf_read_cstring(MiBuffer* b, long* len) {
+    *len = 0;
+    if (b->pos >= b->len) return "";
+    const char* start = (const char*)&b->data[b->pos];
+    long slen = strnlen(start, b->len - b->pos);
+    *len = slen;
     b->pos += slen + 1;
     if (b->pos > b->len) b->pos = b->len;
-    return strdup(start);
+    return start;
 }
 
-char* mi_buf_read_bytes_str(MiBuffer* b, long n) {
+const char* mi_buf_read_bytes(MiBuffer* b, long n, long* len) {
     if (b->pos + n > b->len) n = b->len - b->pos;
-    if (n <= 0) return strdup("");
-    char* s = malloc(n + 1);
-    memcpy(s, &b->data[b->pos], n);
-    s[n] = 0;
+    if (n < 0) n = 0;
+    const char* s = (const char*)&b->data[b->pos];
     b->pos += n;
+    *len = n;
     return s;
 }
 

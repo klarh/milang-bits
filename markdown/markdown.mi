@@ -1,0 +1,427 @@
+-- markdown: Markdown to HTML
+--
+--   md = import "markdown/markdown.mi"
+--   md.toHtml "# Title\n\nSome *emphasis* and `code`."
+--   -- "<h1>Title</h1>\n<p>Some <em>emphasis</em> and <code>code</code>.</p>\n"
+--
+-- Blocks: ATX (#) and setext (=== / ---) headings, paragraphs, block
+-- quotes, bullet and ordered lists (nested; tight or loose), fenced (```,
+-- ~~~) and indented code, thematic breaks, HTML blocks and GitHub-style
+-- tables. Inline: emphasis (* and _), strong, ~~strikethrough~~, `code`,
+-- links [text](url "title"), images ![alt](src), autolinks <https://...>,
+-- backslash escapes and hard line breaks (two spaces or \ before a newline).
+--
+-- This follows CommonMark for ordinary documents, not every corner case of
+-- the spec (no reference-style links; emphasis pairs a run of * or _ with
+-- the next run of the same length).
+--
+-- toHtml passes raw HTML through; toHtmlSafe escapes it (and drops
+-- javascript: links), for text from untrusted users.
+
+{startsWith; endsWith} = import "std/string"
+
+-- ── Text helpers ─────────────────────────────────────────────────
+
+_b s i = default 0 (byteAt s i)
+_ch s i = slice s i (i + 1)
+
+escapeHtml s = replace (replace (replace (replace s "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;"
+
+_isSpaceB c = c == 32 || c == 9
+_isAlnum c = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128
+_isPunct c = (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+
+-- leading spaces (a tab counts 4)
+_indent l = _indentAt l 0 0
+_indentAt l i n = \
+  if (_b l i == 32) (_indentAt l (i + 1) (n + 1)) \
+  (if (_b l i == 9) (_indentAt l (i + 1) (n + 4 - n % 4)) n)
+-- remove up to n columns of leading space
+_dedent l n = _dedentAt l 0 0 n
+_dedentAt l i col n = \
+  if (col >= n) (slice l i (len l)) \
+  (if (_b l i == 32) (_dedentAt l (i + 1) (col + 1) n) \
+  (if (_b l i == 9) (_dedentTab l i col n) (slice l i (len l))))
+_dedentTab l i col n = if (col + 4 - col % 4 > n) (_spaces (col + 4 - col % 4 - n) + slice l (i + 1) (len l)) (_dedentAt l (i + 1) (col + 4 - col % 4) n)
+_spaces n = join "" (map (\_ -> " ") (range 0 n))
+
+_blank l = len (trim l) == 0
+_trimStart l = slice l (_firstNonSpace l 0) (len l)
+_firstNonSpace l i = if (i < len l && _isSpaceB (_b l i)) (_firstNonSpace l (i + 1)) i
+_trimEnd l = slice l 0 (_lastNonSpace l (len l))
+_lastNonSpace l i = if (i > 0 && _isSpaceB (_b l (i - 1))) (_lastNonSpace l (i - 1)) i
+
+-- count of byte c from i
+_run s i c = if (_b s i == c && i < len s) (1 + _run s (i + 1) c) 0
+
+-- ── Block recognisers ────────────────────────────────────────────
+
+_heading l = if (_indent l >= 4) Nothing (_headingAt (_trimStart l))
+_headingAt t = _headingN t (_run t 0 35)
+_headingN t n = \
+  if (n < 1 || n > 6) Nothing \
+  (if (n < len t && not (_isSpaceB (_b t n))) Nothing \
+  (Just ({level = n; text = _closingHashes (trim (slice t n (len t)))})))
+-- "Title ##" -> "Title" (the closing run must follow a space)
+_closingHashes t = _closingFrom t (_hashStart t (len t))
+_hashStart t i = if (i > 0 && _b t (i - 1) == 35) (_hashStart t (i - 1)) i
+_closingFrom t i = \
+  if (i == len t) t \
+  (if (i == 0) "" (if (_isSpaceB (_b t (i - 1))) (_trimEnd (slice t 0 i)) t))
+
+_isHr l = _indent l < 4 && _hrOf (replace (replace (trim l) " " "") "\t" "")
+_hrOf t = len t >= 3 && (_allOf t 45 || _allOf t 42 || _allOf t 95)
+_allOf t c = all (\i -> _b t i == c) (range 0 (len t))
+
+-- an opening code fence: {c; n; info}
+_fence l = if (_indent l >= 4) Nothing (_fenceAt (_trimStart l) (_indent l))
+_fenceAt t ind = _fenceRun t ind (_b t 0) (_run t 0 (_b t 0))
+_fenceRun t ind c n = \
+  if ((c == 96 || c == 126) && n >= 3 && not (c == 96 && indexOf (slice t n (len t)) "`" >= 0)) \
+    (Just ({c = c; n = n; info = trim (slice t n (len t)); ind = ind})) \
+    Nothing
+_closesFence f l = _indent l < 4 && _run (_trimStart l) 0 f.c >= f.n && _blank (slice (_trimStart l) (_run (_trimStart l) 0 f.c) (len (_trimStart l)))
+
+-- a list item marker: {ordered; start; delim; width}
+_marker l = if (_indent l >= 4) Nothing (_markerAt l (_indent l) (_trimStart l))
+_markerAt l ind t = \
+  if ((_b t 0 == 45 || _b t 0 == 42 || _b t 0 == 43) && (len t == 1 || _isSpaceB (_b t 1))) \
+    (Just ({ordered = 0; start = 1; delim = _b t 0; width = ind + _markerPad t 1})) \
+    (_ordered ind t (_digits t 0))
+_digits t i = if (i < 9 && _b t i >= 48 && _b t i <= 57) (_digits t (i + 1)) i
+_ordered ind t d = \
+  if (d > 0 && (_b t d == 46 || _b t d == 41) && (len t == d + 1 || _isSpaceB (_b t (d + 1)))) \
+    (Just ({ordered = 1; start = default 1 (toInt (slice t 0 d)); delim = _b t d; width = ind + _markerPad t (d + 1)})) \
+    Nothing
+-- marker plus the spaces after it (1 when the content is blank or starts
+-- with code indentation)
+_markerPad t m = _padOf m (_firstNonSpace t m - m) (len (trim (slice t m (len t))) == 0)
+_padOf m sp empty = if (empty || sp > 4 || sp == 0) (m + 1) (m + sp)
+
+_isQuote l = _indent l < 4 && _b (_trimStart l) 0 == 62
+_unquote l = _unquoteT (_trimStart l)
+_unquoteT t = if (_b t 1 == 32) (slice t 2 (len t)) (slice t 1 (len t))
+
+_isHtml l = _indent l < 4 && _b (_trimStart l) 0 == 60 && _htmlLine (_trimStart l)
+_htmlStart c = c == 47 || c == 33 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+-- <tag, </tag or <! followed by a space, >, / or the end of the line (so
+-- <https://...> is an autolink, not HTML)
+_htmlLine t = _b t 1 == 33 || _tagName t (if (_b t 1 == 47) 2 1)
+_tagName t i = _isLetter (_b t i) && _tagEnd t (_nameEnd t i)
+_isLetter c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+_nameEnd t i = if (_isAlnum (_b t i) || _b t i == 45) (_nameEnd t (i + 1)) i
+_tagEnd t j = j >= len t || _isSpaceB (_b t j) || _b t j == 62 || _b t j == 47
+
+-- table delimiter row: |---|:--:|
+_isDelimRow l = _indent l < 4 && indexOf l "-" >= 0 && _delimCells (_cells l)
+_delimCells cs = len cs > 0 && all (\c -> len c > 0 && all (\i -> _b c i == 45 || _b c i == 58) (range 0 (len c))) cs
+_cells l = map trim (_cellSplit (_stripPipes (trim l)))
+_stripPipes t = _stripEndPipe (if (startsWith t "|") (slice t 1 (len t)) t)
+_stripEndPipe t = if (endsWith t "|" && not (endsWith t "\\|")) (slice t 0 (len t - 1)) t
+-- split on | not escaped as \|
+_cellSplit t = map (\c -> replace c (fromByte 1) "|") (split (replace t "\\|" (fromByte 1)) "|")
+_align c = \
+  if (startsWith c ":" && endsWith c ":") " style=\"text-align: center\"" \
+  (if (endsWith c ":") " style=\"text-align: right\"" \
+  (if (startsWith c ":") " style=\"text-align: left\"" ""))
+
+-- starts a block that interrupts a paragraph
+_interrupts l = \
+  _isHr l || _isQuote l || _isHtml l || _heading l /= Nothing || _fence l /= Nothing \
+  || _bulletInterrupts (_marker l)
+_bulletInterrupts m = m ->
+  Nothing = 0
+  Just = m.val.ordered == 0 || m.val.start == 1
+
+-- ── Blocks ───────────────────────────────────────────────────────
+
+-- opts: {safe}; tight: render paragraphs without <p> (inside tight lists)
+_blocks opts tight lines acc = lines ->
+  Nil = join "" (reverse acc)
+  Cons = _block opts tight lines.head lines.tail acc
+
+_block opts tight l rest acc = \
+  if (_blank l) (_blocks opts tight rest acc) \
+  (if (_indent l >= 4) (_indentedCode opts rest [_dedent l 4] acc) \
+  (_block2 opts tight l rest acc (_fence l)))
+_block2 opts tight l rest acc f = f ->
+  Just = _fenced opts f.val rest [] acc
+  Nothing = _block3 opts tight l rest acc (_heading l)
+_block3 opts tight l rest acc h = h ->
+  Just = _blocks opts tight rest (Cons ("<h" + toString h.val.level + ">" + _inline opts h.val.text + "</h" + toString h.val.level + ">\n") acc)
+  Nothing = \
+    if (_isHr l) (_blocks opts tight rest (Cons "<hr />\n" acc)) \
+    (if (_isQuote l) (_quote opts rest [_unquote l] acc) \
+    (if (_isHtml l) (_html opts rest [l] acc) \
+    (_block4 opts tight l rest acc (_marker l))))
+_block4 opts tight l rest acc m = m ->
+  Just = _list opts m.val (Cons l rest) acc
+  Nothing = _maybeTable opts tight l rest acc
+
+_indentedCode opts lines got acc = lines ->
+  Nil = _codeDone opts [] got acc
+  Cons = \
+    if (_indent lines.head >= 4) (_indentedCode opts lines.tail (Cons (_dedent lines.head 4) got) acc) \
+    (if (_blank lines.head) (_indentedBlank opts lines got acc) (_codeDone opts lines got acc))
+-- blank lines inside indented code are kept only if more code follows
+_indentedBlank opts lines got acc = _indentedAfter opts lines got acc (_dropBlank lines)
+_dropBlank lines = lines -> Nil = lines; Cons = if (_blank lines.head) (_dropBlank lines.tail) lines
+_indentedAfter opts lines got acc after = after ->
+  Nil = _codeDone opts after got acc
+  Cons = \
+    if (_indent after.head >= 4) (_indentedCode opts after (concat (map (\_ -> "") (range 0 (len lines - len after))) got) acc) \
+    (_codeDone opts after got acc)
+_codeDone opts rest got acc = _blocks opts 0 rest (Cons ("<pre><code>" + escapeHtml (join "\n" (reverse got)) + "\n</code></pre>\n") acc)
+
+_fenced opts f lines got acc = lines ->
+  Nil = _fenceDone opts f [] got acc
+  Cons = \
+    if (_closesFence f lines.head) (_fenceDone opts f lines.tail got acc) \
+    (_fenced opts f lines.tail (Cons (_dedent lines.head f.ind) got) acc)
+_fenceDone opts f rest got acc = _blocks opts 0 rest (Cons ("<pre><code" + _lang f.info + ">" + escapeHtml (join "" (map (\l -> l + "\n") (reverse got))) + "</code></pre>\n") acc)
+_lang info = if (len info == 0) "" (" class=\"language-" + escapeHtml (default "" (head (split info " "))) + "\"")
+
+_quote opts lines got acc = lines ->
+  Nil = _quoteDone opts [] got acc
+  Cons = \
+    if (_isQuote lines.head) (_quote opts lines.tail (Cons (_unquote lines.head) got) acc) \
+    (if (not (_blank lines.head) && not (_interrupts lines.head) && _lazyOk got) (_quote opts lines.tail (Cons lines.head got) acc) \
+    (_quoteDone opts lines got acc))
+-- a lazy continuation line continues a paragraph only
+_lazyOk got = got -> Nil = 0; Cons = not (_blank got.head) && _fence got.head == Nothing && _indent got.head < 4
+_quoteDone opts rest got acc = _blocks opts 0 rest (Cons ("<blockquote>\n" + _blocks opts 0 (reverse got) [] + "</blockquote>\n") acc)
+
+_html opts lines got acc = lines ->
+  Nil = _htmlDone opts [] got acc
+  Cons = if (_blank lines.head) (_htmlDone opts lines got acc) (_html opts lines.tail (Cons lines.head got) acc)
+_htmlDone opts rest got acc = _blocks opts 0 rest (Cons (_rawHtml opts (join "\n" (reverse got)) + "\n") acc)
+_rawHtml opts h = if (opts.safe) ("<p>" + escapeHtml h + "</p>") h
+
+-- ── Lists ────────────────────────────────────────────────────────
+
+-- items: lists of lines; loose when blank lines separate items or blocks
+_list opts m lines acc = _items opts m lines [] [] 0 0 acc
+-- cur: the current item's lines (reversed); items: finished items;
+-- blankSeen: a blank line ended the last line; loose
+_items opts m lines cur items blankSeen loose acc = lines ->
+  Nil = _listDone opts m [] (Cons (reverse cur) items) loose acc
+  Cons = _itemLine opts m lines.head lines.tail cur items blankSeen loose acc
+_itemLine opts m l rest cur items blankSeen loose acc = \
+  if (_blank l) (_items opts m rest (Cons "" cur) items 1 loose acc) \
+  (if (_indent l >= m.width && len cur > 0) (_items opts m rest (Cons (_dedent l m.width) cur) items 0 (loose || (blankSeen && _hasContent cur)) acc) \
+  (_itemOther opts m l rest cur items blankSeen loose acc (_marker l)))
+_hasContent cur = any (\l -> not (_blank l)) cur
+_itemOther opts m l rest cur items blankSeen loose acc mk = mk ->
+  Just = \
+    if (_sameList m mk.val && not (_isHr l)) \
+      (_items opts (m <- {width = mk.val.width}) rest [_firstLine l mk.val] (_pushItem cur items) 0 (loose || blankSeen) acc) \
+      (_listDone opts m (Cons l rest) (_pushItem cur items) loose acc)
+  Nothing = \
+    if (not blankSeen && not (_interrupts l) && _lastIsPara cur) (_items opts m rest (Cons (_trimStart l) cur) items 0 loose acc) \
+    (_listDone opts m (Cons l rest) (_pushItem cur items) loose acc)
+_pushItem cur items = if (len cur == 0) items (Cons (reverse cur) items)
+_lastIsPara cur = cur -> Nil = 0; Cons = not (_blank cur.head)
+_sameList m n = m.ordered == n.ordered && m.delim == n.delim
+_firstLine l mk = slice l mk.width (len l)
+
+-- drop trailing blank lines of an item
+_trimItem lines = reverse (_dropBlank (reverse lines))
+
+_listDone opts m rest items loose acc = \
+  _blocks opts 0 rest (Cons (_listHtml opts m (reverse items) loose) acc)
+_listHtml opts m items loose = \
+  (if (m.ordered) ("<ol" + (if (m.start /= 1) (" start=\"" + toString m.start + "\"") "") + ">\n") "<ul>\n") + \
+  join "" (map (\it -> _itemHtml opts (_trimItem it) loose) items) + \
+  (if (m.ordered) "</ol>\n" "</ul>\n")
+_itemHtml opts lines loose = _itemWrap (_blocks opts (not loose) lines [])
+-- tight paragraphs end with byte 1 + newline (_tightEnd): when the item ends
+-- with one, </li> follows the text directly
+_itemWrap body = _itemWrapped (endsWith body _tightEnd) (startsWith body "<" && not (startsWith body _tightEnd)) (replace body _tightEnd "\n")
+_itemWrapped endsTight startsBlock body = \
+  if (len body == 0) "<li></li>\n" \
+  (if (startsBlock) ("<li>\n" + _chompIf endsTight body + "</li>\n") ("<li>" + _chompIf endsTight body + "</li>\n"))
+_chompIf yes body = if (yes) (slice body 0 (len body - 1)) body
+_tightEnd = fromByte 1 + "\n"
+
+-- ── Paragraphs and tables ────────────────────────────────────────
+
+_maybeTable opts tight l rest acc = rest ->
+  Cons = \
+    if (indexOf l "|" >= 0 && _isDelimRow rest.head && len (_cells l) == len (_cells rest.head)) \
+      (_table opts (_cells l) (map _align (_cells rest.head)) rest.tail [] acc) \
+      (_para opts tight rest [l] acc)
+  Nil = _para opts tight rest [l] acc
+
+_table opts hdr aligns lines rows acc = lines ->
+  Nil = _tableDone opts hdr aligns [] rows acc
+  Cons = \
+    if (_blank lines.head || _interrupts lines.head) (_tableDone opts hdr aligns lines rows acc) \
+    (_table opts hdr aligns lines.tail (Cons (_cells lines.head) rows) acc)
+_tableDone opts hdr aligns rest rows acc = _blocks opts 0 rest (Cons (_tableHtml opts hdr aligns (reverse rows)) acc)
+_tableHtml opts hdr aligns rows = \
+  "<table>\n<thead>\n<tr>\n" + _row opts "th" hdr aligns + "</tr>\n</thead>\n" + \
+  (if (len rows == 0) "" ("<tbody>\n" + join "" (map (\r -> "<tr>\n" + _row opts "td" r aligns + "</tr>\n") rows) + "</tbody>\n")) + \
+  "</table>\n"
+_row opts tagName cells aligns = join "" (map (\i -> "<" + tagName + _nth aligns i "" + ">" + _inline opts (_nth cells i "") + "</" + tagName + ">\n") (range 0 (len aligns)))
+_nth xs i d = default d (head (drop i xs))
+
+_para opts tight lines got acc = lines ->
+  Nil = _paraDone opts tight [] got acc
+  Cons = _paraLine opts tight lines.head lines.tail got acc
+_paraLine opts tight l rest got acc = \
+  if (_blank l) (_paraDone opts tight rest got acc) \
+  (if (_setext l > 0) (_setextDone opts rest got (_setext l) acc) \
+  (if (_interrupts l) (_paraDone opts tight (Cons l rest) got acc) \
+  (_para opts tight rest (Cons l got) acc)))
+-- === (1) or --- (2) under a paragraph
+_setext l = if (_indent l >= 4) 0 (_setextOf (trim l))
+_setextOf t = if (len t > 0 && _allOf t 61) 1 (if (len t > 0 && _allOf t 45) 2 0)
+_setextDone opts rest got level acc = _blocks opts 0 rest (Cons ("<h" + toString level + ">" + _inline opts (_paraText got) + "</h" + toString level + ">\n") acc)
+_paraText got = _trimEnd (join "\n" (map _trimStart (reverse got)))
+_paraDone opts tight rest got acc = \
+  _blocks opts tight rest (Cons (if (tight) (_inline opts (_paraText got) + _tightEnd) ("<p>" + _inline opts (_paraText got) + "</p>\n")) acc)
+
+-- ── Inline ───────────────────────────────────────────────────────
+
+_inline opts s = join "" (reverse (_inl opts s 0 0 []))
+-- start: beginning of pending plain text
+_inl opts s start i acc = \
+  if (i >= len s) (_flush s start i acc) \
+  (_inlAt opts s start i (_b s i) acc)
+_flush s start i acc = if (i > start) (Cons (escapeHtml (slice s start i)) acc) acc
+
+_inlAt opts s start i c acc = \
+  if (c == 92) (_escape opts s start i acc) \
+  (if (c == 96) (_codeSpan opts s start i (_run s i 96) acc) \
+  (if (c == 42 || c == 95) (_emph opts s start i c acc) \
+  (if (c == 126 && _b s (i + 1) == 126) (_strike opts s start i acc) \
+  (if (c == 33 && _b s (i + 1) == 91) (_link opts s start i 1 acc) \
+  (if (c == 91) (_link opts s start i 0 acc) \
+  (if (c == 60) (_angle opts s start i acc) \
+  (if (c == 10) (_newline opts s start i acc) \
+  (_inl opts s start (i + 1) acc))))))))
+
+-- \x: a literal punctuation character; \ before a newline: a line break
+_escape opts s start i acc = \
+  if (_b s (i + 1) == 10) (_inl opts s (i + 2) (i + 2) (Cons "<br />\n" (_flush s start i acc))) \
+  (if (_isPunct (_b s (i + 1))) (_inl opts s (i + 2) (i + 2) (Cons (escapeHtml (_ch s (i + 1))) (_flush s start i acc))) \
+  (_inl opts s start (i + 1) acc))
+
+-- a newline: a hard break after two spaces; trailing spaces are dropped
+_newline opts s start i acc = _nl opts s start i (_lastNonSpace (slice s 0 i) i) acc
+_nl opts s start i e acc = \
+  if (e < start) (_inl opts s (i + 1) (i + 1) (Cons "\n" acc)) \
+  (_inl opts s (i + 1) (i + 1) (Cons (if (i - e >= 2) "<br />\n" "\n") (_flush s start e acc)))
+
+_codeSpan opts s start i n acc = _codeClose opts s start i n (_findRun s (i + n) 96 n) acc
+-- next run of exactly n copies of c from j
+_findRun s j c n = \
+  if (j >= len s) (0 - 1) \
+  (if (_b s j == c) (_runAt s j c n (_run s j c)) (_findRun s (j + 1) c n))
+_runAt s j c n r = if (r == n) j (_findRun s (j + r) c n)
+_codeClose opts s start i n e acc = \
+  if (e < 0) (_inl opts s start (i + n) acc) \
+  (_inl opts s (e + n) (e + n) (Cons ("<code>" + escapeHtml (_codeText (replace (slice s (i + n) e) "\n" " ")) + "</code>") (_flush s start i acc)))
+-- one leading and trailing space are stripped when both are there
+_codeText t = if (len t >= 2 && _b t 0 == 32 && _b t (len t - 1) == 32 && len (trim t) > 0) (slice t 1 (len t - 1)) t
+
+-- * / _ runs: 1 em, 2 strong, 3 both
+_emph opts s start i c acc = _emphRun opts s start i c (min 3 (_run s i c)) acc
+_emphRun opts s start i c n acc = \
+  if (not (_canOpen s i c n)) (_inl opts s start (i + n) acc) \
+  (_emphClose opts s start i c n (_closer s (i + n) c n) acc)
+_canOpen s i c n = \
+  not (i + n >= len s || _isSpaceB (_b s (i + n)) || _b s (i + n) == 10) \
+  && (c == 42 || i == 0 || not (_isAlnum (_b s (i - 1))))
+_closer s j c n = _closerAt s (_findRun s j c n) c n
+_closerAt s e c n = \
+  if (e < 0) e \
+  (if (_isSpaceB (_b s (e - 1)) || _b s (e - 1) == 10 || (c == 95 && _isAlnum (_b s (e + n)))) (_closer s (e + n) c n) e)
+_emphClose opts s start i c n e acc = \
+  if (e < 0) (_inl opts s start (i + n) acc) \
+  (_inl opts s (e + n) (e + n) (Cons (_wrapEm n (_inline opts (slice s (i + n) e))) (_flush s start i acc)))
+_wrapEm n inner = \
+  if (n == 1) ("<em>" + inner + "</em>") \
+  (if (n == 2) ("<strong>" + inner + "</strong>") ("<em><strong>" + inner + "</strong></em>"))
+
+_strike opts s start i acc = _strikeClose opts s start i (_findRun s (i + 2) 126 2) acc
+_strikeClose opts s start i e acc = \
+  if (e < 0 || e == i + 2) (_inl opts s start (i + 2) acc) \
+  (_inl opts s (e + 2) (e + 2) (Cons ("<del>" + _inline opts (slice s (i + 2) e) + "</del>") (_flush s start i acc)))
+
+-- [text](dest "title") and ![alt](src "title")
+_link opts s start i img acc = _linkText opts s start i img (i + img + 1) (_closeBracket s (i + img + 1) 0) acc
+_closeBracket s j depth = \
+  if (j >= len s) (0 - 1) \
+  (if (_b s j == 92) (_closeBracket s (j + 2) depth) \
+  (if (_b s j == 96) (_closeBracket s (_skipCode s j) depth) \
+  (if (_b s j == 91) (_closeBracket s (j + 1) (depth + 1)) \
+  (if (_b s j == 93) (if (depth == 0) j (_closeBracket s (j + 1) (depth - 1))) \
+  (_closeBracket s (j + 1) depth)))))
+_skipCode s j = _skipCodeAt s j (_run s j 96) (_findRun s (j + _run s j 96) 96 (_run s j 96))
+_skipCodeAt s j n e = if (e < 0) (j + n) (e + n)
+_linkText opts s start i img ts te acc = \
+  if (te < 0 || _b s (te + 1) /= 40) (_inl opts s start (i + 1) acc) \
+  (_linkDest opts s start i img ts te (_closeParen s (te + 2) 0) acc)
+_closeParen s j depth = \
+  if (j >= len s) (0 - 1) \
+  (if (_b s j == 92) (_closeParen s (j + 2) depth) \
+  (if (_b s j == 40) (_closeParen s (j + 1) (depth + 1)) \
+  (if (_b s j == 41) (if (depth == 0) j (_closeParen s (j + 1) (depth - 1))) \
+  (_closeParen s (j + 1) depth))))
+_linkDest opts s start i img ts te pe acc = \
+  if (pe < 0) (_inl opts s start (i + 1) acc) \
+  (_inl opts s (pe + 1) (pe + 1) (Cons (_linkHtml opts img (slice s ts te) (_destTitle (trim (slice s (te + 2) pe)))) (_flush s start i acc)))
+-- dest and optional "title" / 'title'
+_destTitle t = _destSplit t (_titleStart t)
+_titleStart t = _titleFrom t (indexOf t " \"") (indexOf t " '")
+_titleFrom t a b = if (a >= 0 && (b < 0 || a < b)) a b
+_destSplit t k = \
+  if (k < 0) {dest = _angleDest t; title = ""} \
+  {dest = _angleDest (trim (slice t 0 k)); title = slice (trim (slice t k (len t))) 1 (len (trim (slice t k (len t))) - 1)}
+_angleDest d = if (startsWith d "<" && endsWith d ">") (slice d 1 (len d - 1)) d
+_linkHtml opts img text dt = \
+  if (img) ("<img src=\"" + _url opts dt.dest + "\" alt=\"" + escapeHtml (_plain text) + "\"" + _titleAttr dt.title + " />") \
+  ("<a href=\"" + _url opts dt.dest + "\"" + _titleAttr dt.title + ">" + _inline opts text + "</a>")
+_titleAttr t = if (len t == 0) "" (" title=\"" + escapeHtml (_unescape t) + "\"")
+_unescape t = _unescapeAt t 0 []
+_unescapeAt t i acc = \
+  if (i >= len t) (join "" (reverse acc)) \
+  (if (_b t i == 92 && _isPunct (_b t (i + 1))) (_unescapeAt t (i + 2) (Cons (_ch t (i + 1)) acc)) \
+  (_unescapeAt t (i + 1) (Cons (_ch t i) acc)))
+-- alt text: the text without markup characters
+_plain t = replace (replace (replace (replace t "*" "") "_" "") "`" "") "\\" ""
+_url opts u = if (opts.safe && _unsafeUrl u) "#" (escapeHtml (replace (_unescape u) " " "%20"))
+_unsafeUrl u = _unsafeScheme (toLower (replace (trim u) " " ""))
+_unsafeScheme u = startsWith u "javascript:" || startsWith u "vbscript:" || startsWith u "data:text/html"
+
+-- <https://...> autolinks, <a@b.c> mail links; raw inline HTML
+_angle opts s start i acc = _angleClose opts s start i (_indexFrom s ">" (i + 1)) acc
+_indexFrom s sub i = _rel (indexOf (slice s i (len s)) sub) i
+_rel r i = if (r < 0) r (r + i)
+_angleClose opts s start i e acc = \
+  if (e < 0 || indexOf (slice s i e) "\n" >= 0 && not (_isTag (slice s (i + 1) e))) (_inl opts s start (i + 1) acc) \
+  (_angleBody opts s start i e (slice s (i + 1) e) acc)
+_angleBody opts s start i e inner acc = \
+  if (_isUri inner) (_inl opts s (e + 1) (e + 1) (Cons ("<a href=\"" + _url opts inner + "\">" + escapeHtml inner + "</a>") (_flush s start i acc))) \
+  (if (_isEmail inner) (_inl opts s (e + 1) (e + 1) (Cons ("<a href=\"mailto:" + escapeHtml inner + "\">" + escapeHtml inner + "</a>") (_flush s start i acc))) \
+  (if (_isTag inner && not opts.safe) (_inl opts s (e + 1) (e + 1) (Cons ("<" + inner + ">") (_flush s start i acc))) \
+  (_inl opts s start (i + 1) acc)))
+_isUri t = indexOf t " " < 0 && indexOf t "<" < 0 && _scheme t (indexOf t ":")
+_scheme t k = k >= 2 && k <= 32 && all (\j -> _isAlnum (_b t j) || _b t j == 43 || _b t j == 45 || _b t j == 46) (range 0 k)
+_isEmail t = indexOf t " " < 0 && indexOf t "@" > 0 && indexOf t "." > indexOf t "@" && indexOf t ":" < 0
+_isTag t = len t > 0 && (_htmlStart (_b t 0) || _b t 0 == 63)
+
+-- ── Entry points ─────────────────────────────────────────────────
+
+_lines src = split (replace (replace src "\r\n" "\n") "\t" "    ") "\n"
+
+-- Markdown text as HTML (raw HTML in the text is kept)
+toHtml src = _blocks {safe = 0} 0 (_lines src) []
+
+-- Markdown text as HTML, with raw HTML escaped and javascript:/vbscript:/
+-- data:text/html links replaced by #: for text from untrusted users
+toHtmlSafe src = _blocks {safe = 1} 0 (_lines src) []
+
+-- Inline markup only (no paragraphs): for a title or a table cell
+inline src = _inline {safe = 0} src

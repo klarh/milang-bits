@@ -1,5 +1,5 @@
-/* Thin wrapper over SQLite for milang. No out-parameters or NULL returns,
- * so every function maps directly to milang types. A statement fetches its
+/* Thin wrapper over SQLite for milang. The only out-parameter is a cell's
+ * byte length (mis_cell_bytes, declared with ffi.bytes). A statement fetches its
  * whole result into memory (mis_fetch_all); reading cells afterwards has no
  * side effects, so milang code need not order those reads. */
 #ifndef MI_SQLITE_FFI_H
@@ -30,9 +30,8 @@ const char *mis_col_name(void *st, long c);
 long mis_cell_type(void *st, long r, long c);
 int64_t mis_cell_int(void *st, long r, long c);
 double mis_cell_double(void *st, long r, long c);
-const char *mis_cell_text(void *st, long r, long c);
-long mis_cell_len(void *st, long r, long c);
-long mis_cell_byte(void *st, long r, long c, long k);
+/* a text or blob cell's bytes, sized (ffi.bytes): NULs included */
+const char *mis_cell_bytes(void *st, long r, long c, long *len);
 void mis_free_stmt(void *st);
 
 #endif

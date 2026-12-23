@@ -1,0 +1,65 @@
+nd = import "../ndarray.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+main world =
+  k = len world.argv
+  a = nd.matrix [[1, 2, 3], [4, 5, 6 + k - 1]]
+  check "show" (t.eq (nd.show a) "[[1, 2, 3], [4, 5, 6]]") world
+  check "shape" (t.eq (toString (nd.shape a)) "[2, 3]") world
+  check "ndim/size" (t.eq (toString [nd.ndim a, nd.size a]) "[2, 6]") world
+  check "get" (t.eq (toString (nd.get [1, 2] a)) "6") world
+  check "get negative" (t.eq (toString (nd.get [0 - 1, 0 - 3] a)) "4") world
+  check "zeros/ones/full" (t.eq (nd.show (nd.zeros [2]) + nd.show (nd.ones [1, 2]) + nd.show (nd.full [2] 7)) "[0, 0][[1, 1]][7, 7]") world
+  check "scalar" (t.eq (nd.show (nd.scalar 2.5)) "2.5") world
+  check "arange" (t.eq (nd.show (nd.arange 0 1 0.25)) "[0, 0.25, 0.5, 0.75]") world
+  check "linspace" (t.eq (nd.show (nd.linspace 0 1 5)) "[0, 0.25, 0.5, 0.75, 1]") world
+  check "eye" (t.eq (nd.show (nd.eye 2)) "[[1, 0], [0, 1]]") world
+  check "toRows" (t.eq (toString (nd.toRows a)) "[[1, 2, 3], [4, 5, 6]]") world
+  check "add scalar" (t.eq (nd.show (nd.add a 10)) "[[11, 12, 13], [14, 15, 16]]") world
+  check "scalar first" (t.eq (nd.show (nd.sub 10 a)) "[[9, 8, 7], [6, 5, 4]]") world
+  check "elementwise" (t.eq (nd.show (nd.mul a a)) "[[1, 4, 9], [16, 25, 36]]") world
+  check "broadcast row" (t.eq (nd.show (nd.add a (nd.vector [10, 20, 30]))) "[[11, 22, 33], [14, 25, 36]]") world
+  check "broadcast column" (t.eq (nd.show (nd.add a (nd.matrix [[100], [200]]))) "[[101, 102, 103], [204, 205, 206]]") world
+  check "broadcast outer" (t.eq (nd.show (nd.mul (nd.reshape [3, 1] (nd.vector [1, 2, 3])) (nd.vector [1, 10]))) "[[1, 10], [2, 20], [3, 30]]") world
+  check "div/pow/mod" (t.eq (nd.show (nd.div (nd.vector [1, 3]) 2) + nd.show (nd.pow (nd.vector [2, 3]) 2) + nd.show (nd.mod (nd.vector [0 - 7, 7]) 3)) "[0.5, 1.5][4, 9][2, 1]") world
+  check "compare" (t.eq (nd.show (nd.gt a 3)) "[[0, 0, 0], [1, 1, 1]]") world
+  check "where" (t.eq (nd.show (nd.where' (nd.gt a 3) a 0)) "[[0, 0, 0], [4, 5, 6]]") world
+  check "unary" (t.eq (nd.show (nd.sqrt (nd.vector [4, 9])) + nd.show (nd.abs (nd.vector [0 - 2, 3])) + nd.show (nd.neg (nd.vector [1]))) "[2, 3][2, 3][-1]") world
+  check "map" (t.eq (nd.show (nd.map (\x -> x * 2 + 1) a)) "[[3, 5, 7], [9, 11, 13]]") world
+  check "sum/mean/min/max" (t.eq (toString [nd.sum a, nd.mean a, nd.min a, nd.max a]) "[21, 3.5, 1, 6]") world
+  check "prod/var/std" (t.eq (toString [nd.prod a, nd.var (nd.vector [1, 2, 3, 4]), nd.std (nd.vector [2, 4, 4, 4, 5, 5, 7, 9])]) "[720, 1.25, 2]") world
+  check "argmin/argmax" (t.eq (toString [nd.argmin (nd.vector [3, 1, 2]), nd.argmax a]) "[1, 5]") world
+  check "sumAxis 0" (t.eq (nd.show (nd.sumAxis 0 a)) "[5, 7, 9]") world
+  check "sumAxis 1" (t.eq (nd.show (nd.sumAxis 1 a)) "[6, 15]") world
+  check "meanAxis/maxAxis/argmaxAxis" (t.eq (nd.show (nd.meanAxis 1 a) + nd.show (nd.maxAxis 0 a) + nd.show (nd.argmaxAxis 1 (nd.matrix [[1, 9, 3], [7, 2, 0]]))) "[2, 5][4, 5, 6][1, 0]") world
+  check "cumsum" (t.eq (nd.show (nd.cumsum a) + nd.show (nd.cumsumAxis 0 a)) "[1, 3, 6, 10, 15, 21][[1, 2, 3], [5, 7, 9]]") world
+  check "reshape" (t.eq (nd.show (nd.reshape [3, 2] a)) "[[1, 2], [3, 4], [5, 6]]") world
+  check "reshape -1" (t.eq (toString (nd.shape (nd.reshape [0 - 1, 2] a))) "[3, 2]") world
+  check "flatten" (t.eq (nd.show (nd.flatten a)) "[1, 2, 3, 4, 5, 6]") world
+  check "transpose" (t.eq (nd.show (nd.transpose a)) "[[1, 4], [2, 5], [3, 6]]") world
+  check "transpose 3-d shape" (t.eq (toString (nd.shape (nd.transpose (nd.zeros [2, 3, 4])))) "[4, 3, 2]") world
+  check "index" (t.eq (nd.show (nd.index 1 a)) "[4, 5, 6]") world
+  check "slice" (t.eq (nd.show (nd.slice' 1 1 3 a)) "[[2, 3], [5, 6]]") world
+  check "slice negative" (t.eq (nd.show (nd.slice' 1 (0 - 2) 3 a)) "[[2, 3], [5, 6]]") world
+  check "sliceStep" (t.eq (nd.show (nd.sliceStep 0 0 10 3 (nd.arange 0 10 1))) "[0, 3, 6, 9]") world
+  check "concat" (t.eq (nd.show (nd.concatAlong 0 a a)) "[[1, 2, 3], [4, 5, 6], [1, 2, 3], [4, 5, 6]]") world
+  check "concat axis 1" (t.eq (nd.show (nd.concatAlong 1 (nd.eye 2) (nd.matrix [[5], [6]]))) "[[1, 0, 5], [0, 1, 6]]") world
+  m = nd.matrix [[4, 7], [2, 6 + k - 1]]
+  check "matmul" (t.eq (nd.show (nd.matmul a (nd.transpose a))) "[[14, 32], [32, 77]]") world
+  check "matrix x vector" (t.eq (nd.show (nd.matmul a (nd.vector [1, 0, 1]))) "[4, 10]") world
+  check "dot" (t.eq (toString (nd.dot (nd.vector [1, 2, 3]) (nd.vector [4, 5, 6]))) "32") world
+  check "det" (t.eq (toString (nd.det m)) "10") world
+  check "inv" (t.eq (nd.show (nd.inv m)) "[[0.6, -0.7], [-0.2, 0.4]]") world
+  check "singular det" (t.eq (toString (nd.det (nd.matrix [[1, 2], [2, 4]]))) "0") world
+  check "inv x m = I" (t.eq (nd.show (nd.round (nd.matmul (nd.inv m) m))) "[[1, 0], [0, 1]]") world
+  check "solve" (t.eq (nd.show (nd.div (nd.round (nd.mul (nd.solve (nd.matrix [[2, 1], [1, 3]]) (nd.vector [3, 5])) 1000)) 1000)) "[0.8, 1.4]") world
+  check "det 3x3" (t.eq (toString (round (nd.det (nd.matrix [[2, 0, 1], [1, 3, 2], [1, 1, 2]])))) "6") world
+  check "norm" (t.eq (toString (nd.norm (nd.vector [3, 4]))) "5") world
+  check "value" (t.eq (toString (nd.value (nd.sumAxis 0 (nd.vector [1, 2])))) "3") world
+  big = nd.arange 0 (1000000 + k - 1) 1
+  check "large sum" (t.eq (toString (round (nd.sum big))) "499999500000") world
+  check "large broadcast" (t.eq (toString (nd.max (nd.mul big 2))) "1999998") world
+  0

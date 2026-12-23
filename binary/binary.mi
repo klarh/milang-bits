@@ -3,7 +3,10 @@
 -- Provides a mutable byte buffer backed by C malloc for building
 -- and parsing binary packets, file formats, and wire protocols.
 
-ffi = import' "binary_ffi.h" ({src = "binary_ffi.c"})
+_ann f ns = values =>
+  f.bytes "mi_buf_read_cstring" 1
+  f.bytes "mi_buf_read_bytes" 2
+ffi = import' "binary_ffi.h" ({src = "binary_ffi.c"; annotate = _ann})
 
 -- Buffer lifecycle
 buf_new cap = gc_manage (ffi.mi_buf_new cap) ffi.mi_buf_free
@@ -41,8 +44,8 @@ read_i32be b = ffi.mi_buf_read_i32be b
 read_i32le b = ffi.mi_buf_read_i32le b
 read_u64be b = ffi.mi_buf_read_u64be b
 read_u64le b = ffi.mi_buf_read_u64le b
-read_cstring b = default "" (ffi.mi_buf_read_cstring b)
-read_bytes b n = default "" (ffi.mi_buf_read_bytes_str b n)
+read_cstring b = ffi.mi_buf_read_cstring b
+read_bytes b n = ffi.mi_buf_read_bytes b n
 
 -- Utilities
 to_hex b = default "" (ffi.mi_buf_to_hex b)
@@ -65,4 +68,4 @@ buf_write_list b xs = fold (\_ x -> ffi.mi_buf_write_u8 b x) 0 xs
 -- Create buffer from a string (UTF-8 bytes, no null terminator)
 buf_from_string s = gc_manage b ffi.mi_buf_free
   b = ffi.mi_buf_new (len s)
-  dummy = ffi.mi_buf_write_cstring b s
+  dummy = ffi.mi_buf_write_bytes b s (len s)

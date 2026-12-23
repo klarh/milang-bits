@@ -45,6 +45,8 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 | **[json](json/)** | Full JSON: `parse` (Ok value / Err with the byte offset; escapes, surrogate pairs), `stringify`, `pretty`, `encode` (any milang value), and access/editing with `get`, `at`, `path`, `pointer` (RFC 6901), `keys`, `set`, `asStr`/`asNum`/`asBool`/`asList`. |
 | **[csv](csv/)** | RFC 4180 CSV: quoted fields with embedded delimiters, newlines and `""` escapes, CRLF. `parse`, `parseWith` (any delimiter), `table`, `records` (header-keyed records), `column`, `format`, `formatRow`, `formatRecords`, `quoteField`. |
 | **[regex](regex/)** | Regular expressions via PCRE2. `re_compile`, `re_test`, `re_match`, `re_find_all`, `re_capture`, `re_capture_all`, `re_replace`, `re_replace_all`, `re_split`, `re_escape`. |
+| **[template](template/)** | Mustache templates: `{{name}}` (HTML-escaped), `{{{raw}}}`, sections over lists / Maybe / records, inverted sections, comments, partials (`renderWith`) with standalone-line handling. `render`, `compile`, `renderNodes`, `escapeHtml`. |
+| **[markdown](markdown/)** | Markdown to HTML (CommonMark-style): headings, lists (nested, tight/loose), block quotes, fenced and indented code, GitHub tables, emphasis, links, images, autolinks. `toHtml`, and `toHtmlSafe` for untrusted text (escapes HTML, drops `javascript:` links). |
 
 ### Serialization & Binary
 
@@ -53,17 +55,23 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 | **[serialization](serialization/)** | Flat JSON serialization (`to_json`, `to_json_array`), CSV (`parse_csv`, `parse_csv_table`, `format_csv`, using the csv package), INI parsing (`parse_ini`). |
 | **[zlib](zlib/)** | Compression via zlib: `compress`/`decompress`, `gzip`/`gunzip`, raw `deflateRaw`/`inflateRaw`, compression levels, `crc32`/`adler32` (with running `*Update` forms). Works on any bytes. |
 | **[binary](binary/)** | Binary data read/write with explicit endianness. Byte buffers, `write_u8`/`u16`/`u32`/`u64`, `read_u8`/`u16`/`u32`/`u64`, hex conversion. |
+| **[encoding](encoding/)** | Pure-milang hex (`hex`, `unhex`), base64 (`base64`, `base64url`, `unbase64`), percent / form encoding (`urlEncode`, `urlDecode`, `formEncode`, `formDecode`, `formQuery`) and UUIDs (`uuid4`, `uuidFormat`, `uuidParse`). |
+| **[toml](toml/)** | TOML 1.0: `parse` (Ok table / Err with the line), `stringify`, typed values (`TStr`, `TInt`, `TFloat`, `TBool`, `TDate`, `TArr`, `TTable`) with `get`, `path`, `at`, `keys` and `asStr`/`asInt`/`asFloat`/`asBool`/`asList`. |
+| **[msgpack](msgpack/)** | MessagePack in pure milang: `pack`, `unpack`, `unpackAll`, `encode` (any milang value), `show`, accessors; all formats including floats, bin and ext. |
+| **[crypto](crypto/)** | Self-contained hashes (no OpenSSL): `sha256`, `sha1`, `md5` (and `*Hex`), `hmacSha256`/`hmacSha1`/`hmacMd5`, `pbkdf2Sha256`, constant-time `equal`. |
 
 ### I/O & System
 
 | Library | Description |
 |---------|-------------|
 | **[fileio](fileio/)** | Convenience wrappers for `world.fs`: `read_file`, `write_file`, `append_file`, `read_lines`, `write_lines`, `exists`. |
+| **[fileio/stream](fileio/stream.mi)** | Streaming file handles: `open`/`openRead`/`openWrite`/`openAppend`, `withFile`, `readLine`, `read`, lazy `lines`/`chunks`, `foldLines`, `write`, `writeLine`, `seek`/`tell`, `tempFile`, `atomicWrite`. |
 | **[path](path/)** | Pure path manipulation: `basename`, `dirname`, `extension`, `stem`, `join_path`, `is_absolute`, `normalize`. |
 | **[os](os/)** | Capability-scoped OS helpers: environment (`getEnvOr`, `envInt`, `envFlag`, `expandVars`), directory trees (`walk`, `findFiles`, `isDir`, `isFile`, `fileSize`, `copyFile`, `removeTree`, `tempDir`) and processes (`exec`, `execLines`, `which`). |
 | **[logging](logging/)** | Leveled, structured logging to any sink (`stderr`, `stdout`, `file`, or a function): `debug`/`info`/`warn`/`error` and `*With` key-value fields, `named` loggers, `withFields`, timestamps (`withClock`), JSON-lines output (`json`). |
 | **[datetime](datetime/)** | Calendar dates and times (UTC): `fromUnix`/`toUnix`, `now`, `addDays`/`addMonths`/..., `diffDays`, `weekday`, `dayOfYear`, strftime-style `format`, `toIso`, and `parseIso` (with offsets and fractional seconds). |
 | **[curl](curl/)** | HTTP(S) and other URL transfers via libcurl: `get`, `post`, `put`, `delete`, `send` for custom requests; responses carry `status`, `headers`, `body`, `url`. Also `header`, `escape`/`unescape`, `query`, `fileUrl`. |
+| **[net](net/)** | TCP sockets (`connect`, `listen`, `accept`, `send`, `recv`, `recvLine`, `recvUntil`, `recvAll`, timeouts) and a small HTTP/1.1 server (`serve`, `serveN`, request parsing with headers and query, `text`/`html`/`json` responses). |
 | **[sqlite](sqlite/)** | SQLite databases via libsqlite3: `open`, `exec`, `run` and `query` with `?` parameters (typed `Sql` values, including blobs), `records`, `transaction`, `lastInsertRowid`. |
 | **[argparse](argparse/)** | Command-line argument parsing. Declarative specs with `flag` and `opt`; `parse` / `parse_world` return `ParseOk options args` or `ParseErr message`; `help_text` generates `--help` output. |
 
@@ -76,6 +84,9 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 | **[random](random/)** | A pure, splittable pseudo-random generator (mulberry32): `seed`, `fromWorld`, `next`, `int`, `float`, `floatIn`, `bool`, `chance`, `split`, `replicate`, `ints`, `pick`, `shuffle`, `sample`, `weighted`. Each returns `{val; rng}`. |
 | **[query](query/)** | LINQ-style collection query DSL: `where_`, `select`, `order_by`, `group_by`, `limit`, `offset`, `distinct`, `count`, `sum_of`, `avg_of`, `min_of`, `max_of`. |
 | **[iter](iter/)** | List combinators beyond the prelude: `takeWhile`, `dropWhile`, `find`, `findIndex`, `partition`, `intersperse`, `zip_with`, `chunks`, `windows`, `span`, `uniq`. |
+| **[iter/lazy](iter/lazy.mi)** | Lazy (possibly infinite) iterators: `range`, `from`, `iterate`, `repeat`, `cycle`, `unfold`, `map`, `filter`, `take`, `drop`, `zip`, `enumerate`, `scan`, `chunk`, `window`, `flatMap`, `fold`, `toList`, `find`, ... |
+| **[ndarray](ndarray/)** | N-dimensional float arrays in C (NumPy-like): `zeros`/`ones`/`arange`/`linspace`/`eye`/`matrix`, broadcasting arithmetic and comparisons, elementwise math, reductions (all or along an axis), `reshape`, `transpose`, `slice'`, `concatAlong`, `matmul`, `dot`, `det`, `inv`, `solve`. |
+| **[dataframe](dataframe/)** | Tables of named columns (pandas-like): `fromCsv` (typed columns), `fromRecords`, `select`, `filter`, `withColumn`, `sortBy`, `groupBy` with aggregates, `innerJoin`/`leftJoin`, `valueCounts`, `describe`, `show`, `toCsv`. |
 
 ### Composition & State
 

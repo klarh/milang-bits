@@ -12,7 +12,11 @@
 -- Decompression returns Ok bytes or Err msg (for corrupt or truncated
 -- input).
 
-_c = import' "zlib_ffi.h" ({src = "zlib_ffi.c"; flags = "-lz"})
+_ann ffi ns = values =>
+  ffi.bytes "miz_data" 1
+  ffi.nonnull "miz_error"
+  ffi.nonnull "miz_version"
+_c = import' "zlib_ffi.h" ({src = "zlib_ffi.c"; flags = "-lz"; annotate = _ann})
 
 _fmtZlib = 0
 _fmtGzip = 1
@@ -20,8 +24,8 @@ _fmtRaw = 2
 _fmtAuto = 3
 
 -- The bytes of a result buffer as a string
-_bytes b = join "" (map (\i -> fromByte (_c.miz_byte b i)) (range 0 (_c.miz_len b)))
-_result b = if (_c.miz_ok b) (Ok (_bytes b)) (Err (default "" (_c.miz_error b)))
+_bytes b = _c.miz_data b
+_result b = if (_c.miz_ok b) (Ok (_bytes b)) (Err (_c.miz_error b))
 _buf h = gc_manage h _c.miz_free
 
 -- Compress at a level from 0 (store) to 9 (smallest); -1 is the default (6)
@@ -48,4 +52,4 @@ adler32 data = adler32Update 1 data
 adler32Update a data = _c.miz_adler32 a data (len data)
 
 -- The zlib library version, e.g. "1.3.1"
-version = default "" (_c.miz_version 0)
+version = _c.miz_version 0

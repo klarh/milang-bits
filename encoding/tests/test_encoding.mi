@@ -1,0 +1,54 @@
+enc = import "../encoding.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+show r = r ->
+  Ok = r.value
+  Err = "ERR " + r.msg
+
+allBytes = join "" (map (\i -> fromByte i) (range 0 256))
+
+main world =
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+
+  check "hex" (t.eq (enc.hex (dyn "hi")) "6869") world
+  check "hexUpper" (t.eq (enc.hexUpper (fromByte 171 + fromByte 205)) "ABCD") world
+  check "unhex" (t.eq (show (enc.unhex (dyn "6869"))) "hi") world
+  check "unhex mixed case" (t.eq (show (enc.unhex "aBcD") == fromByte 171 + fromByte 205) 1) world
+  check "unhex odd" (t.eq (show (enc.unhex "abc")) "ERR hex: odd length") world
+  check "unhex bad" (t.eq (show (enc.unhex "zz")) "ERR hex: invalid digit") world
+  check "hex all bytes" (t.eq (show (enc.unhex (enc.hex (dyn allBytes))) == allBytes) 1) world
+
+  -- RFC 4648 test vectors
+  check "base64 vectors" (t.eq (map enc.base64 ["", "f", "fo", "foo", "foob", "fooba", "foobar"]) ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]) world
+  check "unbase64 vectors" (t.eq (map (\x -> show (enc.unbase64 x)) ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]) ["", "f", "fo", "foo", "foob", "fooba", "foobar"]) world
+  check "unbase64 unpadded" (t.eq (show (enc.unbase64 (dyn "Zm9vYg"))) "foob") world
+  check "unbase64 whitespace" (t.eq (show (enc.unbase64 "Zm9v\nYmFy")) "foobar") world
+  check "unbase64 bad char" (t.eq (show (enc.unbase64 "Zm9v!")) "ERR base64: invalid character") world
+  check "unbase64 bad length" (t.eq (show (enc.unbase64 "Zm9vY")) "ERR base64: bad length") world
+  check "base64 all bytes" (t.eq (show (enc.unbase64 (enc.base64 (dyn allBytes))) == allBytes) 1) world
+  check "base64url" (t.eq (enc.base64url (fromByte 251 + fromByte 255)) "-_8") world
+  check "unbase64 url" (t.eq (show (enc.unbase64 "-_8") == fromByte 251 + fromByte 255) 1) world
+  big = join "" (map (\i -> fromByte (i % 256)) (range 0 (k * 30000)))
+  check "base64 large" (t.eq (show (enc.unbase64 (enc.base64 big)) == big) 1) world
+
+  check "urlEncode" (t.eq (enc.urlEncode (dyn "a b&c/~")) "a%20b%26c%2F~") world
+  check "urlDecode" (t.eq (show (enc.urlDecode "a%20b%26c%2f")) "a b&c/") world
+  check "urlDecode bad" (t.eq (show (enc.urlDecode "a%2")) "ERR url: bad % escape") world
+  check "formEncode" (t.eq (enc.formEncode "a b+c") "a+b%2Bc") world
+  check "formDecode" (t.eq (show (enc.formDecode "a+b%2Bc")) "a b+c") world
+  check "formQuery" (t.eq (enc.formQuery [{key = "q"; val = "milang lang"}, {key = "n"; val = "1"}]) "q=milang+lang&n=1") world
+
+  zero16 = join "" (map (\_ -> fromByte 0) (range 0 16))
+  check "uuidFormat" (t.eq (enc.uuidFormat (dyn zero16)) "00000000-0000-0000-0000-000000000000") world
+  check "uuidFromBytes version" (t.eq (enc.uuidFromBytes (join "" (map (\_ -> fromByte 255) (range 0 16)))) "ffffffff-ffff-4fff-bfff-ffffffffffff") world
+  u = enc.uuid4 world
+  check "uuid4 shape" (t.eq [len u, len (split u "-")] [36, 5]) world
+  check "uuid4 version" (t.eq (slice u 14 15) "4") world
+  check "uuid4 unique" (t.ok (u /= enc.uuid4 world)) world
+  check "uuidParse" (t.eq (show (enc.uuidParse u) == show (enc.unhex (replace u "-" ""))) 1) world
+  check "uuidParse bad" (t.eq (show (enc.uuidParse "1234")) "ERR uuid: expected 32 hex digits") world
+  0

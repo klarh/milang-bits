@@ -21,6 +21,15 @@ as a regular `.mi` module. C backing libraries use milang's built-in C FFI
   reduction inherent in milang, it often makes sense to build up domain-
   specific languages for a given application.
 
+### Status
+
+Most of these now exist; see README.md for what each package provides.
+Recently added: `encoding`, `crypto`, `net`, `toml`, `msgpack`,
+`iter/lazy`, `fileio/stream`, `template`, `markdown`, `ndarray` and
+`dataframe`. The sections below are the original proposals and may differ
+from what was built (e.g. `dataframe` is pure milang, not built on
+`ndarray`; sockets are not behind a `world.net` capability).
+
 ---
 
 ## Core Data Structures

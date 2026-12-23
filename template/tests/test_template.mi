@@ -1,0 +1,50 @@
+tpl = import "../template.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+r res = res -> Ok = res.value; Err = "error: " + res.msg
+
+main world =
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+  check "variable" (t.eq (r (tpl.render (dyn "Hello {{name}}!") {name = "Ann"})) "Hello Ann!") world
+  check "escaped" (t.eq (r (tpl.render "{{x}}" {x = "<a href=\"x\">&'"})) "&lt;a href=&quot;x&quot;&gt;&amp;&#39;") world
+  check "triple" (t.eq (r (tpl.render "{{{x}}}" {x = "<b>"})) "<b>") world
+  check "ampersand" (t.eq (r (tpl.render "{{& x}}" {x = "<b>"})) "<b>") world
+  check "spaces in tag" (t.eq (r (tpl.render "{{  x  }}" {x = 1})) "1") world
+  check "numbers" (t.eq (r (tpl.render "{{i}} {{f}}" {i = 42; f = 1.5})) "42 1.5") world
+  check "missing is empty" (t.eq (r (tpl.render "[{{nope}}]" {x = 1})) "[]") world
+  check "dotted" (t.eq (r (tpl.render "{{a.b.c}}" {a = {b = {c = "deep"}}})) "deep") world
+  check "dotted missing" (t.eq (r (tpl.render "[{{a.x.c}}]" {a = {b = 1}})) "[]") world
+  check "list section" (t.eq (r (tpl.render "{{#items}}<{{.}}>{{/items}}" {items = ["a", "b", "c"]})) "<a><b><c>") world
+  check "list of records" (t.eq (r (tpl.render "{{#people}}{{name}}={{age}};{{/people}}" {people = [{name = "a"; age = 1}, {name = "b"; age = 2}]})) "a=1;b=2;") world
+  check "empty list skipped" (t.eq (r (tpl.render "[{{#items}}x{{/items}}]" {items = []})) "[]") world
+  check "falsy 0" (t.eq (r (tpl.render "[{{#f}}x{{/f}}]" {f = 0})) "[]") world
+  check "truthy 1" (t.eq (r (tpl.render "[{{#f}}x{{/f}}]" {f = 1})) "[x]") world
+  check "record section" (t.eq (r (tpl.render "{{#user}}{{name}}{{/user}}" {user = {name = "Bo"}})) "Bo") world
+  check "Just section" (t.eq (r (tpl.render "{{#m}}{{.}}{{/m}}|{{#n}}no{{/n}}" {m = Just 5; n = Nothing})) "5|") world
+  check "Just variable" (t.eq (r (tpl.render "{{m}}{{n}}" {m = Just "x"; n = Nothing})) "x") world
+  check "inverted" (t.eq (r (tpl.render "{{^items}}none{{/items}}{{^x}}hidden{{/x}}" {items = []; x = 1})) "none") world
+  check "inverted missing" (t.eq (r (tpl.render "{{^nope}}yes{{/nope}}" {x = 1})) "yes") world
+  check "outer context" (t.eq (r (tpl.render "{{#items}}{{.}}{{sep}}{{/items}}" {items = ["a", "b"]; sep = ","})) "a,b,") world
+  check "nested sections" (t.eq (r (tpl.render "{{#a}}{{#b}}{{x}}{{/b}}{{/a}}" {a = {b = {x = "in"}}; x = "out"})) "in") world
+  check "comment" (t.eq (r (tpl.render "a{{! nothing here }}b" {x = 1})) "ab") world
+  check "standalone section lines" (t.eq (r (tpl.render "<ul>\n  {{#items}}\n  <li>{{.}}</li>\n  {{/items}}\n</ul>\n" {items = ["a", "b"]})) "<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\n") world
+  check "standalone comment" (t.eq (r (tpl.render "a\n  {{! note }}\nb" {x = 1})) "a\nb") world
+  check "standalone at start and end" (t.eq (r (tpl.render "{{#s}}\nx\n{{/s}}" {s = 1})) "x\n") world
+  check "not standalone (text after)" (t.eq (r (tpl.render "  {{#s}}x{{/s}}\n" {s = 1})) "  x\n") world
+  check "crlf standalone" (t.eq (r (tpl.render "{{#s}}\r\nx\r\n{{/s}}\r\n" {s = 1})) "x\r\n") world
+  check "partial" (t.eq (r (tpl.renderWith [{name = "item"; template = "<{{.}}>"}] "{{#xs}}{{> item}}{{/xs}}" {xs = [1, 2]})) "<1><2>") world
+  check "partial indent" (t.eq (r (tpl.renderWith [{name = "p"; template = "a\nb\n"}] "x\n  {{> p}}\ny" {z = 1})) "x\n  a\n  b\ny") world
+  check "recursive partial" (t.eq (r (tpl.renderWith [{name = "node"; template = "{{name}}({{#kids}}{{> node}}{{/kids}})"}] "{{> node}}" {name = "r"; kids = [{name = "a"; kids = []}, {name = "b"; kids = [{name = "c"; kids = []}]}]})) "r(a()b(c()))") world
+  check "missing partial" (t.eq (r (tpl.render "[{{> nope}}]" {x = 1})) "[]") world
+  check "unclosed tag" (t.eq (r (tpl.render "a {{b" {x = 1})) "error: template: unclosed tag at byte 2") world
+  check "unclosed section" (t.eq (r (tpl.render "{{#a}}x" {x = 1})) "error: template: unclosed section a") world
+  check "wrong close" (t.eq (r (tpl.render "{{#a}}x{{/b}}" {x = 1})) "error: template: unexpected {{/b}} (open section: a)") world
+  check "delimiters unsupported" (t.eq (r (tpl.render "{{=<% %>=}}" {x = 1})) "error: template: changing delimiters is not supported") world
+  check "escapeHtml" (t.eq (tpl.escapeHtml "a<b") "a&lt;b") world
+  page = tpl.render (dyn "<h1>{{title}}</h1>\n{{#rows}}\n<p>{{n}}: {{label}}</p>\n{{/rows}}\n{{^rows}}\n<p>empty</p>\n{{/rows}}\n") {title = "T & C"; rows = map (\i -> {n = i; label = "row " + toString i}) (range 1 (3 + k))}
+  check "page" (t.eq (r page) "<h1>T &amp; C</h1>\n<p>1: row 1</p>\n<p>2: row 2</p>\n<p>3: row 3</p>\n") world
+  0

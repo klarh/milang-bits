@@ -1,0 +1,416 @@
+-- toml: parse and write TOML 1.0 (configuration files)
+--
+-- A TOML value is one of
+--   TStr s | TInt n | TFloat f | TBool b | TDate s | TArr items | TTable entries
+-- where entries is a list of {key; val} in document order, and TDate holds
+-- an offset or local date-time, date or time as written (RFC 3339 text).
+--
+--   toml = import "toml/toml.mi"
+--   cfg = toml.parse "[server]\nhost = \"localhost\"\nport = 8080\n"
+--   cfg -> Ok = toml.asInt 80 (toml.path ["server", "port"] cfg.value)   -- 8080
+--   toml.stringify (TTable [{key = "name"; val = TStr "x"}])           -- "name = \"x\"\n"
+--
+-- parse returns Ok table or Err "message (line N)".
+
+{fromCodepoint} = import "std/string"
+
+Toml = {TStr s; TInt n; TFloat f; TBool b; TDate s; TArr items; TTable entries}
+
+-- ── Parse results ────────────────────────────────────────────────
+
+_ok v p = {ok = 1; val = v; pos = p; err = ""}
+_fail msg p = {ok = 0; val = TBool 0; pos = p; err = msg}
+
+_byte s i = default (0 - 1) (byteAt s i)
+_isDigit b = b >= 48 && b <= 57
+_isBare b = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || _isDigit b || b == 95 || b == 45
+_sp s i = if (_byte s i == 32 || _byte s i == 9) (_sp s (i + 1)) i
+_lineNo s i = len (split (slice s 0 i) "\n")
+
+-- Skip whitespace, newlines and comments
+_blank s i = _blankAt s i (_byte s i)
+_blankAt s i b = \
+  if (b == 32 || b == 9 || b == 10 || b == 13) (_blank s (i + 1)) \
+  (if (b == 35) (_blank s (_toEol s i)) i)
+_toEol s i = if (_byte s i == 10 || _byte s i < 0) i (_toEol s (i + 1))
+
+-- After a value or header: spaces, an optional comment, then end of line
+_eol s i = _eolAt s (_sp s i)
+_eolAt s i = \
+  if (_byte s i == 35) (_ok 0 (_toEol s i)) \
+  (if (_byte s i == 10 || _byte s i < 0) (_ok 0 i) \
+  (if (_byte s i == 13 && _byte s (i + 1) == 10) (_ok 0 (i + 1)) (_fail "expected end of line" i)))
+
+-- ── Documents ────────────────────────────────────────────────────
+
+-- Parse a TOML document: Ok (TTable entries), or Err msg
+parse s = _finish s (_doc s 0 ({root = TTable []; cur = []; defined = []}))
+_finish s r = \
+  if (r.ok == 0) (Err (r.err + " (line " + toString (_lineNo s r.pos) + ")")) (Ok r.val.root)
+
+_doc s i0 st = _docAt s (_blank s i0) st
+_docAt s i st = \
+  if (_byte s i < 0) (_ok st i) \
+  (if (_byte s i == 91 && _byte s (i + 1) == 91) (_arrayHeader s (_sp s (i + 2)) st) \
+  (if (_byte s i == 91) (_tableHeader s (_sp s (i + 1)) st) \
+  (_keyValue s i st)))
+
+-- [a.b]
+_tableHeader s i st = _tableHeaderKey s (_key s i) st
+_tableHeaderKey s k st = \
+  if (k.ok == 0) k \
+  (if (_byte s (_sp s k.pos) /= 93) (_fail "expected ']'" (_sp s k.pos)) \
+  (_tableDefine s (_eol s (_sp s k.pos + 1)) k.val st))
+_tableDefine s e keys st = \
+  if (e.ok == 0) e \
+  (if (any (\d -> d == keys) st.defined) (_fail ("table [" + join "." keys + "] defined twice") e.pos) \
+  (_afterHeader s e.pos (_ensureTable st.root keys) keys st))
+_afterHeader s i r keys st = r ->
+  Ok = _doc s i ({root = r.value; cur = keys; defined = Cons keys st.defined})
+  Err = _fail r.msg i
+
+-- [[a.b]]
+_arrayHeader s i st = _arrayHeaderKey s (_key s i) st
+_arrayHeaderKey s k st = \
+  if (k.ok == 0) k \
+  (if (_byte s (_sp s k.pos) /= 93 || _byte s (_sp s k.pos + 1) /= 93) (_fail "expected ']]'" (_sp s k.pos)) \
+  (_arrayDefine s (_eol s (_sp s k.pos + 2)) k.val st))
+_arrayDefine s e keys st = \
+  if (e.ok == 0) e \
+  (_afterArray s e.pos (_appendTable st.root keys) keys st)
+_afterArray s i r keys st = r ->
+  Ok = _doc s i ({root = r.value; cur = keys; defined = filter (\d -> not (_hasPrefix keys d)) st.defined})
+  Err = _fail r.msg i
+_hasPrefix p xs = len xs > len p && take (len p) xs == p
+
+-- key = value
+_keyValue s i st = _kvKey s (_key s i) st
+_kvKey s k st = \
+  if (k.ok == 0) k \
+  (if (_byte s (_sp s k.pos) /= 61) (_fail "expected '=' after key" (_sp s k.pos)) \
+  (_kvValue s k.val (_value s (_sp s (_sp s k.pos + 1))) st))
+_kvValue s keys v st = \
+  if (v.ok == 0) v \
+  (_kvEol s keys v (_eol s v.pos) st)
+_kvEol s keys v e st = \
+  if (e.ok == 0) e \
+  (_kvSet s e.pos (_setPath st.root (concat st.cur keys) v.val) st)
+_kvSet s i r st = r ->
+  Ok = _doc s i (st <- {root = r.value})
+  Err = _fail r.msg i
+
+-- ── Keys ─────────────────────────────────────────────────────────
+
+-- A dotted key: a list of parts
+_key s i = _keyParts s i []
+_keyParts s i acc = _keyPart s (_simpleKey s i) acc
+_keyPart s k acc = \
+  if (k.ok == 0) k \
+  (if (_byte s (_sp s k.pos) == 46) (_keyParts s (_sp s (_sp s k.pos + 1)) (push acc k.val)) \
+  (_ok (push acc k.val) k.pos))
+_simpleKey s i = _simpleKeyAt s i (_byte s i)
+_simpleKeyAt s i b = \
+  if (b == 34) (_strBody (_basic s (i + 1) (i + 1) "")) \
+  (if (b == 39) (_strBody (_literal s (i + 1))) \
+  (if (_isBare b) (_ok (slice s i (_bareEnd s i)) (_bareEnd s i)) (_fail "expected a key" i)))
+_bareEnd s i = if (_isBare (_byte s i)) (_bareEnd s (i + 1)) i
+_strBody r = if (r.ok == 0) r (_ok r.val.s r.pos)
+
+-- ── Tables ───────────────────────────────────────────────────────
+
+_lookup k entries = entries ->
+  Nil = Nothing
+  Cons = if (entries.head.key == k) (Just entries.head.val) (_lookup k entries.tail)
+_replace k v entries = map (\e -> if (e.key == k) {key = k; val = v} e) entries
+
+-- Follow an existing value into the table it stands for: a table, or the
+-- last table of an array of tables
+_intoTable v = v ->
+  TTable = Just v.entries
+  TArr = _lastTable v.items
+  _ = Nothing
+_lastTable items = _lastTableOf (last items)
+_lastTableOf m = m ->
+  Just = (m.val -> TTable = Just m.val.entries; _ = Nothing)
+  Nothing = Nothing
+_rebuild old entries = old ->
+  TTable = TTable entries
+  TArr = TArr (push (default [] (init old.items)) (TTable entries))
+  _ = TTable entries
+
+-- Apply op to the table at keys, creating missing tables on the way. op
+-- is data, not a function: {kind; key; val} with kind 0 to set key = val,
+-- 1 to only make sure the table exists, 2 to append a table to the array
+-- at key. (With a function argument, every caller would get its own copy
+-- of this recursive walk.)
+_atTable tbl keys op = _wrapTable tbl (_atEntries (default [] (_intoTable tbl)) keys op)
+_applyOp op entries = op.kind ->
+  0 = _setKey entries op.key op.val
+  1 = Ok entries
+  _ = _appendKey entries op.key
+_wrapTable tbl r = r ->
+  Ok = Ok (_rebuild tbl r.value)
+  Err = r
+_atEntries entries keys op = keys ->
+  Nil = _applyOp op entries
+  Cons = _atChild entries keys.head keys.tail op (_lookup keys.head entries)
+_atChild entries k rest op existing = existing ->
+  Nothing = _childDone entries k (_wrapTable (TTable []) (_atEntries [] rest op)) 1
+  Just = _atExisting entries k rest op existing.val (_intoTable existing.val)
+_atExisting entries k rest op old inner = inner ->
+  Just = _childDone entries k (_wrapTable old (_atEntries inner.val rest op)) 0
+  Nothing = Err ("key " + k + " is already a value, not a table")
+_childDone entries k r isNew = r ->
+  Ok = Ok (if (isNew) (push entries {key = k; val = r.value}) (_replace k r.value entries))
+  Err = r
+
+-- key = value at a dotted path
+_setPath tbl keys v = _atTable tbl (default [] (init keys)) ({kind = 0; key = default "" (last keys); val = v})
+_setKey entries k v = _setKeyIn entries k v (_lookup k entries)
+_setKeyIn entries k v existing = existing ->
+  Just = Err ("duplicate key " + k)
+  Nothing = Ok (push entries {key = k; val = v})
+
+-- [a.b]: make sure the table exists
+_ensureTable tbl keys = _atTable tbl keys ({kind = 1; key = ""; val = TBool 0})
+
+-- [[a.b]]: append a new table to the array at a.b
+_appendTable tbl keys = _atTable tbl (default [] (init keys)) ({kind = 2; key = default "" (last keys); val = TBool 0})
+_appendKey entries k = _appendKeyIn entries k (_lookup k entries)
+_appendKeyIn entries k existing = existing ->
+  Nothing = Ok (push entries {key = k; val = TArr [TTable []]})
+  Just = _appendTo entries k existing.val
+_appendTo entries k old = old ->
+  TArr = Ok (_replace k (TArr (push old.items (TTable []))) entries)
+  _ = Err ("key " + k + " is already a value, not an array of tables")
+
+-- ── Values ───────────────────────────────────────────────────────
+
+_value s i = _valueAt s i (_byte s i)
+_valueAt s i b = \
+  if (b == 34) (if (slice s i (i + 3) == "\"\"\"") (_mlBasic s (_skipNl s (i + 3))) (_basic s (i + 1) (i + 1) "")) \
+  (if (b == 39) (if (slice s i (i + 3) == "'''") (_mlLiteral s (_skipNl s (i + 3))) (_literal s (i + 1))) \
+  (if (b == 91) (_array s (_blank s (i + 1)) []) \
+  (if (b == 123) (_inline s (_sp s (i + 1)) []) \
+  (if (slice s i (i + 4) == "true") (_ok (TBool 1) (i + 4)) \
+  (if (slice s i (i + 5) == "false") (_ok (TBool 0) (i + 5)) \
+  (if (b < 0) (_fail "expected a value" i) \
+  (_scalar s i)))))))
+
+-- A newline right after an opening """ or ''' is not part of the string
+_skipNl s i = if (_byte s i == 10) (i + 1) (if (_byte s i == 13 && _byte s (i + 1) == 10) (i + 2) i)
+
+-- "basic" strings, with escapes
+_basic s start i acc = _basicAt s start i acc (_byte s i)
+_basicAt s start i acc b = \
+  if (b == 34) (_ok (TStr (acc + slice s start i)) (i + 1)) \
+  (if (b == 92) (_escape s (i + 1) (acc + slice s start i) (\j a -> _basic s j j a)) \
+  (if (b < 0 || b == 10) (_fail "unterminated string" i) \
+  (if (b < 32 && b /= 9) (_fail "control character in string" i) (_basic s start (i + 1) acc))))
+
+_escape s i acc k = _escAt s i acc k (_byte s i)
+_escAt s i acc k b = \
+  if (b == 117) (_unicode s (i + 1) 4 acc k) \
+  (if (b == 85) (_unicode s (i + 1) 8 acc k) \
+  (if (_escChar b == "") (_fail "bad escape" i) (k (i + 1) (acc + _escChar b))))
+_escChar b = \
+  if (b == 34) "\"" (if (b == 92) "\\" \
+  (if (b == 98) (fromByte 8) (if (b == 102) (fromByte 12) (if (b == 101) (fromByte 27) \
+  (if (b == 110) "\n" (if (b == 114) "\r" (if (b == 116) "\t" "")))))))
+_hexVal b = \
+  if (_isDigit b) (b - 48) \
+  (if (b >= 97 && b <= 102) (b - 87) \
+  (if (b >= 65 && b <= 70) (b - 55) (0 - 1)))
+_unicode s i n acc k = _unicodeCp s i n acc k (fold (\a j -> if (a < 0 || _hexVal (_byte s (i + j)) < 0) (0 - 1) (a * 16 + _hexVal (_byte s (i + j)))) 0 (range 0 n))
+_unicodeCp s i n acc k cp = \
+  if (cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343)) (_fail "bad unicode escape" i) \
+  (k (i + n) (acc + fromCodepoint cp))
+
+-- 'literal' strings: no escapes
+_literal s i = _literalEnd s i (_litScan s i)
+_litScan s j = if (_byte s j == 39 || _byte s j == 10 || _byte s j < 0) j (_litScan s (j + 1))
+_literalEnd s i j = if (_byte s j == 39) (_ok (TStr (slice s i j)) (j + 1)) (_fail "unterminated string" j)
+
+-- """multi-line basic""": escapes, and a backslash at the end of a line
+-- trims the line break and the whitespace that follows
+_mlBasic s i = _mlb s i i ""
+_mlb s start i acc = _mlbAt s start i acc (_byte s i)
+_mlbAt s start i acc b = \
+  if (b == 34 && slice s i (i + 3) == "\"\"\"") (_mlbClose s i (acc + slice s start i)) \
+  (if (b == 92) (_mlbEscape s (i + 1) (acc + slice s start i)) \
+  (if (b < 0) (_fail "unterminated multi-line string" i) (_mlb s start (i + 1) acc)))
+-- up to two quotes may sit right before the closing """
+_mlbClose s i acc = \
+  if (slice s (i + 3) (i + 5) == "\"\"") (_ok (TStr (acc + "\"\"")) (i + 5)) \
+  (if (_byte s (i + 3) == 34) (_ok (TStr (acc + "\"")) (i + 4)) (_ok (TStr acc) (i + 3)))
+_mlbEscape s i acc = \
+  if (_lineEndAhead s i) (_mlb s (_trimWs s i) (_trimWs s i) acc) \
+  (_escape s i acc (\j a -> _mlb s j j a))
+_lineEndAhead s i = _byte s (_sp s i) == 10 || (_byte s (_sp s i) == 13 && _byte s (_sp s i + 1) == 10)
+_trimWs s i = if (_byte s i == 32 || _byte s i == 9 || _byte s i == 10 || _byte s i == 13) (_trimWs s (i + 1)) i
+
+-- '''multi-line literal'''
+_mlLiteral s i = _mll s i i
+_mll s start i = \
+  if (slice s i (i + 3) == "'''") (_mllClose s start i) \
+  (if (_byte s i < 0) (_fail "unterminated multi-line string" i) (_mll s start (i + 1)))
+_mllClose s start i = \
+  if (slice s (i + 3) (i + 5) == "''") (_ok (TStr (slice s start (i + 2))) (i + 5)) \
+  (if (_byte s (i + 3) == 39) (_ok (TStr (slice s start (i + 1))) (i + 4)) (_ok (TStr (slice s start i)) (i + 3)))
+
+-- [arrays]: newlines, comments and a trailing comma are allowed
+_array s i items = if (_byte s i == 93) (_ok (TArr items) (i + 1)) (_arrItem s (_value s i) items)
+_arrItem s r items = if (r.ok == 0) r (_arrSep s (_blank s r.pos) (push items r.val))
+_arrSep s i items = \
+  if (_byte s i == 44) (_array s (_blank s (i + 1)) items) \
+  (if (_byte s i == 93) (_ok (TArr items) (i + 1)) (_fail "expected ',' or ']'" i))
+
+-- {inline = tables}: on one line, no trailing comma
+_inline s i entries = if (_byte s i == 125 && entries == []) (_ok (TTable []) (i + 1)) (_inlineKey s (_key s i) entries)
+_inlineKey s k entries = \
+  if (k.ok == 0) k \
+  (if (_byte s (_sp s k.pos) /= 61) (_fail "expected '=' after key" (_sp s k.pos)) \
+  (_inlineVal s k.val (_value s (_sp s (_sp s k.pos + 1))) entries))
+_inlineVal s keys v entries = \
+  if (v.ok == 0) v \
+  (_inlineSet s (_sp s v.pos) (_setPath (TTable entries) keys v.val))
+_inlineSet s i r = r ->
+  Ok = _inlineSep s i (_entriesOf r.value)
+  Err = _fail r.msg i
+_entriesOf t = t -> TTable = t.entries; _ = []
+_inlineSep s i entries = \
+  if (_byte s i == 44) (_inlineNext s (_sp s (i + 1)) entries) \
+  (if (_byte s i == 125) (_ok (TTable entries) (i + 1)) (_fail "expected ',' or '}'" i))
+_inlineNext s i entries = if (_byte s i == 125) (_fail "trailing comma in inline table" i) (_inlineKey s (_key s i) entries)
+
+-- Numbers, booleans spelled inf/nan, and dates: one token
+_isTokenByte b = _isBare b || b == 43 || b == 46 || b == 58
+_tokenEnd s i = if (_isTokenByte (_byte s i)) (_tokenEnd s (i + 1)) i
+_scalar s i = _scalarTok s i (_dateTimeEnd s i (_tokenEnd s i))
+-- "1979-05-27 07:32:00": a date, a space and a time are one value
+_dateTimeEnd s i e = \
+  if (_isDate (slice s i e) && _byte s e == 32 && _isDigit (_byte s (e + 1)) && _byte s (e + 3) == 58) (_tokenEnd s (e + 1)) e
+_isDate t = len t >= 10 && default 0 (byteAt t 4) == 45 && default 0 (byteAt t 7) == 45 && all (\j -> _isDigit (default 0 (byteAt t j))) [0, 1, 2, 3, 5, 6, 8, 9]
+_isTime t = len t >= 8 && default 0 (byteAt t 2) == 58 && default 0 (byteAt t 5) == 58
+_scalarTok s i e = _scalarText (slice s i e) i e
+_scalarText t i e = \
+  if (t == "") (_fail "expected a value" i) \
+  (if (_isDate t || _isTime t) (_ok (TDate t) e) \
+  (_numberResult (_number t) i e))
+_numberResult m i e = m ->
+  Just = _ok m.val e
+  Nothing = _fail "invalid value" i
+
+-- Underscores must sit between two digits
+_underscoresOk t = all (\j -> default 0 (byteAt t j) /= 95 || (_hexVal (default 0 (byteAt t (j - 1))) >= 0 && _hexVal (default 0 (byteAt t (j + 1))) >= 0 && j > 0)) (range 0 (len t))
+_number t = if (_underscoresOk t) (_numberClean (replace t "_" "")) Nothing
+_numberClean t = \
+  if (t == "inf" || t == "+inf") (Just (TFloat (1.0 / 0.0))) \
+  (if (t == "-inf") (Just (TFloat (0.0 - 1.0 / 0.0))) \
+  (if (t == "nan" || t == "+nan" || t == "-nan") (Just (TFloat (0.0 / 0.0))) \
+  (if (slice t 0 2 == "0x") (_radix t 16) \
+  (if (slice t 0 2 == "0o") (_radix t 8) \
+  (if (slice t 0 2 == "0b") (_radix t 2) \
+  (_decimal t))))))
+_radix t base = _radixDigits (slice t 2 (len t)) base
+_radixDigits d base = \
+  if (d == "" || any (\j -> _hexVal (default 0 (byteAt d j)) < 0 || _hexVal (default 0 (byteAt d j)) >= base) (range 0 (len d))) Nothing \
+  (Just (TInt (fold (\a j -> a * base + _hexVal (default 0 (byteAt d j))) 0 (range 0 (len d)))))
+_decimal t = _decimalSigned t (if (slice t 0 1 == "+" || slice t 0 1 == "-") 1 0)
+_decimalSigned t k = _decimalBody t (slice t k (len t))
+_decimalBody t body = \
+  if (body == "" || not (_isDigit (default 0 (byteAt body 0)))) Nothing \
+  (if (len body > 1 && slice body 0 1 == "0" && _isDigit (default 0 (byteAt body 1))) Nothing \
+  (if (indexOf body "." >= 0 || indexOf body "e" >= 0 || indexOf body "E" >= 0) (_float t) \
+  (_int t)))
+_int t = _intOf (toInt (if (slice t 0 1 == "+") (slice t 1 (len t)) t))
+_intOf m = m ->
+  Just = Just (TInt m.val)
+  Nothing = Nothing
+_float t = _floatOf (toFloat (if (slice t 0 1 == "+") (slice t 1 (len t)) t))
+_floatOf m = m ->
+  Just = Just (TFloat m.val)
+  Nothing = Nothing
+
+-- ── Access ───────────────────────────────────────────────────────
+
+-- The value under key in a table
+get key v = v ->
+  TTable = _lookup key v.entries
+  _ = Nothing
+
+-- Follow a list of keys through nested tables
+path steps v = fold (\acc st -> _step acc st) (Just v) steps
+_step acc st = acc ->
+  Just = get st acc.val
+  Nothing = Nothing
+
+-- Element i of an array (a Maybe value, as path returns)
+at i m = m ->
+  Just = _index m.val i
+  Nothing = Nothing
+_index v i = v ->
+  TArr = head (drop i v.items)
+  _ = Nothing
+
+-- The keys of a table
+keys v = v ->
+  TTable = map (\e -> e.key) v.entries
+  _ = []
+
+-- Typed reads of a Maybe value, with a default
+asStr d m = m -> Just = (m.val -> TStr = m.val.s; _ = d); Nothing = d
+asInt d m = m -> Just = (m.val -> TInt = m.val.n; _ = d); Nothing = d
+asFloat d m = m -> Just = (m.val -> TFloat = m.val.f; TInt = float m.val.n; _ = d); Nothing = d
+asBool d m = m -> Just = (m.val -> TBool = m.val.b; _ = d); Nothing = d
+asList m = m -> Just = (m.val -> TArr = m.val.items; _ = []); Nothing = []
+
+-- ── Writing ──────────────────────────────────────────────────────
+
+_hexDigit n = slice "0123456789ABCDEF" n (n + 1)
+_escByte b = \
+  if (b == 34) "\\\"" (if (b == 92) "\\\\" \
+  (if (b == 10) "\\n" (if (b == 13) "\\r" (if (b == 9) "\\t" \
+  (if (b < 32 || b == 127) ("\\u00" + _hexDigit (b / 16) + _hexDigit (b % 16)) "")))))
+
+-- A basic string literal
+quote str = "\"" + join "" (map (\j -> _quoteByte str j) (range 0 (len str))) + "\""
+_quoteByte str j = _quoteB (default 0 (byteAt str j)) str j
+_quoteB b str j = if (_escByte b == "") (slice str j (j + 1)) (_escByte b)
+
+-- A key: bare when possible, quoted otherwise
+quoteKey k = if (len k > 0 && all (\j -> _isBare (default 0 (byteAt k j))) (range 0 (len k))) k (quote k)
+
+_floatText f = \
+  if (f /= f) "nan" \
+  (if (f > 1.0e308) "inf" (if (f < 0.0 - 1.0e308) "-inf" (_withPoint (toString f))))
+_withPoint t = if (indexOf t "." >= 0 || indexOf t "e" >= 0 || indexOf t "inf" >= 0 || indexOf t "nan" >= 0) t (t + ".0")
+
+-- A value as inline TOML
+inlineValue v = v ->
+  TStr = quote v.s
+  TInt = toString v.n
+  TFloat = _floatText v.f
+  TBool = if (v.b) "true" "false"
+  TDate = v.s
+  TArr = "[" + join ", " (map inlineValue v.items) + "]"
+  TTable = "{" + join ", " (map (\e -> quoteKey e.key + " = " + inlineValue e.val) v.entries) + "}"
+
+_isTable v = v -> TTable = 1; _ = 0
+_isTableArray v = v -> TArr = (len v.items > 0 && all _isTable v.items); _ = 0
+_isSection v = _isTable v || _isTableArray v
+
+-- A table as a TOML document: plain keys first, then [sub.tables] and
+-- [[arrays.of.tables]]
+stringify v = _section [] v
+_section prefix v = v ->
+  TTable = _sectionBody prefix v.entries
+  _ = ""
+_sectionBody prefix entries = \
+  join "" (map (\e -> quoteKey e.key + " = " + inlineValue e.val + "\n") (filter (\e -> not (_isSection e.val)) entries)) + \
+  join "" (map (\e -> _subSection (push prefix e.key) e.val) (filter (\e -> _isSection e.val) entries))
+_header prefix = join "." (map quoteKey prefix)
+_subSection prefix v = v ->
+  TTable = "\n[" + _header prefix + "]\n" + _sectionBody prefix v.entries
+  TArr = join "" (map (\t -> "\n[[" + _header prefix + "]]\n" + _sectionBody prefix (_entriesOf t)) v.items)
+  _ = ""

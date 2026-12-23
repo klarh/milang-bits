@@ -1,0 +1,51 @@
+it = import "../lazy.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+show xs = toString xs
+
+main world =
+  k = len world.argv
+  -- n is k-dependent so nothing below folds away at compile time
+  n = 10 + k - 1
+  check "fromList/toList" (t.eq (show (it.toList (it.fromList [1, 2, 3]))) "[1, 2, 3]") world
+  check "range" (t.eq (show (it.toList (it.range 0 n))) "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]") world
+  check "empty" (t.eq (show (it.toList (it.take n it.empty))) "[]") world
+  check "infinite pipeline" (t.eq (show (it.from 1 |> it.map (\x -> x * x) |> it.filter (\x -> x % 3 == 1) |> it.take 5 |> it.toList)) "[1, 4, 16, 25, 49]") world
+  check "iterate" (t.eq (show (it.toList (it.take 6 (it.iterate (\x -> x * 2) k)))) "[1, 2, 4, 8, 16, 32]") world
+  check "repeat" (t.eq (show (it.toList (it.take 3 (it.repeat "a")))) "[a, a, a]") world
+  check "cycle" (t.eq (show (it.toList (it.take 7 (it.cycle [1, 2, 3])))) "[1, 2, 3, 1, 2, 3, 1]") world
+  check "unfold" (t.eq (show (it.toList (it.unfold (\s -> if (s > 100) Nothing (Just ({val = s; seed = s * 3}))) k))) "[1, 3, 9, 27, 81]") world
+  check "drop" (t.eq (show (it.toList (it.drop 7 (it.range 0 n)))) "[7, 8, 9]") world
+  check "drop past end" (t.eq (show (it.toList (it.drop 20 (it.range 0 n)))) "[]") world
+  check "takeWhile" (t.eq (show (it.toList (it.takeWhile (\x -> x < 4) (it.from 0)))) "[0, 1, 2, 3]") world
+  check "dropWhile" (t.eq (show (it.toList (it.dropWhile (\x -> x < 7) (it.range 0 n)))) "[7, 8, 9]") world
+  check "append" (t.eq (show (it.toList (it.append (it.range 0 2) (it.range 5 7)))) "[0, 1, 5, 6]") world
+  check "flatMap" (t.eq (show (it.toList (it.flatMap (\x -> it.range 0 x) (it.range 1 4)))) "[0, 0, 1, 0, 1, 2]") world
+  check "flatMap empties" (t.eq (show (it.toList (it.flatMap (\x -> if (x % 2 == 0) it.empty (it.once x)) (it.range 0 n)))) "[1, 3, 5, 7, 9]") world
+  check "zip" (t.eq (join " " (it.toList (it.map (\p -> toString p.fst + p.snd) (it.zip (it.from 1) (it.fromList ["a", "b", "c"]))))) "1a 2b 3c") world
+  check "zipWith" (t.eq (show (it.toList (it.zipWith (\a b -> a * b) (it.range 1 4) (it.from 10)))) "[10, 22, 36]") world
+  check "enumerate" (t.eq (join "," (it.toList (it.map (\e -> toString e.index + "=" + e.val) (it.enumerate (it.fromList ["x", "y"]))))) "0=x,1=y") world
+  check "scan" (t.eq (show (it.toList (it.scan (\a x -> a + x) 0 (it.range 1 6)))) "[1, 3, 6, 10, 15]") world
+  check "chunk" (t.eq (show (it.toList (it.chunk 4 (it.range 0 n)))) "[[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]") world
+  check "window" (t.eq (show (it.toList (it.window 3 (it.range 0 5)))) "[[0, 1, 2], [1, 2, 3], [2, 3, 4]]") world
+  check "window too short" (t.eq (show (it.toList (it.window 3 (it.range 0 2)))) "[]") world
+  check "dedup" (t.eq (show (it.toList (it.dedup (it.fromList [1, 1, 2, 2, 2, 3, 1, k])))) "[1, 2, 3, 1]") world
+  check "fold" (t.eq (toString (it.fold (\a x -> a * 10 + x) 0 (it.range 1 4))) "123") world
+  check "count" (t.eq (toString (it.count (it.filter (\x -> x % 7 == 0) (it.range 0 (n * 10))))) "15") world
+  check "sum" (t.eq (toString (it.sum (it.range 0 (n * 10000)))) "4999950000") world
+  check "first" (t.eq (toString (default 0 (it.first (it.drop 3 (it.from k))))) "4") world
+  check "first of empty" (t.eq (show (it.first (it.take 0 (it.from k)))) "Nothing") world
+  check "nth" (t.eq (toString (default 0 (it.nth 5 (it.map (\x -> x * x) (it.from 0))))) "25") world
+  check "last" (t.eq (toString (default 0 (it.last (it.range 0 n)))) "9") world
+  check "find" (t.eq (toString (default 0 (it.find (\x -> x * x > 50) (it.from 0)))) "8") world
+  check "any (stops early)" (t.eq (toString (it.any (\x -> x > 5) (it.from 0))) "1") world
+  check "all" (t.eq (toString (it.all (\x -> x < 10) (it.range 0 n))) "1") world
+  check "all fails" (t.eq (toString (it.all (\x -> x < 5) (it.from 0))) "0") world
+  check "lines" (t.eq (show (it.toList (it.map (\l -> len l) (it.lines "ab\ncde\n\nf")))) "[2, 3, 0, 1]") world
+  check "reusable" (t.eq (show (it.toList (it.take 2 (it.from k))) + show (it.toList (it.take 2 (it.from k)))) "[1, 2][1, 2]") world
+  check "make" (t.eq (show (it.toList (it.make (\_ -> Just ({val = 7; rest = it.empty}))))) "[7]") world
+  check "long pipeline (no stack growth)" (t.eq (toString (it.count (it.filter (\x -> x % 2 == 0) (it.range 0 (n * 100000))))) "500000") world
+  0

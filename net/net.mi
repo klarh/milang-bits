@@ -1,0 +1,227 @@
+-- net: TCP clients and servers, and a small HTTP server (POSIX sockets)
+--
+-- Every operation returns Ok value or Err msg. Sockets close themselves
+-- when no longer reachable; close them explicitly to release the port or
+-- end the connection at a known point.
+--
+--   net = import "net/net.mi"
+--   -- a client
+--   main world =
+--     c = net.connect "example.com" 80
+--     ... c.value, then net.send conn "GET / HTTP/1.0\r\n\r\n" and net.recvAll conn
+--
+--   -- an HTTP server answering every request
+--   app req = net.text 200 ("you asked for " + req.path)
+--   main world =
+--     l = net.listen "127.0.0.1" 8080
+--     l -> Ok = net.serve l.value app; Err = world.io.println l.msg
+--
+-- The server handles one connection at a time and one request per
+-- connection (it answers with Connection: close); put it behind a reverse
+-- proxy for anything public.
+--
+-- C calls are outside milang's capability model: code that can import this
+-- module can use the network. See --no-ffi / --no-remote-ffi.
+
+_ann ffi ns = values =>
+  ffi.bytes "min_recv" 2 |> ffi.param 3 "int64"
+  ffi.bytes "min_recv_until" 4 |> ffi.param 5 "int64"
+  ffi.bytes "min_recv_exact" 2 |> ffi.param 3 "int64"
+  ffi.nonnull "min_error"
+  ffi.nonnull "min_peer"
+_c = import' "net_ffi.h" ({src = "net_ffi.c"; annotate = _ann})
+
+{startsWith} = import "std/string"
+
+-- ── TCP ──────────────────────────────────────────────────────────
+
+_sock h = gc_manage h _c.min_free
+_opened h = if (_c.min_ok h) (Ok h) (Err (_c.min_error h))
+
+-- Connect to host:port (a name or an IPv4/IPv6 address)
+connect host port = connectTimeout host port 0
+
+-- Connect, giving up after secs seconds (0: the system's own timeout)
+connectTimeout host port secs = _opened (_sock (_c.min_connect host port (floor (secs * 1000))))
+
+-- Listen on host:port; host "" means every interface, port 0 any free
+-- port (see localPort)
+listen host port = _opened (_sock (_c.min_listen host port 64))
+
+-- Wait for the next connection to a listening socket
+accept listener = _opened (_sock (_c.min_accept listener))
+
+-- Send all of data: Ok (number of bytes)
+send conn data = _sent conn (_c.min_send conn data (len data))
+_sent conn n = if (n < 0) (Err (_c.min_error conn)) (Ok n)
+
+_got conn r = if (r.out3 < 0) (Err (_c.min_error conn)) (Ok r.value)
+
+-- Up to max bytes, as soon as some arrive; Ok "" when the peer has closed
+recv conn max = _got conn (_c.min_recv conn max)
+
+-- Exactly n bytes; fewer only when the peer closed first
+recvExact conn n = _got conn (_c.min_recv_exact conn n)
+
+-- The bytes before the next delim (which is consumed). Err when the
+-- connection closes, or max bytes arrive, first.
+recvUntil conn delim max = _until conn (_c.min_recv_until conn delim (len delim) max)
+_until conn r = \
+  if (r.out5 < 0) (Err (_c.min_error conn)) \
+  (if (r.out5 > 0) (Err "delimiter not found before the end of input") (Ok r.value))
+
+-- The next line, without its \n or \r\n (lines up to 64 KiB)
+recvLine conn = _chomp (recvUntil conn "\n" 65536)
+_chomp r = r ->
+  Ok = Ok (if (len r.value > 0 && default 0 (byteAt r.value (len r.value - 1)) == 13) (slice r.value 0 (len r.value - 1)) r.value)
+  Err = r
+
+-- Everything until the peer closes the connection
+recvAll conn = _recvAll conn []
+_recvAll conn acc = _recvAllStep conn acc (recv conn 65536)
+_recvAllStep conn acc r = r ->
+  Ok = if (len r.value == 0) (Ok (join "" (reverse acc))) (_recvAll conn (Cons r.value acc))
+  Err = r
+
+-- Close the connection (or stop listening): Ok 0
+close conn = _closed conn (_c.min_close conn)
+_closed conn rc = if (rc < 0) (Err "close failed") (Ok 0)
+
+-- Signal the end of what we send (the peer's recv then gets ""), while
+-- still receiving
+shutdownWrite conn = _closed conn (_c.min_shutdown_write conn)
+
+-- Give up on a recv or send after secs seconds (0: wait forever)
+setTimeout conn secs = _closed conn (_c.min_set_timeout conn (floor (secs * 1000)))
+
+-- The port a socket is bound to (useful after listening on port 0)
+localPort sock = _c.min_local_port sock
+
+-- The other end of a connection, as "address:port"
+peer conn = _c.min_peer conn
+
+-- ── HTTP server ──────────────────────────────────────────────────
+--
+-- A request is {method; path; query; version; headers; body}: path without
+-- the query string, query a list of {key; val} (percent-decoded), headers
+-- a list of {name; value} with lowercase names.
+-- A response is {status; headers; body}.
+
+-- A response with a body and content type
+respond status contentType body = {status = status; headers = [{name = "Content-Type"; value = contentType}]; body = body}
+text status body = respond status "text/plain; charset=utf-8" body
+html status body = respond status "text/html; charset=utf-8" body
+json status body = respond status "application/json" body
+
+-- A header of a request (name in any case)
+header name req = _findHeader (toLower name) req.headers
+_findHeader n hs = hs ->
+  Nil = Nothing
+  Cons = if (hs.head.name == n) (Just hs.head.value) (_findHeader n hs.tail)
+
+-- A query parameter of a request
+queryParam key req = _findQuery key req.query
+_findQuery k qs = qs ->
+  Nil = Nothing
+  Cons = if (qs.head.key == k) (Just qs.head.val) (_findQuery k qs.tail)
+
+_reasons = [{c = 200; t = "OK"}, {c = 201; t = "Created"}, {c = 204; t = "No Content"},
+  {c = 301; t = "Moved Permanently"}, {c = 302; t = "Found"}, {c = 304; t = "Not Modified"},
+  {c = 400; t = "Bad Request"}, {c = 401; t = "Unauthorized"}, {c = 403; t = "Forbidden"},
+  {c = 404; t = "Not Found"}, {c = 405; t = "Method Not Allowed"}, {c = 413; t = "Payload Too Large"},
+  {c = 500; t = "Internal Server Error"}, {c = 501; t = "Not Implemented"}, {c = 503; t = "Service Unavailable"}]
+_reason code = default "Unknown" (head (map (\r -> r.t) (filter (\r -> r.c == code) _reasons)))
+
+-- The bytes of a response
+formatResponse resp = join "" [
+  "HTTP/1.1 " + toString resp.status + " " + _reason resp.status + "\r\n",
+  "Content-Length: " + toString (len resp.body) + "\r\n",
+  "Connection: close\r\n",
+  join "" (map (\h -> h.name + ": " + h.value + "\r\n") resp.headers),
+  "\r\n",
+  resp.body]
+
+-- Parse the head of a request (everything before the blank line)
+parseHead text = _parseLines (split text "\r\n")
+_parseLines lines = _parseRequestLine (default "" (head lines)) (default [] (tail lines))
+_parseRequestLine line rest = _requestParts (split line " ") rest
+_requestParts parts rest = \
+  if (len parts /= 3) (Err "malformed request line") \
+  (_request (_nth parts 0) (_nth parts 1) (_nth parts 2) (map _headerOf (filter (\l -> indexOf l ":" > 0) rest)))
+_nth xs i = default "" (head (drop i xs))
+_headerOf l = {name = toLower (trim (slice l 0 (indexOf l ":"))); value = trim (slice l (indexOf l ":" + 1) (len l))}
+_request method target version headers = _requestAt method (indexOf target "?") target version headers
+_requestAt method q target version headers = Ok {
+  method = method
+  path = _pct (if (q < 0) target (slice target 0 q))
+  query = if (q < 0) [] (parseQuery (slice target (q + 1) (len target)))
+  version = version
+  headers = headers
+  body = ""
+}
+
+-- key=value pairs separated by &, with + and %XX decoded
+parseQuery s = map _pair (filter (\p -> len p > 0) (split s "&"))
+_pair p = _pairAt p (indexOf p "=")
+_pairAt p i = if (i < 0) {key = _pct (replace p "+" " "); val = ""} {key = _pct (replace (slice p 0 i) "+" " "); val = _pct (replace (slice p (i + 1) (len p)) "+" " ")}
+
+-- %XX decoding (malformed escapes are kept as they are)
+_pct s = _pctParts (split s "%")
+_pctParts parts = join "" (Cons (default "" (head parts)) (map _pctOne (default [] (tail parts))))
+_pctOne p = if (len p >= 2 && _hv (byteAt p 0) >= 0 && _hv (byteAt p 1) >= 0) (fromByte (_hv (byteAt p 0) * 16 + _hv (byteAt p 1)) + slice p 2 (len p)) ("%" + p)
+_hv m = _hvb (default 0 m)
+_hvb c = if (c >= 48 && c <= 57) (c - 48) (if (c >= 97 && c <= 102) (c - 87) (if (c >= 65 && c <= 70) (c - 55) (0 - 1)))
+
+-- Largest request body accepted (bytes)
+maxBody = 16777216
+
+-- Read one request from a connection
+readRequest conn = _withHead conn (recvUntil conn "\r\n\r\n" 65536)
+_withHead conn h = h ->
+  Ok = _withParsed conn (parseHead h.value)
+  Err = h
+_withParsed conn r = r ->
+  Ok = _withBody conn r.value (toInt (default "0" (header "content-length" r.value)))
+  Err = r
+_withBody conn req n = n ->
+  Just = if (n.val > maxBody) (Err "request body too large") (_bodyRead req (if (n.val > 0) (recvExact conn n.val) (Ok "")))
+  Nothing = Err "bad Content-Length"
+_bodyRead req b = b ->
+  Ok = Ok (req <- {body = b.value})
+  Err = b
+
+-- Answer one connection: read its request, send handler's response (or
+-- 400 for a malformed request) and close it. Ok request, or Err msg.
+serveConn conn handler =
+  r = readRequest conn
+  sent = send conn (formatResponse (_answer handler r))
+  closed = close conn
+  _served r sent
+
+_answer handler r = r ->
+  Ok = handler r.value
+  Err = text 400 ("bad request: " + r.msg + "\n")
+_served r sent = sent ->
+  Ok = r
+  Err = sent
+
+-- Accept and answer one connection
+serveOne listener handler = _serveAccepted handler (accept listener)
+_serveAccepted handler c = c ->
+  Ok = serveConn c.value handler
+  Err = c
+
+-- Answer connections forever (errors on single connections are ignored)
+serve listener handler =
+  r = serveOne listener handler
+  serve listener handler
+
+-- Answer n connections, then stop: Ok n, or the first accept error
+serveN n listener handler = _serveN n listener handler 0
+_serveN n listener handler done = \
+  if (done >= n) (Ok done) \
+  (_serveNext n listener handler done (accept listener))
+_serveNext n listener handler done c = c ->
+  Ok = _serveAfter n listener handler done (serveConn c.value handler)
+  Err = c
+_serveAfter n listener handler done r = _serveN n listener handler (done + 1)

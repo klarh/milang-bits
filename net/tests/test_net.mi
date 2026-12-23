@@ -1,0 +1,63 @@
+net = import "../net.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+ok r = r ->
+  Ok = r.value
+  Err = error ("unexpected error: " + r.msg)
+show r = r ->
+  Ok = toString r.value
+  Err = "ERR " + r.msg
+
+app req = req.path ->
+  "/hello" = net.text 200 ("hello " + default "nobody" (net.queryParam "name" req))
+  "/echo" = net.respond 201 "application/octet-stream" req.body
+  _ = net.text 404 "no such page\n"
+
+-- one HTTP exchange against a listener, all in one process: the request
+-- waits in the socket buffer until the server reads it
+exchange l request =
+  c = ok (net.connect "127.0.0.1" (net.localPort l))
+  sent = net.send c request
+  served = net.serveOne l app
+  ok (net.recvAll c)
+
+main world =
+  -- TCP: connect, accept, lines, binary data, shutdown
+  l = ok (net.listen "127.0.0.1" 0)
+  check "port assigned" (t.ok (net.localPort l > 0)) world
+  c = ok (net.connect "127.0.0.1" (net.localPort l))
+  s = ok (net.accept l)
+  check "peer" (t.ok (indexOf (net.peer s) "127.0.0.1:" == 0)) world
+  check "send" (t.eq (show (net.send c ("first\r\nsecond\nab" + fromByte 0 + "cd|rest"))) "24") world
+  check "recvLine crlf" (t.eq (show (net.recvLine s)) "first") world
+  check "recvLine lf" (t.eq (show (net.recvLine s)) "second") world
+  check "recvUntil keeps NUL" (t.eq (len (ok (net.recvUntil s "|" 100))) 5) world
+  check "recvExact" (t.eq (show (net.recvExact s 2)) "re") world
+  sent = net.send s "pong"
+  shut = net.shutdownWrite c
+  check "recv rest then end" (t.eq (show (net.recvAll s)) "st") world
+  closedS = net.close s
+  check "recvAll after server close" (t.eq (show (net.recvAll c)) "pong") world
+  closedC = net.close c
+  check "recv on closed" (t.eq (show (net.recv c 10)) "ERR recv: socket is closed") world
+  check "connect refused" (t.ok (indexOf (show (net.connect "127.0.0.1" 1)) "ERR connect:" == 0)) world
+  check "bad host" (t.ok (indexOf (show (net.connect "no-such-host.invalid" 80)) "ERR resolve" == 0)) world
+
+  -- HTTP
+  r1 = exchange l "GET /hello?name=milang%20dev&x=1 HTTP/1.1\r\nHost: x\r\n\r\n"
+  check "http status" (t.ok (indexOf r1 "HTTP/1.1 200 OK\r\n" == 0)) world
+  check "http body" (t.ok (indexOf r1 "\r\n\r\nhello milang dev" > 0)) world
+  check "http length" (t.ok (indexOf r1 "Content-Length: 16\r\n" > 0)) world
+  r2 = exchange l "POST /echo HTTP/1.1\r\nContent-Length: 5\r\n\r\nab\ncd"
+  check "http post body" (t.ok (indexOf r2 "HTTP/1.1 201 Created" == 0 && indexOf r2 "\r\n\r\nab\ncd" > 0)) world
+  r3 = exchange l "GET /missing HTTP/1.1\r\n\r\n"
+  check "http 404" (t.ok (indexOf r3 "HTTP/1.1 404 Not Found" == 0)) world
+  r4 = exchange l "nonsense\r\n\r\n"
+  check "http 400" (t.ok (indexOf r4 "HTTP/1.1 400 Bad Request" == 0)) world
+
+  check "parseQuery" (t.eq (map (\p -> p.key + "=" + p.val) (net.parseQuery "a=1&b=x+y&c&d=%41")) ["a=1", "b=x y", "c=", "d=A"]) world
+  stop = net.close l
+  0

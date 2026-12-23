@@ -1,0 +1,79 @@
+mp = import "../msgpack.mi"
+enc = import "../../encoding/encoding.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+shown r = r -> Ok = mp.show r.value; Err = "error: " + r.msg
+rt v = shown (mp.unpack (mp.pack v))
+unhexd h = default "" ((enc.unhex h) -> Ok = Just ((enc.unhex h).value); Err = Nothing)
+dec h = shown (mp.unpack (unhexd h))
+allShown r = r -> Ok = join " " (map mp.show r.value); Err = r.msg
+valueOr r = r -> Ok = r.value; Err = mp.MNil
+lenOr r = r -> Ok = toString (len (mp.asStr "" r.value)); Err = r.msg
+
+
+-- every case decodes at run time through one decoder (one copy in C)
+packCases = [
+  {name = "pack nil"; v = mp.MNil; hex = "c0"},
+  {name = "pack true"; v = mp.MBool 1; hex = "c3"},
+  {name = "pack false"; v = mp.MBool 0; hex = "c2"},
+  {name = "pack fixint"; v = mp.MInt 5; hex = "05"},
+  {name = "pack neg fixint"; v = mp.MInt (0 - 3); hex = "fd"},
+  {name = "pack uint8"; v = mp.MInt 200; hex = "ccc8"},
+  {name = "pack uint16"; v = mp.MInt 1000; hex = "cd03e8"},
+  {name = "pack uint32"; v = mp.MInt 70000; hex = "ce00011170"},
+  {name = "pack uint64"; v = mp.MInt 1099511627776; hex = "cf0000010000000000"},
+  {name = "pack max uint64"; v = mp.MInt 18446744073709551615; hex = "cfffffffffffffffff"},
+  {name = "pack int8"; v = mp.MInt (0 - 100); hex = "d09c"},
+  {name = "pack int16"; v = mp.MInt (0 - 1000); hex = "d1fc18"},
+  {name = "pack int32"; v = mp.MInt (0 - 70000); hex = "d2fffeee90"},
+  {name = "pack int64"; v = mp.MInt (0 - 1099511627776); hex = "d3ffffff0000000000"},
+  {name = "pack float"; v = mp.MFloat 1.5; hex = "cb3ff8000000000000"},
+  {name = "pack fixstr"; v = mp.MStr "hi"; hex = "a26869"},
+  {name = "pack str8"; v = mp.MStr (join "" (map (\_ -> "x") (range 0 40))); hex = "d92878787878787878787878787878787878787878787878787878787878787878787878787878787878"},
+  {name = "pack array"; v = mp.MArr [mp.MInt 1, mp.MStr "a", mp.MNil]; hex = "9301a161c0"},
+  {name = "pack map"; v = mp.MMap [{key = mp.MStr "a"; val = mp.MInt 1}, {key = mp.MStr "b"; val = mp.MArr [mp.MBool 1]}]; hex = "82a16101a16291c3"},
+  {name = "pack bin"; v = mp.MBin (fromByte 0 + fromByte 1); hex = "c4020001"},
+  {name = "pack array16"; v = mp.MArr (map (\i -> mp.MInt i) (range 0 20)); hex = "dc0014000102030405060708090a0b0c0d0e0f10111213"},
+  {name = "float -2.5"; v = mp.MFloat (0.0 - 2.5); hex = "cbc004000000000000"},
+  {name = "float 0.1"; v = mp.MFloat 0.1; hex = "cb3fb999999999999a"},
+  {name = "float subnormal"; v = mp.MFloat 5e-324; hex = "cb0000000000000001"},
+  {name = "float max"; v = mp.MFloat 1.7976931348623157e308; hex = "cb7fefffffffffffff"},
+  {name = "float -0"; v = mp.MFloat (0.0 * (0.0 - 1.0)); hex = "cb8000000000000000"},
+  {name = "pack ext8"; v = mp.MExt 5 "abc"; hex = "c70305616263"}]
+decCases = [
+  {name = "float inf"; hex = "cb7ff0000000000000"; want = "inf"},
+  {name = "float nan"; hex = "cb7ff8000000000000"; want = "nan"},
+  {name = "unpack float32"; hex = "ca3e800000"; want = "0.25"},
+  {name = "unpack fixext4"; hex = "d60561626364"; want = "ext(5, 4)"},
+  {name = "unpack nested map"; hex = "83a46e616d65a178a47461677391a161a16e03"; want = "{\"name\": \"x\", \"tags\": [\"a\"], \"n\": 3}"},
+  {name = "truncated"; hex = "92a161"; want = "error: msgpack: truncated input"},
+  {name = "trailing bytes"; hex = "c0c0"; want = "error: msgpack: 1 bytes after the value"},
+  {name = "unknown type"; hex = "c1"; want = "error: msgpack: unknown type byte 193"}]
+
+rt2 b = shown (mp.unpack b)
+
+main world =
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+  -- pack (folded at compile time), then decode the bytes at run time
+  _p = map (\c -> check c.name (t.eq (enc.hex (mp.pack c.v)) c.hex) world) packCases
+  _r = map (\c -> check ("roundtrip " + c.name) (t.eq (rt2 (dyn (mp.pack c.v))) (mp.show c.v)) world) packCases
+  _d = map (\c -> check c.name (t.eq (dec (dyn c.hex)) c.want) world) decCases
+  check "float 1e300" (t.eq (rt (mp.MFloat 1e300)) "1e+300") world
+  check "float32 subnormal" (t.eq (dec "ca00000001") (toString (mp.asFloat 0.0 (mp.MFloat 1.401298464324817e-45)))) world
+  check "dynamic float" (t.eq (rt (mp.MFloat (float (len world.argv) * 0.75))) "0.75") world
+  check "unpackAll" (t.eq (allShown (mp.unpackAll (unhexd "01a178c3"))) "1 \"x\" true") world
+  doc = valueOr (mp.unpack (mp.pack (mp.encode {name = "x"; n = 3; tags = ["a", "b"]; inner = {f = 1.25}})))
+  check "encode record name" (t.eq (mp.asStr "" (default mp.MNil (mp.get "name" doc))) "x") world
+  check "encode record n" (t.eq (toString (mp.asInt 0 (default mp.MNil (mp.get "n" doc)))) "3") world
+  check "encode record list" (t.eq (join "," (map (mp.asStr "") (mp.asList (default mp.MNil (mp.get "tags" doc))))) "a,b") world
+  check "encode nested float" (t.eq (toString (mp.asFloat 0.0 (default mp.MNil (mp.get "f" (default mp.MNil (mp.get "inner" doc)))))) "1.25") world
+  check "encode Maybe" (t.eq (mp.show (mp.encode [Just 1, Nothing])) "[1, nil]") world
+  k = len world.argv
+  big = join "" (map (\i -> "y") (range 0 (70000 + k)))
+  check "str32 roundtrip" (t.eq (lenOr (mp.unpack (mp.pack (mp.MStr big)))) (toString (len big))) world
+  check "bin with NUL roundtrip" (t.eq (rt (mp.MBin (fromByte 0 + slice "abc" 0 (k + 3)))) "bin(4)") world
+  0

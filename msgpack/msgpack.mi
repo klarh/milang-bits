@@ -1,0 +1,242 @@
+-- msgpack: MessagePack encoding and decoding (https://msgpack.org)
+--
+-- Values are Msg values; maps keep their entries in order as a list of
+-- {key; val} (keys can be any Msg). Strings are bytes, so MStr and MBin
+-- both hold Str; MStr is for text.
+--
+--   mp = import "msgpack/msgpack.mi"
+--   bytes = mp.pack (mp.MMap [{key = mp.MStr "a"; val = mp.MInt 1}])
+--   mp.unpack bytes                     -- Ok (MMap [...])
+--   mp.encode {name = "x"; tags = ["a"]} -- any milang value (see below)
+--
+-- Integers are arbitrary-precision in milang; pack writes the smallest
+-- msgpack form and rejects (with error) integers outside int64/uint64.
+
+Msg = {MNil; MBool b; MInt n; MFloat f; MStr s; MBin s; MArr items; MMap entries; MExt type data}
+
+-- ── Encoding ─────────────────────────────────────────────────────
+
+-- The n lowest bytes of an integer (two's complement), big-endian
+_be n k = join "" (map (\i -> fromByte (bitAnd (_shr (bitAnd n 18446744073709551615) (8 * (k - 1 - i))) 255)) (range 0 k))
+_shr n bits = n / _pow2 bits
+_pow2 b = fold (\acc _ -> acc * 2) 1 (range 0 b)
+
+-- ── IEEE 754 (pure: scaling by powers of two is exact) ───────────
+
+_pow2f e = if (e >= 0) (fold (\a _ -> a * 2.0) 1.0 (range 0 e)) (fold (\a _ -> a * 0.5) 1.0 (range 0 (0 - e)))
+
+-- a (> 0, finite) as m * 2^e with 1 <= m < 2
+_norm a e = if (a >= 2.0) (_norm (a * 0.5) (e + 1)) (if (a < 1.0) (_norm (a * 2.0) (e - 1)) {m = a; e = e})
+
+-- The 64 bits of a double, as an Int
+_f64bits x = \
+  if (x /= x) 9221120237041090560 \
+  (_signBit x + _magBits (if (x < 0.0) (0.0 - x) x))
+_signBit x = if (x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)) 9223372036854775808 0
+_magBits a = \
+  if (a == 0.0) 0 \
+  (if (a > 1.7976931348623157e308) 9218868437227405312 (_normBits a (_norm a 0)))
+_normBits a n = \
+  if (n.e >= 0 - 1022) ((n.e + 1023) * 4503599627370496 + floor ((n.m - 1.0) * 4503599627370496.0)) \
+  (floor (n.m * _pow2f (n.e + 1074)))
+
+_f64 x = _be (_f64bits x) 8
+
+-- A double from its bits (expBits/mantBits/bias: 11/52/1023, or 8/23/127)
+_fromBits u expBits mantBits bias = \
+  _fromParts (u >= _pow2 (expBits + mantBits)) ((u / _pow2 mantBits) % _pow2 expBits) (u % _pow2 mantBits) (_pow2 expBits - 1) mantBits bias
+_fromParts neg ex mant top mantBits bias = _neg neg (\
+  if (ex == top) (if (mant == 0) (1.0 / 0.0) (0.0 / 0.0)) \
+  (if (ex == 0) (float mant * _pow2f (1 - bias - mantBits)) \
+  ((1.0 + float mant * _pow2f (0 - mantBits)) * _pow2f (ex - bias))))
+_neg neg v = if (neg) (v * (0.0 - 1.0)) v
+
+_int n = \
+  if (n >= 0 && n < 128) (fromByte n) \
+  (if (n < 0 && n >= 0 - 32) (fromByte (n + 256)) \
+  (if (n >= 0) (_uint n) (_sint n)))
+_uint n = \
+  if (n < 256) (fromByte 204 + _be n 1) \
+  (if (n < 65536) (fromByte 205 + _be n 2) \
+  (if (n < 4294967296) (fromByte 206 + _be n 4) \
+  (if (n < 18446744073709551616) (fromByte 207 + _be n 8) \
+  (error "msgpack: integer too large"))))
+_sint n = \
+  if (n >= 0 - 128) (fromByte 208 + _be n 1) \
+  (if (n >= 0 - 32768) (fromByte 209 + _be n 2) \
+  (if (n >= 0 - 2147483648) (fromByte 210 + _be n 4) \
+  (if (n >= 0 - 9223372036854775808) (fromByte 211 + _be n 8) \
+  (error "msgpack: integer too small"))))
+
+-- A length header: fix form (when fixMax > 0 and n < fixMax), else 8/16/32-bit
+_hdr fixBase fixMax c8 c16 c32 n = \
+  if (n < fixMax) (fromByte (fixBase + n)) \
+  (if (c8 > 0 && n < 256) (fromByte c8 + _be n 1) \
+  (if (n < 65536) (fromByte c16 + _be n 2) \
+  (fromByte c32 + _be n 4)))
+
+_ext t d = _extHead (len d) (bitAnd t 255) + d
+_extHead n t = \
+  if (n == 1) (fromByte 212 + fromByte t) \
+  (if (n == 2) (fromByte 213 + fromByte t) \
+  (if (n == 4) (fromByte 214 + fromByte t) \
+  (if (n == 8) (fromByte 215 + fromByte t) \
+  (if (n == 16) (fromByte 216 + fromByte t) \
+  (_hdr 0 0 199 200 201 n + fromByte t)))))
+
+-- The bytes of a Msg
+pack v = v ->
+  MNil = fromByte 192
+  MBool = fromByte (if (v.b) 195 194)
+  MInt = _int v.n
+  MFloat = fromByte 203 + _f64 v.f
+  MStr = _hdr 160 32 217 218 219 (len v.s) + v.s
+  MBin = _hdr 0 0 196 197 198 (len v.s) + v.s
+  MArr = _hdr 144 16 0 220 221 (len v.items) + join "" (map pack v.items)
+  MMap = _hdr 128 16 0 222 223 (len v.entries) + join "" (map (\e -> pack e.key + pack e.val) v.entries)
+  MExt = _ext v.type v.data
+
+-- ── Decoding ─────────────────────────────────────────────────────
+
+_b s i = default 0 (byteAt s i)
+-- unsigned big-endian integer of k bytes at i
+_ub s i k = fold (\acc j -> acc * 256 + _b s (i + j)) 0 (range 0 k)
+-- signed
+_sb s i k = _signed (_ub s i k) (_pow2 (8 * k))
+_signed u m = if (u >= m / 2) (u - m) u
+
+_f64at s i = _fromBits (_ub s i 8) 11 52 1023
+_f32at s i = _fromBits (_ub s i 4) 8 23 127
+
+_ok v i = {ok = 1; val = v; pos = i; err = ""}
+_fail msg i = {ok = 0; val = MNil; pos = i; err = msg}
+
+-- n bytes at i, if there are that many
+_need s i n k = if (i + n > len s) (_fail "msgpack: truncated input" i) (k 0)
+
+-- Decode one value at byte i: {ok; val; pos; err}
+_value s i = if (i >= len s) (_fail "msgpack: truncated input" i) (_tagged s i (_b s i))
+_tagged s i c = \
+  if (c < 128) (_ok (MInt c) (i + 1)) \
+  (if (c < 144) (_map s (i + 1) (c - 128)) \
+  (if (c < 160) (_arr s (i + 1) (c - 144)) \
+  (if (c < 192) (_str s (i + 1) (c - 160)) \
+  (if (c >= 224) (_ok (MInt (c - 256)) (i + 1)) \
+  (_typed s i c)))))
+_typed s i c = c ->
+  192 = _ok MNil (i + 1)
+  194 = _ok (MBool 0) (i + 1)
+  195 = _ok (MBool 1) (i + 1)
+  196 = _sized s i 1 (\p n -> _bin s p n)
+  197 = _sized s i 2 (\p n -> _bin s p n)
+  198 = _sized s i 4 (\p n -> _bin s p n)
+  199 = _sized s i 1 (\p n -> _extAt s p n)
+  200 = _sized s i 2 (\p n -> _extAt s p n)
+  201 = _sized s i 4 (\p n -> _extAt s p n)
+  202 = _need s (i + 1) 4 (\_ -> _ok (MFloat (_f32at s (i + 1))) (i + 5))
+  203 = _need s (i + 1) 8 (\_ -> _ok (MFloat (_f64at s (i + 1))) (i + 9))
+  204 = _need s (i + 1) 1 (\_ -> _ok (MInt (_ub s (i + 1) 1)) (i + 2))
+  205 = _need s (i + 1) 2 (\_ -> _ok (MInt (_ub s (i + 1) 2)) (i + 3))
+  206 = _need s (i + 1) 4 (\_ -> _ok (MInt (_ub s (i + 1) 4)) (i + 5))
+  207 = _need s (i + 1) 8 (\_ -> _ok (MInt (_ub s (i + 1) 8)) (i + 9))
+  208 = _need s (i + 1) 1 (\_ -> _ok (MInt (_sb s (i + 1) 1)) (i + 2))
+  209 = _need s (i + 1) 2 (\_ -> _ok (MInt (_sb s (i + 1) 2)) (i + 3))
+  210 = _need s (i + 1) 4 (\_ -> _ok (MInt (_sb s (i + 1) 4)) (i + 5))
+  211 = _need s (i + 1) 8 (\_ -> _ok (MInt (_sb s (i + 1) 8)) (i + 9))
+  212 = _extAt s (i + 1) 1
+  213 = _extAt s (i + 1) 2
+  214 = _extAt s (i + 1) 4
+  215 = _extAt s (i + 1) 8
+  216 = _extAt s (i + 1) 16
+  217 = _sized s i 1 (\p n -> _str s p n)
+  218 = _sized s i 2 (\p n -> _str s p n)
+  219 = _sized s i 4 (\p n -> _str s p n)
+  220 = _sized s i 2 (\p n -> _arr s p n)
+  221 = _sized s i 4 (\p n -> _arr s p n)
+  222 = _sized s i 2 (\p n -> _map s p n)
+  223 = _sized s i 4 (\p n -> _map s p n)
+  _ = _fail ("msgpack: unknown type byte " + toString c) i
+
+-- a k-byte length after the type byte at i, then k p n
+_sized s i k f = _need s (i + 1) k (\_ -> f (i + 1 + k) (_ub s (i + 1) k))
+
+_str s i n = _need s i n (\_ -> _ok (MStr (slice s i (i + n))) (i + n))
+_bin s i n = _need s i n (\_ -> _ok (MBin (slice s i (i + n))) (i + n))
+-- type byte, then n data bytes
+_extAt s i n = _need s i (n + 1) (\_ -> _ok (MExt (_signed (_b s i) 256) (slice s (i + 1) (i + 1 + n))) (i + 1 + n))
+
+_arr s i n = _arrStep s i n []
+_arrStep s i n acc = \
+  if (n == 0) (_ok (MArr (reverse acc)) i) \
+  (_arrNext s n acc (_value s i))
+_arrNext s n acc r = if (r.ok) (_arrStep s r.pos (n - 1) (Cons r.val acc)) r
+
+_map s i n = _mapStep s i n []
+_mapStep s i n acc = \
+  if (n == 0) (_ok (MMap (reverse acc)) i) \
+  (_mapKey s n acc (_value s i))
+_mapKey s n acc k = if (k.ok) (_mapVal s n acc k.val (_value s k.pos)) k
+_mapVal s n acc key r = if (r.ok) (_mapStep s r.pos (n - 1) (Cons {key = key; val = r.val} acc)) r
+
+-- Decode bytes holding exactly one value: Ok Msg, or Err msg
+unpack s = _finish s (_value s 0)
+_finish s r = \
+  if (not r.ok) (Err r.err) \
+  (if (r.pos /= len s) (Err ("msgpack: " + toString (len s - r.pos) + " bytes after the value")) (Ok r.val))
+
+-- Decode a sequence of values one after another (a msgpack stream):
+-- Ok [Msg], or Err msg
+unpackAll s = _all s 0 []
+_all s i acc = if (i >= len s) (Ok (reverse acc)) (_allNext s acc (_value s i))
+_allNext s acc r = if (r.ok) (_all s r.pos (Cons r.val acc)) (Err r.err)
+
+-- ── Access ───────────────────────────────────────────────────────
+
+-- The value for a string key of a map
+get key v = v ->
+  MMap = _find key v.entries
+  _ = Nothing
+_find key es = es ->
+  Nil = Nothing
+  Cons = (es.head.key -> MStr = if (es.head.key.s == key) (Just es.head.val) (_find key es.tail); _ = _find key es.tail)
+
+asInt d v = v -> MInt = v.n; _ = d
+asFloat d v = v -> MFloat = v.f; MInt = float v.n; _ = d
+asStr d v = v -> MStr = v.s; MBin = v.s; _ = d
+asBool d v = v -> MBool = v.b; _ = d
+asList v = v -> MArr = v.items; _ = []
+
+-- ── Plain milang values ──────────────────────────────────────────
+
+-- Any milang value as a Msg: Ints, Floats, Strs, lists (arrays), records
+-- (maps with string keys), Nothing (nil) and Just x (x). Msg values are
+-- kept as they are.
+encode v = _encodeKind (typeOf v) v
+_encodeKind k v = k ->
+  "Int" = MInt v
+  "Float" = MFloat v
+  "Str" = MStr v
+  "Record" = _encodeRec (tag v) v
+  _ = MNil
+_encodeRec t v = \
+  if (t == "Nil" || t == "Cons") (MArr (map encode v)) \
+  (if (t == "Nothing") MNil \
+  (if (t == "Just") (encode v.val) \
+  (if (_isMsg t) v \
+  (MMap (map (\n -> {key = MStr n; val = encode (default 0 (getField v n))}) (fieldNames v))))))
+_isMsg t = any (\n -> n == t) ["MNil", "MBool", "MInt", "MFloat", "MStr", "MBin", "MArr", "MMap", "MExt"]
+
+-- A Msg as a plain value is not possible in general (lists hold one type);
+-- use get / asInt / ... to read decoded values.
+
+-- Readable text for a Msg (for debugging and tests)
+show v = v ->
+  MNil = "nil"
+  MBool = if (v.b) "true" "false"
+  MInt = toString v.n
+  MFloat = toString v.f
+  MStr = "\"" + v.s + "\""
+  MBin = "bin(" + toString (len v.s) + ")"
+  MArr = "[" + join ", " (map show v.items) + "]"
+  MMap = "{" + join ", " (map (\e -> show e.key + ": " + show e.val) v.entries) + "}"
+  MExt = "ext(" + toString v.type + ", " + toString (len v.data) + ")"

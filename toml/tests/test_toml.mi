@@ -1,0 +1,73 @@
+toml = import "../toml.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+-- parse then write as inline TOML, or "ERR message"
+rt s = _rt (toml.parse s)
+_rt r = r ->
+  Ok = toml.inlineValue r.value
+  Err = "ERR " + r.msg
+doc s = _doc (toml.parse s)
+_doc r = r ->
+  Ok = r.value
+  Err = toml.TTable [{key = "error"; val = toml.TStr r.msg}]
+
+example = "# This is a TOML document\n\ntitle = \"TOML Example\"\n\n[owner]\nname = \"Tom Preston-Werner\"\ndob = 1979-05-27T07:32:00-08:00\n\n[database]\nenabled = true\nports = [ 8000, 8001, 8002 ]\ndata = [ [\"delta\", \"phi\"], [3.14] ]\ntemp_targets = { cpu = 79.5, case = 72.0 }\n\n[servers]\n\n[servers.alpha]\nip = \"10.0.0.1\"\nrole = \"frontend\"\n\n[servers.beta]\nip = \"10.0.0.2\"\nrole = \"backend\"\n"
+
+main world =
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+
+  ex = doc (dyn example)
+  check "example title" (t.eq (toml.asStr "" (toml.get "title" ex)) "TOML Example") world
+  check "example date" (t.eq (toml.inlineValue (default (toml.TStr "") (toml.path ["owner", "dob"] ex))) "1979-05-27T07:32:00-08:00") world
+  check "example bool" (t.eq (toml.asBool 0 (toml.path ["database", "enabled"] ex)) 1) world
+  check "example array" (t.eq (map (\p -> toml.asInt 0 (Just p)) (toml.asList (toml.path ["database", "ports"] ex))) [8000, 8001, 8002]) world
+  check "example index" (t.eq (toml.asStr "" (toml.at 1 (toml.at 0 (toml.path ["database", "data"] ex)))) "phi") world
+  check "example inline table" (t.eq (toml.asFloat 0.0 (toml.path ["database", "temp_targets", "cpu"] ex)) 79.5) world
+  check "example nested tables" (t.eq (toml.keys (default (toml.TTable []) (toml.get "servers" ex))) ["alpha", "beta"]) world
+  check "example nested value" (t.eq (toml.asStr "" (toml.path ["servers", "beta", "role"] ex)) "backend") world
+
+  check "dotted keys" (t.eq (rt "a.b.c = 1\na.d = 2\n") "{a = {b = {c = 1}, d = 2}}") world
+  check "quoted keys" (t.eq (rt "\"x y\" = 1\n'q.r' = 2\nsite.\"google.com\" = true") "{\"x y\" = 1, \"q.r\" = 2, site = {\"google.com\" = true}}") world
+  check "comments and blanks" (t.eq (rt "  # c\n\na = 1 # trailing\n\n# end") "{a = 1}") world
+  check "crlf" (t.eq (rt "a = 1\r\nb = \"x\"\r\n") "{a = 1, b = \"x\"}") world
+
+  check "basic escapes" (t.eq (toml.asStr "" (toml.get "s" (doc "s = \"tab\\there \\\"q\\\" \\u00e9 \\U0001F600\""))) ("tab\there \"q\" " + fromByte 195 + fromByte 169 + " " + fromByte 240 + fromByte 159 + fromByte 152 + fromByte 128)) world
+  check "literal string" (t.eq (toml.asStr "" (toml.get "p" (doc "p = 'C:\\Users\\x'"))) "C:\\Users\\x") world
+  check "multi-line basic" (t.eq (toml.asStr "" (toml.get "m" (doc "m = \"\"\"\nRoses\nViolets\"\"\""))) "Roses\nViolets") world
+  check "line-ending backslash" (t.eq (toml.asStr "" (toml.get "m" (doc "m = \"\"\"\nThe quick \\\n    brown fox\"\"\""))) "The quick brown fox") world
+  check "quotes before close" (t.eq (toml.asStr "" (toml.get "m" (doc "m = \"\"\"say \"hi\"\"\"\"\""))) "say \"hi\"\"") world
+  check "multi-line literal" (t.eq (toml.asStr "" (toml.get "m" (doc "m = '''\nfirst\n  \\n raw'''"))) "first\n  \\n raw") world
+
+  check "integers" (t.eq (rt ("a = +99\nb = -17\nc = 1_000_000\nd = 0xDEAD_beef\ne = 0o755\nf = 0b1101")) "{a = 99, b = -17, c = 1000000, d = 3735928559, e = 493, f = 13}") world
+  check "floats" (t.eq (rt "a = 3.1415\nb = -0.01\nc = 5e+22\nd = 6.626e-34\ne = 1e3") "{a = 3.1415, b = -0.01, c = 5e+22, d = 6.626e-34, e = 1000.0}") world
+  check "special floats" (t.eq (rt "a = inf\nb = -inf\nc = nan") "{a = inf, b = -inf, c = nan}") world
+  check "dates" (t.eq (rt "a = 1979-05-27\nb = 07:32:00\nc = 1979-05-27 07:32:00Z\nd = 1979-05-27T00:32:00.999999") "{a = 1979-05-27, b = 07:32:00, c = 1979-05-27 07:32:00Z, d = 1979-05-27T00:32:00.999999}") world
+
+  check "multi-line array" (t.eq (rt "a = [\n  1, # one\n  2,\n]\n") "{a = [1, 2]}") world
+  check "mixed array" (t.eq (rt "a = [1, \"x\", [true], {b = 2}]") "{a = [1, \"x\", [true], {b = 2}]}") world
+  check "inline dotted" (t.eq (rt "p = {x = 1, y.z = 2}") "{p = {x = 1, y = {z = 2}}}") world
+  check "empty inline" (t.eq (rt "p = {}") "{p = {}}") world
+
+  aot = dyn "[[fruit]]\nname = \"apple\"\n[fruit.physical]\ncolor = \"red\"\n[[fruit.variety]]\nname = \"red delicious\"\n[[fruit.variety]]\nname = \"granny smith\"\n\n[[fruit]]\nname = \"banana\"\n[[fruit.variety]]\nname = \"plantain\"\n"
+  check "array of tables" (t.eq (rt aot) "{fruit = [{name = \"apple\", physical = {color = \"red\"}, variety = [{name = \"red delicious\"}, {name = \"granny smith\"}]}, {name = \"banana\", variety = [{name = \"plantain\"}]}]}") world
+  check "table after dotted" (t.eq (rt "[a]\nb.c = 1\n[a.d]\ne = 2") "{a = {b = {c = 1}, d = {e = 2}}}") world
+
+  check "duplicate key" (t.eq (rt "a = 1\na = 2") "ERR duplicate key a (line 2)") world
+  check "duplicate table" (t.eq (rt "[a]\nx = 1\n[a]\ny = 2") "ERR table [a] defined twice (line 3)") world
+  check "value is not a table" (t.eq (rt "a = 1\na.b = 2") "ERR key a is already a value, not a table (line 2)") world
+  check "missing value" (t.eq (rt "a = \n") "ERR expected a value (line 1)") world
+  check "bad number" (t.eq (rt "a = 01") "ERR invalid value (line 1)") world
+  check "bad underscore" (t.eq (rt "a = 1__0") "ERR invalid value (line 1)") world
+  check "unterminated" (t.eq (rt "a = \"abc\nb = 1") "ERR unterminated string (line 1)") world
+  check "junk after value" (t.eq (rt "a = 1 2") "ERR expected end of line (line 1)") world
+  check "inline trailing comma" (t.eq (rt "a = {b = 1,}") "ERR trailing comma in inline table (line 1)") world
+
+  out = toml.stringify (doc (dyn "title = \"x\"\n[db]\nport = 5432\nhosts = [\"a\", \"b\"]\n[[srv]]\nip = \"1\"\n[[srv]]\nip = \"2\"\n[db.pool]\nsize = 4\n"))
+  check "stringify" (t.eq out "title = \"x\"\n\n[db]\nport = 5432\nhosts = [\"a\", \"b\"]\n\n[db.pool]\nsize = 4\n\n[[srv]]\nip = \"1\"\n\n[[srv]]\nip = \"2\"\n") world
+  check "stringify round trip" (t.eq (rt out) (rt "title = \"x\"\n[db]\nport = 5432\nhosts = [\"a\", \"b\"]\n[db.pool]\nsize = 4\n[[srv]]\nip = \"1\"\n[[srv]]\nip = \"2\"\n")) world
+  check "quoteKey" (t.eq [toml.quoteKey "plain_key-1", toml.quoteKey "has space", toml.quoteKey ""] ["plain_key-1", "\"has space\"", "\"\""]) world
+  0

@@ -86,10 +86,10 @@ const char *miu_error(void *res) { MiuRes *r = res; return r->failed ? r->err : 
 long miu_status(void *res) { return ((MiuRes *)res)->status; }
 const char *miu_headers(void *res) { return ((MiuRes *)res)->headers.p; }
 const char *miu_effective_url(void *res) { return ((MiuRes *)res)->url; }
-long miu_body_len(void *res) { return (long)((MiuRes *)res)->body.n; }
-long miu_body_byte(void *res, long i) {
+const char *miu_body(void *res, long *len) {
     MiuRes *r = res;
-    return i >= 0 && (size_t)i < r->body.n ? (unsigned char)r->body.p[i] : 0;
+    *len = (long)r->body.n;
+    return r->body.p;
 }
 void miu_free(void *res) {
     MiuRes *r = res;

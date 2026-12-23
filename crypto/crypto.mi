@@ -1,0 +1,57 @@
+-- crypto: hashes and message authentication (SHA-256, SHA-1, MD5, HMAC,
+-- PBKDF2), in a self-contained C shim (no OpenSSL needed)
+--
+-- Digests are raw bytes; hex them with encoding.hex or use the *Hex forms.
+--
+--   c = import "crypto/crypto.mi"
+--   c.sha256Hex "abc"           -- "ba7816bf8f01cfea414140de5dae2223..."
+--   c.hmacSha256 key message    -- 32 raw bytes
+--   c.equal tag expected        -- compare secrets in constant time
+--   c.pbkdf2Sha256 password salt 100000 32
+--
+-- SHA-1 and MD5 are broken for collision resistance: use them only to
+-- interoperate with existing formats (checksums, git object ids, ...).
+-- For random keys and salts use world.random.bytes.
+
+_ann ffi ns = values =>
+  ffi.bytes "mic_hash" 3
+  ffi.bytes "mic_hmac" 5
+  ffi.bytes "mic_pbkdf2_sha256" 6
+_c = import' "crypto_ffi.h" ({src = "crypto_ffi.c"; annotate = _ann})
+
+-- The C functions only compute: no effects to keep in order
+_hash :~ [pure]
+_hash algo s = _c.mic_hash algo s (len s)
+_hmac :~ [pure]
+_hmac algo key s = _c.mic_hmac algo key (len key) s (len s)
+
+_hexDigits = "0123456789abcdef"
+_hex s = join "" (map (\i -> _hexByte (default 0 (byteAt s i))) (range 0 (len s)))
+_hexByte b = slice _hexDigits (b / 16) (b / 16 + 1) + slice _hexDigits (b % 16) (b % 16 + 1)
+
+-- Digests (raw bytes): 32, 20 and 16 bytes
+sha256 s = _hash 0 s
+sha1 s = _hash 1 s
+md5 s = _hash 2 s
+
+-- The same as lowercase hex
+sha256Hex s = _hex (sha256 s)
+sha1Hex s = _hex (sha1 s)
+md5Hex s = _hex (md5 s)
+
+-- HMAC (RFC 2104) with a key of any length
+hmacSha256 key s = _hmac 0 key s
+hmacSha1 key s = _hmac 1 key s
+hmacMd5 key s = _hmac 2 key s
+hmacSha256Hex key s = _hex (hmacSha256 key s)
+
+-- PBKDF2-HMAC-SHA256 (RFC 8018): a key of keyLen bytes (at most 1024)
+-- derived from a password; use a random salt (up to 1024 bytes) and a
+-- high iteration count
+pbkdf2Sha256 :~ [pure]
+pbkdf2Sha256 password salt iterations keyLen = _c.mic_pbkdf2_sha256 password (len password) salt (len salt) iterations keyLen
+
+-- 1 when a and b are the same bytes. The time taken depends only on their
+-- lengths, not on where they differ: compare MACs and tokens with this.
+equal :~ [pure]
+equal a b = _c.mic_equal a (len a) b (len b)

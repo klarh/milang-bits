@@ -26,7 +26,9 @@ Sql = {SqlNull; SqlInt v; SqlFloat v; SqlText v; SqlBlob v}
 -- C strings come back as Maybe (Nothing for NULL)
 _s m = default "" m
 
-_c = import' "sqlite_ffi.h" ({src = "sqlite_ffi.c"; flags = "-lsqlite3"})
+_ann ffi ns = values =>
+  ffi.bytes "mis_cell_bytes" 3
+_c = import' "sqlite_ffi.h" ({src = "sqlite_ffi.c"; flags = "-lsqlite3"; annotate = _ann})
 
 -- Open a database file (created if missing); ":memory:" for a private
 -- in-memory one. Ok db or Err msg. The connection is closed when the
@@ -62,9 +64,9 @@ _row st r nc = map (\c -> _cell st r c (_c.mis_cell_type st r c)) (range 0 nc)
 _cell st r c ty = \
   if (ty == 1) (SqlInt (_c.mis_cell_int st r c)) \
   (if (ty == 2) (SqlFloat (_c.mis_cell_double st r c)) \
-  (if (ty == 3) (SqlText (_s (_c.mis_cell_text st r c))) \
+  (if (ty == 3) (SqlText (_blob st r c)) \
   (if (ty == 4) (SqlBlob (_blob st r c)) SqlNull)))
-_blob st r c = join "" (map (\k -> fromByte (_c.mis_cell_byte st r c k)) (range 0 (_c.mis_cell_len st r c)))
+_blob st r c = _c.mis_cell_bytes st r c
 
 -- Bind every parameter (to ?1, ?2, ...); the number that failed
 _bindAll st params = (fold (\acc p -> _bindNext st acc p) ({i = 1; bad = 0}) params).bad

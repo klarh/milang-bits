@@ -42,8 +42,11 @@ long mi_buf_read_i32be(MiBuffer* b);
 long mi_buf_read_i32le(MiBuffer* b);
 long mi_buf_read_u64be(MiBuffer* b);
 long mi_buf_read_u64le(MiBuffer* b);
-char* mi_buf_read_cstring(MiBuffer* b);
-char* mi_buf_read_bytes_str(MiBuffer* b, long n);
+/* Both return a pointer into the buffer with its length (ffi.bytes; milang
+ * copies it): read_cstring up to its NUL or the buffer's end, read_bytes n
+ * bytes (NULs kept) */
+const char* mi_buf_read_cstring(MiBuffer* b, long* len);
+const char* mi_buf_read_bytes(MiBuffer* b, long n, long* len);
 
 long mi_buf_remaining(MiBuffer* b);
 char* mi_buf_to_hex(MiBuffer* b);

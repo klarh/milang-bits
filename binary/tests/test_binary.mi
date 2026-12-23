@@ -83,6 +83,15 @@ main world =
   bin.buf_reset b10
   check "read_bytes" (te.eq (bin.read_bytes b10 2) "Hi") world
 
+  -- bytes with NULs survive a round trip
+  nul = "a" + fromByte 0 + "b" + fromByte 255
+  b12 = bin.buf_from_string nul
+  check "from_string keeps NUL" (te.eq (bin.buf_len b12) 4) world
+  check "read_bytes keeps NUL" (te.eq (bin.read_bytes b12 4 == nul) 1) world
+  b13 = bin.buf_from_string ("ab" + fromByte 0 + "cd")
+  check "cstring stops at NUL" (te.eq (bin.read_cstring b13) "ab") world
+  check "cstring to end" (te.eq (bin.read_cstring b13) "cd") world
+
   -- to_hex
   b11 = bin.buf_new 16
   bin.write_u8 b11 171
