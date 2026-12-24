@@ -1,0 +1,63 @@
+-- parallel: list operations whose work is spread over threads with `par`.
+--   p = import "parallel/parallel.mi"
+--   p.map (\x -> x * x) xs           -- the same list as map, built in parallel
+--   p.reduce (\a b -> a + b) 0 xs    -- the same as fold, for an associative op
+--
+-- Each operation splits its list in halves, works on the halves with `par`,
+-- and recurses until the pieces are small (a "grain"); the pieces are then
+-- done one after the other. The results are exactly those of the
+-- sequential operations: only the order of the work changes. The functions
+-- given must be pure (par refuses effects).
+
+list = import "std/list"
+{take; drop} = list
+
+-- (this module's own map and sortBy hide the sequential ones by those
+-- names, so the pieces use these)
+_seqMap f xs = reverse (fold (\acc x -> Cons (f x) acc) [] xs)
+
+-- How many pieces a list is cut into by default: enough to keep every
+-- thread busy, few enough that the splitting costs little.
+_pieces = 64
+
+_grainFor n = if (n / _pieces < 1) 1 (n / _pieces)
+
+-- map f xs, in pieces of at least `grain` elements
+mapN grain f xs = _mapN grain f xs (len xs)
+_mapN grain f xs n = if (n <= grain) (_seqMap f xs) (_mapHalves grain f xs n (n / 2))
+_mapHalves grain f xs n h =
+  halves = par (_mapN grain f (take h xs) h) (_mapN grain f (drop h xs) (n - h))
+  concat halves._0 halves._1
+
+-- map f xs, with its elements computed in parallel
+map f xs = mapN (_grainFor (len xs)) f xs
+
+-- fold op z xs, for an associative op with identity z: pieces are folded
+-- in parallel and the results combined with op (in order)
+reduceN grain op z xs = _reduceN grain op z xs (len xs)
+_reduceN grain op z xs n = if (n <= grain) (fold op z xs) (_reduceHalves grain op z xs n (n / 2))
+_reduceHalves grain op z xs n h =
+  halves = par (_reduceN grain op z (take h xs) h) (_reduceN grain op z (drop h xs) (n - h))
+  op halves._0 halves._1
+
+reduce op z xs = reduceN (_grainFor (len xs)) op z xs
+
+-- reduce op z (_seqMap f xs), without building the mapped list
+mapReduce f op z xs = reduceN (_grainFor (len xs)) (\acc x -> op acc x) z (_seqMap f xs)
+
+-- sortBy cmp xs (cmp a b: negative, 0 or positive), sorting the halves in
+-- parallel; stable, like std/list's sortBy
+sortBy cmp xs = _sortN (_grainFor (len xs)) cmp xs (len xs)
+_sortN grain cmp xs n = if (n <= grain) (list.sortBy cmp xs) (_sortHalves grain cmp xs n (n / 2))
+_sortHalves grain cmp xs n h =
+  halves = par (_sortN grain cmp (take h xs) h) (_sortN grain cmp (drop h xs) (n - h))
+  _merge cmp halves._0 halves._1 []
+
+-- the two sorted lists merged (the left one's element first when equal)
+_merge cmp xs ys acc = xs -> Nil = _revOnto acc ys; Cons = _merge2 cmp xs ys acc
+_merge2 cmp xs ys acc = ys ->
+  Nil = _revOnto acc xs
+  Cons = if (cmp ys.head xs.head < 0) (_merge cmp xs ys.tail (Cons ys.head acc)) (_merge cmp xs.tail ys (Cons xs.head acc))
+_revOnto acc rest = acc -> Nil = rest; Cons = _revOnto acc.tail (Cons acc.head rest)
+
+sort xs = sortBy (\a b -> if (a < b) (0 - 1) (if (a == b) 0 1)) xs

@@ -84,6 +84,7 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 | **[math](math/)** | Integer helpers: `clamp`, `sign`, `isEven`, `isOdd`, `factorial`, `gcd`, `lcm`. (Floating-point functions such as `sqrt`, `sin` and `log` are in milang's `std/math`.) |
 | **[vector](vector/)** | 2D and 3D vectors as `(x = …; y = …)` / `(x = …; y = …; z = …)` records (`add2`, `dot3`, `cross`, `length`, `normalize`, `rotate`, `rotateAxis`, `lerp2`, `project2`, `reflect3`, ...). For n-dimensional vectors and matrices see ndarray. |
 | **[random](random/)** | A pure, splittable pseudo-random generator (mulberry32): `seed`, `fromWorld`, `next`, `int`, `float`, `floatIn`, `bool`, `chance`, `split`, `replicate`, `ints`, `pick`, `shuffle`, `sample`, `weighted`. Each returns `(val = …; rng = …)`. |
+| **[parallel](parallel/)** | List operations spread over threads with `par`: `map`, `reduce`, `mapReduce`, `sort`, `sortBy` (and `mapN`/`reduceN` with an explicit piece size). Same results as the sequential versions; the functions given must be pure. |
 | **[lists](lists/)** | List helpers beyond the prelude and `std/list`: `find`, `findIndex`, `takeWhile`, `dropWhile`, `span` (a tuple), `intersperse`, `zipWith`, `count`, `sumBy`, `chunks`, `windows`, `dedup`. |
 | **[function](function/)** | Small combinators: `id`, `const`, `flip`, `on` (compare by a projection), `curry`/`uncurry` over tuples. |
 | **[result](result/)** | Working with `Result` values: `andThen`, `map`, `mapErr`, `withDefault`, `orElse`, `collect`, `partition`, `isOk`/`isErr`, `fromMaybe`, `toMaybe`. |

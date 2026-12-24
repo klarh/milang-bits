@@ -1,0 +1,23 @@
+p = import "../parallel.mi"
+{sortBy; sort} = import "std/list"
+
+-- runtime-sized, so the work happens when the program runs
+main world =
+  out = world.io.println
+  n = len world.argv * 5000
+  xs = map (\i -> (i * 7919) % 1000) (range 0 n)
+  sq = \x -> x * x
+  out (p.map sq xs == map sq xs)
+  out (p.mapN 7 sq xs == map sq xs)
+  out (p.reduce (\a b -> a + b) 0 xs == fold (\a b -> a + b) 0 xs)
+  out (p.reduce (\a b -> a + b) 0 xs)
+  out (p.mapReduce sq (\a b -> a + b) 0 xs == fold (\a b -> a + sq b) 0 xs)
+  out (p.sort xs == sort xs)
+  -- stable: equal keys keep their order
+  pairs = map (\i -> (i % 10, i)) (range 0 n)
+  byKey = \a b -> a._0 - b._0
+  out (p.sortBy byKey pairs == sortBy byKey pairs)
+  -- small and empty lists
+  out [p.map sq [], p.sort [3, 1, 2], p.reduce (\a b -> a + b) 0 []]
+  out (p.map sq [1, 2, 3])
+  0
