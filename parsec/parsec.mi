@@ -3,117 +3,118 @@
 -- A parser is a function: input -> pos -> result
 -- Results: (ok = 1; val = matched; pos = newPos)
 --       or (ok = 0; err = message; pos = pos)
+{push} = import "std/list"
 
 -- Result constructors
-ok_r val pos = (ok = 1; val = val; err = ""; pos = pos)
-err_r msg pos = (ok = 0; val = ""; err = msg; pos = pos)
+okR val pos = (ok = 1; val = val; err = ""; pos = pos)
+errR msg pos = (ok = 0; val = ""; err = msg; pos = pos)
 
 -- Run a parser on input from position 0
 run p input = p input 0
 
 -- Match a specific character
-char_match c input pos = if (slice input pos (pos + 1) == c) (ok_r c (pos + 1)) (err_r ("expected '" + c + "'") pos)
-char c input pos = if (pos < len input) (char_match c input pos) (err_r "unexpected end of input" pos)
+charMatch c input pos = if (slice input pos (pos + 1) == c) (okR c (pos + 1)) (errR ("expected '" + c + "'") pos)
+char c input pos = if (pos < len input) (charMatch c input pos) (errR "unexpected end of input" pos)
 
 -- Match any single character
-any_char input pos = if (pos < len input) (ok_r (slice input pos (pos + 1)) (pos + 1)) (err_r "unexpected end of input" pos)
+anyChar input pos = if (pos < len input) (okR (slice input pos (pos + 1)) (pos + 1)) (errR "unexpected end of input" pos)
 
 -- Match any char from a set
-one_of_match chars input pos = if (indexOf chars (slice input pos (pos + 1)) >= 0) (ok_r (slice input pos (pos + 1)) (pos + 1)) (err_r ("expected one of '" + chars + "'") pos)
-one_of chars input pos = if (pos < len input) (one_of_match chars input pos) (err_r "unexpected end of input" pos)
+oneOfMatch chars input pos = if (indexOf chars (slice input pos (pos + 1)) >= 0) (okR (slice input pos (pos + 1)) (pos + 1)) (errR ("expected one of '" + chars + "'") pos)
+oneOf chars input pos = if (pos < len input) (oneOfMatch chars input pos) (errR "unexpected end of input" pos)
 
 -- Match any char NOT in a set
-none_of_match chars input pos = if (indexOf chars (slice input pos (pos + 1)) < 0) (ok_r (slice input pos (pos + 1)) (pos + 1)) (err_r ("unexpected char") pos)
-none_of chars input pos = if (pos < len input) (none_of_match chars input pos) (err_r "unexpected end of input" pos)
+noneOfMatch chars input pos = if (indexOf chars (slice input pos (pos + 1)) < 0) (okR (slice input pos (pos + 1)) (pos + 1)) (errR ("unexpected char") pos)
+noneOf chars input pos = if (pos < len input) (noneOfMatch chars input pos) (errR "unexpected end of input" pos)
 
 -- Match exact string
-string_match s input pos = if (slice input pos (pos + len s) == s) (ok_r s (pos + len s)) (err_r ("expected '" + s + "'") pos)
-string s input pos = if (pos + len s <= len input) (string_match s input pos) (err_r ("expected '" + s + "'") pos)
+stringMatch s input pos = if (slice input pos (pos + len s) == s) (okR s (pos + len s)) (errR ("expected '" + s + "'") pos)
+string s input pos = if (pos + len s <= len input) (stringMatch s input pos) (errR ("expected '" + s + "'") pos)
 
 -- Transform parser result value
-pmap f p input pos = pmap_apply f (p input pos)
-pmap_apply f r = if (r.ok == 1) (ok_r (f r.val) r.pos) (r)
+pmap f p input pos = pmapApply f (p input pos)
+pmapApply f r = if (r.ok == 1) (okR (f r.val) r.pos) (r)
 
 -- Sequence two parsers, return pair [a, b]
-seq2 pa pb input pos = seq_first (pa input pos) pb input
-seq_first ra pb input = if (ra.ok == 1) (seq_second ra (pb input ra.pos)) (ra)
-seq_second ra rb = if (rb.ok == 1) (ok_r [ra.val, rb.val] rb.pos) (rb)
+seq2 pa pb input pos = seqFirst (pa input pos) pb input
+seqFirst ra pb input = if (ra.ok == 1) (seqSecond ra (pb input ra.pos)) (ra)
+seqSecond ra rb = if (rb.ok == 1) (okR [ra.val, rb.val] rb.pos) (rb)
 
 -- Keep left result
-keep_left pa pb input pos = keep_l (pa input pos) pb input
-keep_l ra pb input = if (ra.ok == 1) (keep_l2 ra (pb input ra.pos)) (ra)
-keep_l2 ra rb = if (rb.ok == 1) (ok_r ra.val rb.pos) (rb)
+keepLeft pa pb input pos = keepL (pa input pos) pb input
+keepL ra pb input = if (ra.ok == 1) (keepL2 ra (pb input ra.pos)) (ra)
+keepL2 ra rb = if (rb.ok == 1) (okR ra.val rb.pos) (rb)
 
 -- Keep right result
-keep_right pa pb input pos = keep_r (pa input pos) pb input
-keep_r ra pb input = if (ra.ok == 1) (pb input ra.pos) (ra)
+keepRight pa pb input pos = keepR (pa input pos) pb input
+keepR ra pb input = if (ra.ok == 1) (pb input ra.pos) (ra)
 
 -- Alternative: try first parser, on fail try second
-alt pa pb input pos = alt_try (pa input pos) pb input pos
-alt_try ra pb input pos = if (ra.ok == 1) (ra) (pb input pos)
+alt pa pb input pos = altTry (pa input pos) pb input pos
+altTry ra pb input pos = if (ra.ok == 1) (ra) (pb input pos)
 
 -- Choice: try parsers in order
-choice_step acc p input pos = if (acc.ok == 1) (acc) (p input pos)
-choice ps input pos = fold (\acc p -> choice_step acc p input pos) (err_r "no alternatives" pos) ps
+choiceStep acc p input pos = if (acc.ok == 1) (acc) (p input pos)
+choice ps input pos = fold (\acc p -> choiceStep acc p input pos) (errR "no alternatives" pos) ps
 
 -- Zero or more (fold-based)
-many_step p input acc = if (acc.done == 1) (acc) (many_try (p input acc.pos) acc)
-many_try r acc = if (r.ok == 1) (done = 0; items = push acc.items r.val; pos = r.pos) (done = 1; items = acc.items; pos = acc.pos)
-many p input pos = many_finish (fold (\acc idx -> many_step p input acc) (done = 0; items = []; pos = pos) (range 0 (len input)))
-many_finish acc = ok_r acc.items acc.pos
+manyStep p input acc = if (acc.done == 1) (acc) (manyTry (p input acc.pos) acc)
+manyTry r acc = if (r.ok == 1) (done = 0; items = push acc.items r.val; pos = r.pos) (done = 1; items = acc.items; pos = acc.pos)
+many p input pos = manyFinish (fold (\acc idx -> manyStep p input acc) (done = 0; items = []; pos = pos) (range 0 (len input)))
+manyFinish acc = okR acc.items acc.pos
 
 -- One or more (fold-based)
-many1 p input pos = many1_check (p input pos) p input
-many1_check r p input = if (r.ok == 1) (many1_rest r p input) (r)
-many1_rest r p input = many1_finish (fold (\acc idx -> many_step p input acc) (done = 0; items = [r.val]; pos = r.pos) (range 0 (len input)))
-many1_finish acc = ok_r acc.items acc.pos
+many1 p input pos = many1Check (p input pos) p input
+many1Check r p input = if (r.ok == 1) (many1Rest r p input) (r)
+many1Rest r p input = many1Finish (fold (\acc idx -> manyStep p input acc) (done = 0; items = [r.val]; pos = r.pos) (range 0 (len input)))
+many1Finish acc = okR acc.items acc.pos
 
 -- Between: opening, content, closing — keep content
 between open close content input pos = between1 (open input pos) close content input
 between1 ro close content input = if (ro.ok == 1) (between2 (content input ro.pos) close input) (ro)
 between2 rc close input = if (rc.ok == 1) (between3 rc (close input rc.pos)) (rc)
-between3 rc rcl = if (rcl.ok == 1) (ok_r rc.val rcl.pos) (rcl)
+between3 rc rcl = if (rcl.ok == 1) (okR rc.val rcl.pos) (rcl)
 
 -- Sep by
-sep_step sep p input acc = if (acc.done == 1) (acc) (sep_try (sep input acc.pos) p input acc)
-sep_try sr p input acc = if (sr.ok == 1) (sep_item (p input sr.pos) acc) (done = 1; items = acc.items; pos = acc.pos)
-sep_item r acc = if (r.ok == 1) (done = 0; items = push acc.items r.val; pos = r.pos) (done = 1; items = acc.items; pos = acc.pos)
+sepStep sep p input acc = if (acc.done == 1) (acc) (sepTry (sep input acc.pos) p input acc)
+sepTry sr p input acc = if (sr.ok == 1) (sepItem (p input sr.pos) acc) (done = 1; items = acc.items; pos = acc.pos)
+sepItem r acc = if (r.ok == 1) (done = 0; items = push acc.items r.val; pos = r.pos) (done = 1; items = acc.items; pos = acc.pos)
 
-sep_by1 sep p input pos = sep_check (p input pos) sep p input
-sep_check r sep p input = if (r.ok == 1) (sep_rest r sep p input) (r)
-sep_rest r sep p input = sep_finish (fold (\acc idx -> sep_step sep p input acc) (done = 0; items = [r.val]; pos = r.pos) (range 0 (len input)))
-sep_finish acc = ok_r acc.items acc.pos
+sepBy1 sep p input pos = sepCheck (p input pos) sep p input
+sepCheck r sep p input = if (r.ok == 1) (sepRest r sep p input) (r)
+sepRest r sep p input = sepFinish (fold (\acc idx -> sepStep sep p input acc) (done = 0; items = [r.val]; pos = r.pos) (range 0 (len input)))
+sepFinish acc = okR acc.items acc.pos
 
-sep_by sep p input pos = alt (sep_by1 sep p) (\inp ps -> ok_r [] ps) input pos
+sepBy sep p input pos = alt (sepBy1 sep p) (\inp ps -> okR [] ps) input pos
 
 -- Optional
-optional def p input pos = opt_try (p input pos) def
-opt_try r def = if (r.ok == 1) (r) (ok_r def r.pos)
+optional def p input pos = optTry (p input pos) def
+optTry r def = if (r.ok == 1) (r) (okR def r.pos)
 
 -- End of input
-eof input pos = if (pos >= len input) (ok_r "" pos) (err_r "expected end of input" pos)
+eof input pos = if (pos >= len input) (okR "" pos) (errR "expected end of input" pos)
 
 -- Skip
-skip p input pos = skip_apply (p input pos)
-skip_apply r = if (r.ok == 1) (ok_r "" r.pos) (r)
+skip p input pos = skipApply (p input pos)
+skipApply r = if (r.ok == 1) (okR "" r.pos) (r)
 
 -- Label
-label msg p input pos = label_apply msg (p input pos)
-label_apply msg r = if (r.ok == 1) (r) (err_r msg r.pos)
+label msg p input pos = labelApply msg (p input pos)
+labelApply msg r = if (r.ok == 1) (r) (errR msg r.pos)
 
 -- Chainl1: left-associative binary operator chain
-chain_step op p input acc = if (acc.done == 1) (acc) (chain_op (op input acc.pos) p input acc)
-chain_op opr p input acc = if (opr.ok == 1) (chain_val opr (p input opr.pos) acc) (done = 1; val = acc.val; pos = acc.pos)
-chain_val opr vr acc = if (vr.ok == 1) (done = 0; val = opr.val acc.val vr.val; pos = vr.pos) (done = 1; val = acc.val; pos = acc.pos)
+chainStep op p input acc = if (acc.done == 1) (acc) (chainOp (op input acc.pos) p input acc)
+chainOp opr p input acc = if (opr.ok == 1) (chainVal opr (p input opr.pos) acc) (done = 1; val = acc.val; pos = acc.pos)
+chainVal opr vr acc = if (vr.ok == 1) (done = 0; val = opr.val acc.val vr.val; pos = vr.pos) (done = 1; val = acc.val; pos = acc.pos)
 
-chainl1 p op input pos = chainl1_first (p input pos) op p input
-chainl1_first r op p input = if (r.ok == 1) (chainl1_rest r op p input) (r)
-chainl1_rest r op p input = chainl1_fin (fold (\acc idx -> chain_step op p input acc) (done = 0; val = r.val; pos = r.pos) (range 0 (len input)))
-chainl1_fin acc = ok_r acc.val acc.pos
+chainl1 p op input pos = chainl1First (p input pos) op p input
+chainl1First r op p input = if (r.ok == 1) (chainl1Rest r op p input) (r)
+chainl1Rest r op p input = chainl1Fin (fold (\acc idx -> chainStep op p input acc) (done = 0; val = r.val; pos = r.pos) (range 0 (len input)))
+chainl1Fin acc = okR acc.val acc.pos
 
 -- Convenience: match a single digit
-digit input pos = one_of "0123456789" input pos
-letter input pos = one_of "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" input pos
-lower input pos = one_of "abcdefghijklmnopqrstuvwxyz" input pos
-upper input pos = one_of "ABCDEFGHIJKLMNOPQRSTUVWXYZ" input pos
-space input pos = one_of " \n" input pos
+digit input pos = oneOf "0123456789" input pos
+letter input pos = oneOf "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" input pos
+lower input pos = oneOf "abcdefghijklmnopqrstuvwxyz" input pos
+upper input pos = oneOf "ABCDEFGHIJKLMNOPQRSTUVWXYZ" input pos
+space input pos = oneOf " \n" input pos

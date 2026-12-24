@@ -6,14 +6,14 @@ spec = [
   ap.opt  "o" "output"  "output file" "a.out"
 ]
 
-handle_ok result world = \
+handleOk result world = \
   if (result.options.verbose == 1) \
     (world.io.println "verbose mode on") \
     (0)
 
 main world =
-  world.io.println (ap.help_text "myapp" "example app" spec)
+  world.io.println (ap.helpText "myapp" "example app" spec)
   world.io.println ""
-  result = ap.parse_world spec world
+  result = ap.parseWorld spec world
   world.io.println (toString result)
   0

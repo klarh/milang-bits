@@ -1,43 +1,43 @@
 -- Benchmark: Merge sort on 5000 pseudo-random integers
 -- Avoids list reconstruction in merge by passing full lists
 
-sort_rng s = (s * 1103515245 + 12345) % 2147483648
+sortRng s = (s * 1103515245 + 12345) % 2147483648
 
-gen_data n s acc = if (n <= 0) acc \
-  (gen_data (n - 1) (sort_rng s) (concat [s % 10000] acc))
+genData n s acc = if (n <= 0) acc \
+  (genData (n - 1) (sortRng s) (concat [s % 10000] acc))
 
-mk_pair a b = (fst = a; snd = b)
+mkPair a b = (fst = a; snd = b)
 
 empty xs = default (0 - 1) (head xs) < 0
 hd xs = default 0 (head xs)
 tl xs = default [] (tail xs)
 
 -- Split: alternating elements into two lists (O(1) cons)
-split xs = split_go xs [] []
-split_go xs a b = if (empty xs) (mk_pair a b) \
-  (split_go (tl xs) b (concat [hd xs] a))
+split xs = splitGo xs [] []
+splitGo xs a b = if (empty xs) (mkPair a b) \
+  (splitGo (tl xs) b (concat [hd xs] a))
 
 -- Reverse a list (tail-recursive)
 rev xs acc = if (empty xs) acc \
   (rev (tl xs) (concat [hd xs] acc))
 
 -- Reverse-concat without closures
-rev_cat xs acc = if (empty xs) acc \
-  (rev_cat (tl xs) (concat [hd xs] acc))
+revCat xs acc = if (empty xs) acc \
+  (revCat (tl xs) (concat [hd xs] acc))
 
 -- Merge: pass full lists, destructure only at comparison point
-merge xs ys = rev (merge_acc xs ys []) []
-merge_acc xs ys acc = if (empty xs) (rev_cat ys acc) \
-  (if (empty ys) (rev_cat xs acc) \
+merge xs ys = rev (mergeAcc xs ys []) []
+mergeAcc xs ys acc = if (empty xs) (revCat ys acc) \
+  (if (empty ys) (revCat xs acc) \
     (if (hd xs <= hd ys) \
-      (merge_acc (tl xs) ys (concat [hd xs] acc)) \
-      (merge_acc xs (tl ys) (concat [hd ys] acc))))
+      (mergeAcc (tl xs) ys (concat [hd xs] acc)) \
+      (mergeAcc xs (tl ys) (concat [hd ys] acc))))
 
 -- Merge sort
 msort xs = if (empty xs) xs \
   (if (empty (tl xs)) xs \
-    (msort_split (split xs)))
-msort_split p = merge (msort p.fst) (msort p.snd)
+    (msortSplit (split xs)))
+msortSplit p = merge (msort p.fst) (msort p.snd)
 
 main world = world.io.println (toString \
-  (fold (\a x -> a + x) 0 (msort (gen_data 5000 42 []))))
+  (fold (\a x -> a + x) 0 (msort (genData 5000 42 []))))

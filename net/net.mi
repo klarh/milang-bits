@@ -22,6 +22,7 @@
 --
 -- C calls are outside milang's capability model: code that can import this
 -- module can use the network. See --no-ffi / --no-remote-ffi.
+{drop} = import "std/list"
 
 _ann ffi ns = values =>
   ffi.bytes "min_recv" 2 |> ffi.param 3 "int64"

@@ -11,25 +11,25 @@ main world =
   check "interp none" (f.interpolate "no placeholders" []) "no placeholders" world
   check "interp multi" (f.interpolate "{} + {} = {}" [toString 1, toString 2, toString 3]) "1 + 2 = 3" world
   -- padding
-  check "pad_left" (f.pad_left "42" 5 "0") "00042" world
-  check "pad_left noop" (f.pad_left "hello" 3 "0") "hello" world
-  check "pad_right" (f.pad_right "hi" 5 ".") "hi..." world
+  check "pad_left" (f.padLeft "42" 5 "0") "00042" world
+  check "pad_left noop" (f.padLeft "hello" 3 "0") "hello" world
+  check "pad_right" (f.padRight "hi" 5 ".") "hi..." world
   check "center" (f.center "x" 5 "-") "--x--" world
-  check "pad_int" (f.pad_int 7 3) "007" world
-  -- replace_first
-  check "replace_first" (f.replace_first "ab" "X" "ababab") "Xabab" world
-  check "replace_first miss" (f.replace_first "zz" "X" "abc") "abc" world
-  -- join_with (all strings)
-  check "join_with" (f.join_with ", " [toString 1, toString 2, toString 3]) "1, 2, 3" world
+  check "pad_int" (f.padInt 7 3) "007" world
+  -- replaceFirst
+  check "replace_first" (f.replaceFirst "ab" "X" "ababab") "Xabab" world
+  check "replace_first miss" (f.replaceFirst "zz" "X" "abc") "abc" world
+  -- joinWith (all strings)
+  check "join_with" (f.joinWith ", " [toString 1, toString 2, toString 3]) "1, 2, 3" world
   -- surround / quote / parens / brackets / braces
   check "quote" (f.quote "hello") "\"hello\"" world
   check "parens" (f.parens "x") "(x)" world
   check "brackets" (f.brackets "x") "[x]" world
   check "braces" (f.braces "x") "{x}" world
   check "surround" (f.surround "<" ">" "tag") "<tag>" world
-  -- str_repeat
-  check "str_repeat" (f.str_repeat "ab" 3) "ababab" world
-  check "str_repeat 0" (f.str_repeat "x" 0) "" world
+  -- strRepeat
+  check "str_repeat" (f.strRepeat "ab" 3) "ababab" world
+  check "str_repeat 0" (f.strRepeat "x" 0) "" world
   -- indent
   check "indent" (f.indent 2 "a\nb") "  a\n  b" world
   0

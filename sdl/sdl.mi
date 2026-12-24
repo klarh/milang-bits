@@ -33,25 +33,25 @@ sdl = import' "/usr/include/SDL2/SDL_ttf.h" ((
 ))
 
 -- Event types (auto-extracted from SDL2 enums)
-evt_quit = sdl.SDL_QUIT
-evt_keydown = sdl.SDL_KEYDOWN
-evt_keyup = sdl.SDL_KEYUP
-evt_mousemotion = sdl.SDL_MOUSEMOTION
-evt_mousedown = sdl.SDL_MOUSEBUTTONDOWN
-evt_mouseup = sdl.SDL_MOUSEBUTTONUP
+evtQuit = sdl.SDL_QUIT
+evtKeydown = sdl.SDL_KEYDOWN
+evtKeyup = sdl.SDL_KEYUP
+evtMousemotion = sdl.SDL_MOUSEMOTION
+evtMousedown = sdl.SDL_MOUSEBUTTONDOWN
+evtMouseup = sdl.SDL_MOUSEBUTTONUP
 
 -- Key constants (all auto-extracted from SDL2 headers)
-key_escape = sdl.SDLK_ESCAPE
-key_space = sdl.SDLK_SPACE
-key_return = sdl.SDLK_RETURN
-key_up = sdl.SDLK_UP
-key_down = sdl.SDLK_DOWN
-key_left = sdl.SDLK_LEFT
-key_right = sdl.SDLK_RIGHT
-key_a = sdl.SDLK_a
-key_d = sdl.SDLK_d
-key_s = sdl.SDLK_s
-key_w = sdl.SDLK_w
+keyEscape = sdl.SDLK_ESCAPE
+keySpace = sdl.SDLK_SPACE
+keyReturn = sdl.SDLK_RETURN
+keyUp = sdl.SDLK_UP
+keyDown = sdl.SDLK_DOWN
+keyLeft = sdl.SDLK_LEFT
+keyRight = sdl.SDLK_RIGHT
+keyA = sdl.SDLK_a
+keyD = sdl.SDLK_d
+keyS = sdl.SDLK_s
+keyW = sdl.SDLK_w
 
 -- Color constructors
 color r g b a = (r = r; g = g; b = b; a = a)
@@ -90,24 +90,24 @@ clear ctx c = r
 
 present ctx = sdl.SDL_RenderPresent ctx.renderer
 
-draw_rect ctx r c = result
+drawRect ctx r c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderDrawRect ctx.renderer r
 
-fill_rect ctx r c = result
+fillRect ctx r c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderFillRect ctx.renderer r
 
-draw_line ctx x1 y1 x2 y2 c = result
+drawLine ctx x1 y1 x2 y2 c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderDrawLine ctx.renderer x1 y1 x2 y2
 
-draw_point ctx x y c = result
+drawPoint ctx x y c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderDrawPoint ctx.renderer x y
 
 -- Events
-next_event ctx = ev
+nextEvent ctx = ev
   has = sdl.SDL_PollEvent ctx.event
   etype = if (has == 0) 0 (sdl.SDL_Event_type ctx.event)
   ekey = if (etype == sdl.SDL_KEYDOWN) (sdl.SDL_Event_key_keysym_sym ctx.event) (if (etype == sdl.SDL_KEYUP) (sdl.SDL_Event_key_keysym_sym ctx.event) 0)
@@ -115,30 +115,30 @@ next_event ctx = ev
   emy = if (etype == sdl.SDL_MOUSEMOTION) (sdl.SDL_Event_motion_y ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONDOWN) (sdl.SDL_Event_button_y ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_y ctx.event) 0))
   ev = (type = etype; key = ekey; mx = emx; my = emy)
 
-poll_event ctx = sdl.SDL_PollEvent ctx.event
-event_type ctx = sdl.SDL_Event_type ctx.event
-event_key ctx = sdl.SDL_Event_key_keysym_sym ctx.event
-mouse_x ctx = sdl.SDL_Event_motion_x ctx.event
-mouse_y ctx = sdl.SDL_Event_motion_y ctx.event
+pollEvent ctx = sdl.SDL_PollEvent ctx.event
+eventType ctx = sdl.SDL_Event_type ctx.event
+eventKey ctx = sdl.SDL_Event_key_keysym_sym ctx.event
+mouseX ctx = sdl.SDL_Event_motion_x ctx.event
+mouseY ctx = sdl.SDL_Event_motion_y ctx.event
 
 -- Text rendering
-font_paths = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf"]
+fontPaths = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf"]
 
-load_font size = find_font font_paths size
+loadFont size = findFont fontPaths size
 
-find_font paths size = paths ->
+findFont paths size = paths ->
   Nil = 0
-  Cons path rest = try_font path rest size
+  Cons path rest = tryFont path rest size
 
 -- Pointer null check (FFI pointers are now Maybe: Nothing=null, Just=valid)
-ptr_is_null p = p == Nothing
+ptrIsNull p = p == Nothing
 
-try_font path rest size = result
+tryFont path rest size = result
   f = sdl.TTF_OpenFont path size
-  result = if (ptr_is_null f) (find_font rest size) f.val
+  result = if (ptrIsNull f) (findFont rest size) f.val
 
-draw_text ctx text x y size c = r
-  font = load_font size
+drawText ctx text x y size c = r
+  font = loadFont size
   sc = (r = c.r; g = c.g; b = c.b; a = c.a)
   surf = (sdl.TTF_RenderText_Blended font text sc).val
   tex = sdl.SDL_CreateTextureFromSurface ctx.renderer surf
@@ -155,10 +155,10 @@ delay ms = sdl.SDL_Delay ms
 ticks = sdl.SDL_GetTicks 0
 
 -- Window control
-set_title ctx title = sdl.SDL_SetWindowTitle ctx.window title
+setTitle ctx title = sdl.SDL_SetWindowTitle ctx.window title
 
 -- Canvas (render-to-texture for persistent drawing)
-create_canvas ctx w h = gc_manage (sdl.SDL_CreateTexture ctx.renderer sdl.SDL_PIXELFORMAT_RGBA8888 sdl.SDL_TEXTUREACCESS_TARGET w h).val sdl.SDL_DestroyTexture
-canvas_target ctx canvas = sdl.SDL_SetRenderTarget ctx.renderer canvas
-screen_target ctx = sdl.SDL_SetRenderTarget ctx.renderer 0
-draw_canvas ctx canvas = sdl.SDL_RenderCopy ctx.renderer canvas Nothing Nothing
+createCanvas ctx w h = gc_manage (sdl.SDL_CreateTexture ctx.renderer sdl.SDL_PIXELFORMAT_RGBA8888 sdl.SDL_TEXTUREACCESS_TARGET w h).val sdl.SDL_DestroyTexture
+canvasTarget ctx canvas = sdl.SDL_SetRenderTarget ctx.renderer canvas
+screenTarget ctx = sdl.SDL_SetRenderTarget ctx.renderer 0
+drawCanvas ctx canvas = sdl.SDL_RenderCopy ctx.renderer canvas Nothing Nothing

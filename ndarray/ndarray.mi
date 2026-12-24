@@ -15,6 +15,7 @@
 --
 -- Arrays are values from C (typeOf gives "Pointer", pointerType "Nd"); use
 -- toList, toRows or show to see them. Axes are numbered from 0.
+{drop} = import "std/list"
 
 _c = import' "ndarray_ffi.h" (src = "ndarray_ffi.c"; flags = "-lm"; annotate = _ann)
 _ann ffi ns = values =>

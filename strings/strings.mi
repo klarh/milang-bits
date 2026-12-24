@@ -1,66 +1,42 @@
--- strings: extended string utilities for milang
+-- strings: string helpers beyond the builtins and std/string
 --
--- Complements the prelude's built-in string functions (split, trim,
--- toUpper, toLower, replace, indexOf, slice, charAt, startsWith,
--- endsWith, words, lines, unwords, unlines).
+--   s = import "strings/strings.mi"
+--   s.padLeft 5 "0" "42"            -- "00042"
+--   s.snakeToCamel "pad_left"       -- "padLeft"
 
 {words; unwords} = import "std/string"
 
--- repeat a string n times
-str_repeat s n = fold (\acc x -> acc + s) "" (range 0 n)
 
--- pad left/right/center to width with padding string
-pad_left s width ch = if ((len s) >= width) (s) (str_repeat ch (width - (len s)) + s)
-pad_right s width ch = if ((len s) >= width) (s) (s + str_repeat ch (width - (len s)))
-center s width ch = if ((len s) >= width) (s) \
-  (str_repeat ch ((width - (len s)) / 2) + s + str_repeat ch (width - (len s) - ((width - (len s)) / 2)))
+-- s repeated n times
+repeat s n = join "" (map (\_ -> s) (range 0 n))
+repeat :: Str : Num : Str
 
--- count occurrences of substring
-count s sub = if ((len sub) == 0) (0) (len (split s sub) - 1)
+-- s padded on the left / right / both sides with fill to width (bytes)
+padLeft width fill s = repeat fill (width - len s) + s
+padRight width fill s = s + repeat fill (width - len s)
+center width fill s = repeat fill ((width - len s) / 2) + s + repeat fill (width - len s - (width - len s) / 2)
 
--- predicates
-is_empty s = (len s) == 0
-is_blank s = (len (trim s)) == 0
+-- How many times sub occurs in s (without overlapping)
+occurrences sub s = if (len sub == 0) 0 (len (split s sub) - 1)
 
--- Character classification (single-char strings, lexicographic comparison)
-is_digit ch = if ((len ch) /= 1) (0) (if (ch >= "0") (if (ch <= "9") (1) (0)) (0))
-is_upper ch = if ((len ch) /= 1) (0) (if (ch >= "A") (if (ch <= "Z") (1) (0)) (0))
-is_lower ch = if ((len ch) /= 1) (0) (if (ch >= "a") (if (ch <= "z") (1) (0)) (0))
-is_alpha ch = if (is_upper ch) (1) (is_lower ch)
-is_alnum ch = if (is_alpha ch) (1) (is_digit ch)
-is_space ch = if (ch == " ") (1) (if (ch == "\t") (1) (if (ch == "\n") (1) (0)))
+-- Whether s is empty or only whitespace
+isBlank s = len (trim s) == 0
 
--- Convert string to list of single-char strings
-chars s = map (\i -> slice s i (i + 1)) (range 0 (len s))
+-- Character classes of a one-character string (ASCII)
+isDigit c = _isClass c 48 57
+isUpper c = _isClass c 65 90
+isLower c = _isClass c 97 122
+isAlpha c = isUpper c || isLower c
+isAlnum c = isAlpha c || isDigit c
+isSpace c = c == " " || c == "\t" || c == "\n" || c == "\r"
+_isClass c lo hi = len c == 1 && default 0 (byteAt c 0) >= lo && default 0 (byteAt c 0) <= hi
 
--- String predicates (all chars satisfy classifier)
-all_digits s = if (is_empty s) (0) (all is_digit (chars s))
-all_alpha s = if (is_empty s) (0) (all is_alpha (chars s))
-all_alnum s = if (is_empty s) (0) (all is_alnum (chars s))
+-- The first letter upper case; every word's first letter upper case
+capitalize s = toUpper (slice s 0 1) + slice s 1 (len s)
+titleCase s = unwords (map capitalize (words s))
 
--- Reverse a string (chunked: O(n*c) instead of O(n²) for large strings)
-str_reverse s = if (strlen s <= 64) (sr_small s) (sr_chunked s 64)
-  sr_small s = fold (\acc i -> slice s i (i + 1) + acc) "" (range 0 (strlen s))
-  sr_chunked s c = join "" (reverse (map (\i -> sr_small (slice s i (sr_min (i + c) (strlen s)))) (sr_range 0 (strlen s) c)))
-  sr_min a b = if (a < b) a b
-  sr_range st sp step = if (st >= sp) ([]) (concat [st] (sr_range (st + step) sp step))
-
--- Take/drop for strings
-str_take n s = slice s 0 n
-str_drop n s = slice s n (len s)
-
--- Capitalize first letter
-capitalize s = if (is_empty s) ("") (toUpper (str_take 1 s) + str_drop 1 s)
-
--- Title case (capitalize each word)
-title_case s = unwords (map capitalize (words s))
-
--- snake_case to camelCase
-snake_to_camel s = fold (\acc w -> if (acc == "") (w) (acc + capitalize w)) "" (split s "_")
-
--- camelCase to snake_case
-camel_step acc ch = \
-  if (is_upper ch) \
-    (if (acc == "") (toLower ch) (acc + "_" + toLower ch)) \
-    (acc + ch)
-camel_to_snake s = fold camel_step "" (chars s)
+-- snake_case to camelCase and back
+snakeToCamel s = _snakeToCamel (split s "_")
+_snakeToCamel parts = parts -> Nil = ""; Cons h t = h + join "" (map capitalize t)
+camelToSnake s = join "" (map (\c -> if (isUpper c) ("_" + toLower c) c) (_bytes s))
+_bytes s = map (\i -> slice s i (i + 1)) (range 0 (len s))

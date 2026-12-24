@@ -2,17 +2,18 @@
 --
 -- Provides composable getters and setters for working with
 -- deeply nested records without manual getField/setField chains.
+{drop; last; push} = import "std/list"
 
 -- A lens is a record {get, set} where:
 --   get : record -> value
 --   set : record -> value -> record
 
 -- Create a lens for a field name
-field_get name r = (getField r name).val
-field name = (get = field_get name; set = (\r v -> setField r name v))
+fieldGet name r = (getField r name).val
+field name = (get = fieldGet name; set = (\r v -> setField r name v))
 
 -- Create a lens with a custom default for missing fields
-field_default name dflt = (get = (\r -> default dflt (getField r name)); \
+fieldDefault name dflt = (get = (\r -> default dflt (getField r name)); \
   set = (\r v -> setField r name v))
 
 -- Compose two lenses: outer.inner
@@ -31,7 +32,7 @@ set lens r v = lens.set r v
 over lens f r = lens.set r (f (lens.get r))
 
 -- Identity lens (returns the whole record)
-id_lens = (get = (\r -> r); set = (\r v -> v))
+idLens = (get = (\r -> r); set = (\r v -> v))
 
 -- Constant lens (always returns a fixed value, set is no-op)
 constant v = (get = (\r -> v); set = (\r x -> r))
@@ -44,15 +45,15 @@ pair l1 l2 = (get = (\r -> [l1.get r, l2.get r]); \
 mapped f lens = (get = (\r -> f (lens.get r)); set = lens.set)
 
 -- Lens for first element of a list
-first_lens = (get = (\xs -> default 0 (head xs)); set = (\xs v -> push [v] (drop 1 xs)))
+firstLens = (get = (\xs -> default 0 (head xs)); set = (\xs v -> push [v] (drop 1 xs)))
 
 -- Lens for last element of a list
-last_lens = (get = (\xs -> default 0 (last xs)); set = (\xs v -> xs))
+lastLens = (get = (\xs -> default 0 (last xs)); set = (\xs v -> xs))
 
 -- Path lens: access nested fields via list of names
--- path_lens ["a", "b", "c"] accesses r.a.b.c
-path_step acc name = compose acc (field name)
-path_lens names = fold path_step id_lens names
+-- pathLens ["a", "b", "c"] accesses r.a.b.c
+pathStep acc name = compose acc (field name)
+pathLens names = fold pathStep idLens names
 
 -- Conditional set: only set if predicate on new value is true
-set_if lens pred r v = if (pred v) (set lens r v) (r)
+setIf lens pred r v = if (pred v) (set lens r v) (r)

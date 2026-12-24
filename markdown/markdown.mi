@@ -17,6 +17,8 @@
 --
 -- toHtml passes raw HTML through; toHtmlSafe escapes it (and drops
 -- javascript: links), for text from untrusted users.
+{drop} = import "std/list"
+{min} = import "std/math"
 
 {startsWith; endsWith} = import "std/string"
 

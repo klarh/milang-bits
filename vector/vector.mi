@@ -1,4 +1,6 @@
--- vector: 2D and 3D vectors, and n-dimensional vectors as lists
+-- vector: 2D and 3D vectors
+--
+-- (For n-dimensional vectors and matrices, see ndarray.)
 --
 -- A 2D vector is a record {x; y} and a 3D vector {x; y; z}, so any record
 -- with those fields works. Components may be Ints or Floats.
@@ -8,7 +10,6 @@
 --   v.length a                      -- 5.0
 --   v.add2 a (v.vec2 1 1)           -- (x = 4; y = 5)
 --   v.cross (v.vec3 1 0 0) (v.vec3 0 1 0)   -- (x = 0; y = 0; z = 1)
---   v.dot [1, 2, 3] [4, 5, 6]       -- 32 (list vectors)
 
 m = import "std/math"
 
@@ -73,32 +74,5 @@ reflect3 a n = sub3 a (scale3 (2 * dot3 a n) n)
 -- Rotate about a unit axis by r radians (Rodrigues' formula)
 rotateAxis axis r a = _rodrigues axis a (m.cos r) (m.sin r)
 _rodrigues k a c s = add3 (add3 (scale3 c a) (scale3 s (cross k a))) (scale3 (dot3 k a * (1 - c)) k)
-
--- ── n dimensions (lists) ─────────────────────────────────────────
-
--- Element-wise operations on equal-length lists
-_zipWith f as bs = _zw f as bs []
-_zw f as bs acc = as ->
-  [] = acc
-  [a, ...ra] = _zwB f a ra bs acc
-_zwB f a ra bs acc = bs ->
-  [] = acc
-  [b, ...rb] = _zw f ra rb (push acc (f a b))
-
-add as bs = _zipWith (\a b -> a + b) as bs
-sub as bs = _zipWith (\a b -> a - b) as bs
-mul as bs = _zipWith (\a b -> a * b) as bs
-scale k as = map (\a -> k * a) as
-dot as bs = sum (mul as bs)
-norm as = m.sqrt (dot as as)
-distanceN as bs = norm (sub as bs)
-normalizeN as = _normN as (norm as)
-_normN as l = if (l == 0) as (map (\a -> a / l) as)
--- Cosine similarity: dot product of the normalized vectors (0 for a zero
--- vector)
-cosine as bs = _cosine (dot as bs) (norm as * norm bs)
-_cosine d n = if (n == 0) 0.0 (d / n)
--- The component-wise mean of a non-empty list of vectors
-centroid vs = scale (1.0 / len vs) (fold (\acc v -> add acc v) (default [] (head vs)) (drop 1 vs))
 
 _abs x = if (x < 0) (0 - x) x

@@ -1,0 +1,32 @@
+-- ini: INI / config files
+--
+--   ini = import "ini/ini.mi"
+--   cfg = ini.parse "name = Alice\n[server]\nport = 8080\n"
+--   cfg.name          -- "Alice"
+--   cfg.server.port   -- "8080"
+--
+-- Lines are `key = value` (spaces around both trimmed), `[section]`
+-- headers, comments starting with # or ;, and blank lines. Keys before the
+-- first section are fields of the result; a section is a record field
+-- holding its keys. Values are strings; a later key replaces an earlier one.
+
+-- The record of a config file's keys and sections
+parse text = _finish (fold _line (top = (); sec = ""; secVal = ()) (split text "\n"))
+
+_finish st = if (st.sec == "") st.top (setField st.top st.sec st.secVal)
+
+_line st raw = _classify st (trim raw)
+_classify st l = \
+  if (l == "" || startsWith l "#" || startsWith l ";") st \
+  (if (startsWith l "[" && endsWith l "]") (_section st (trim (slice l 1 (len l - 1)))) \
+  (if (indexOf l "=" >= 0) (_key st (trim (slice l 0 (indexOf l "="))) (trim (slice l (indexOf l "=" + 1) (len l)))) \
+  st))
+
+_section st name = (top = _finish st; sec = name; secVal = _existing (_finish st) name)
+_existing r name = default () (getField r name)
+
+_key st k v = if (st.sec == "") \
+  (top = setField st.top k v; sec = st.sec; secVal = st.secVal) \
+  (top = st.top; sec = st.sec; secVal = setField st.secVal k v)
+
+{startsWith; endsWith} = import "std/string"

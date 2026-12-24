@@ -1,0 +1,41 @@
+-- lists: list helpers beyond the prelude and std/list
+--
+--   l = import "lists/lists.mi"
+--   l.takeWhile (\x -> x < 3) [1, 2, 3, 1]   -- [1, 2]
+--   l.chunks 2 [1, 2, 3, 4, 5]             -- [[1, 2], [3, 4], [5]]
+{drop; take} = import "std/list"
+
+-- The first element satisfying pred (Just x), or Nothing
+find pred lst = lst -> Nil = Nothing; Cons h t = if (pred h) (Just h) (find pred t)
+
+-- The index of the first element satisfying pred (Just i), or Nothing
+findIndex pred lst = _findIndex_at pred lst 0
+_findIndex_at pred lst i = lst -> Nil = Nothing; Cons h t = if (pred h) (Just i) (_findIndex_at pred t (i + 1))
+
+-- The longest prefix whose elements satisfy pred, and the rest
+takeWhile pred lst = (span pred lst)._0
+dropWhile pred lst = lst -> Nil = []; Cons h t = if (pred h) (dropWhile pred t) lst
+span pred lst = _span_acc pred lst []
+_span_acc pred lst acc = lst -> Nil = (reverse acc, []); Cons h t = if (pred h) (_span_acc pred t (Cons h acc)) (reverse acc, lst)
+
+-- sep between consecutive elements: intersperse 0 [1, 2, 3] is [1, 0, 2, 0, 3]
+intersperse sep lst = lst -> Nil = []; Cons h t = Cons h (reverse (fold (\acc x -> Cons x (Cons sep acc)) [] t))
+
+-- Combine two lists element by element (stopping at the shorter)
+zipWith f xs ys = reverse (_zipWith_acc f xs ys [])
+_zipWith_acc f xs ys acc = if (null xs || null ys) acc (_zipWith_acc f xs.tail ys.tail (Cons (f xs.head ys.head) acc))
+
+-- How many elements satisfy pred
+count pred lst = fold (\n x -> if (pred x) (n + 1) n) 0 lst
+
+-- The sum of f over the elements
+sumBy f lst = fold (\s x -> s + f x) 0 lst
+
+-- Consecutive groups of n elements (the last may be shorter)
+chunks n lst = if (null lst) [] (Cons (take n lst) (chunks n (drop n lst)))
+
+-- Every run of n consecutive elements: windows 2 [1, 2, 3] is [[1, 2], [2, 3]]
+windows n lst = if (len lst < n) [] (Cons (take n lst) (windows n lst.tail))
+
+-- Drop elements equal to the one before them
+dedup lst = lst -> Nil = []; Cons h t = reverse (fold (\acc x -> if (x == acc.head) acc (Cons x acc)) [h] t)

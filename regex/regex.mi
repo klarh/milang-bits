@@ -6,51 +6,51 @@
 ffi = import' "regex_ffi.h" (src = "regex_ffi.c"; flags = "-lpcre2-8")
 
 -- Compile a pattern (returns opaque regex handle, GC-managed)
-re_compile pat = gc_manage (ffi.mi_re_compile pat) ffi.mi_re_free
+reCompile pat = gc_manage (ffi.mi_re_compile pat) ffi.mi_re_free
 
 -- Free a compiled regex
 
 -- Test if pattern matches anywhere in subject (returns 0 or 1)
-re_test re subject = ffi.mi_re_test re subject
+reTest re subject = ffi.mi_re_test re subject
 
 -- Get the first match as a string (empty string if no match)
-re_match re subject = default "" (ffi.mi_re_match re subject)
+reMatch re subject = default "" (ffi.mi_re_match re subject)
 
 -- Get the start position of first match (-1 if no match)
-re_match_start re subject = ffi.mi_re_match_start re subject
+reMatchStart re subject = ffi.mi_re_match_start re subject
 
 -- Get the length of first match (0 if no match)
-re_match_len re subject = ffi.mi_re_match_len re subject
+reMatchLen re subject = ffi.mi_re_match_len re subject
 
 -- Get a capture group (0 = full match, 1+ = groups)
-re_capture re subject group = default "" (ffi.mi_re_capture re subject group)
+reCapture re subject group = default "" (ffi.mi_re_capture re subject group)
 
 -- Get number of capture groups matched
-re_capture_count re subject = ffi.mi_re_capture_count re subject
+reCaptureCount re subject = ffi.mi_re_capture_count re subject
 
 -- Replace first match
-re_replace re subject replacement = default subject (ffi.mi_re_replace re subject replacement)
+reReplace re subject replacement = default subject (ffi.mi_re_replace re subject replacement)
 
 -- Replace all matches
-re_replace_all re subject replacement = default subject (ffi.mi_re_replace_all re subject replacement)
+reReplaceAll re subject replacement = default subject (ffi.mi_re_replace_all re subject replacement)
 
 -- Find all matches (returned as newline-separated string)
-re_find_all re subject = default "" (ffi.mi_re_find_all re subject)
+reFindAll re subject = default "" (ffi.mi_re_find_all re subject)
 
 -- Split by pattern (returned as newline-separated string)
-re_split re subject = default "" (ffi.mi_re_split re subject)
+reSplit re subject = default "" (ffi.mi_re_split re subject)
 
 -- Check if a pattern is valid (returns 0 or 1)
-re_is_valid pat = ffi.mi_re_is_valid pat
+reIsValid pat = ffi.mi_re_is_valid pat
 
 -- Convert find_all/split result to milang list (uses | as separator)
-to_list result = split result "|"
+toList result = split result "|"
 
 -- Count non-overlapping matches
-re_count re subject = ffi.mi_re_count re subject
+reCount re subject = ffi.mi_re_count re subject
 
 -- Escape regex metacharacters in a literal string
-re_escape str = default str (ffi.mi_re_escape str)
+reEscape str = default str (ffi.mi_re_escape str)
 
 -- Get all capture groups as a list of strings
-re_capture_all re subject = map (\i -> default "" (ffi.mi_re_capture re subject i)) (range 0 (ffi.mi_re_capture_count re subject))
+reCaptureAll re subject = map (\i -> default "" (ffi.mi_re_capture re subject i)) (range 0 (ffi.mi_re_capture_count re subject))

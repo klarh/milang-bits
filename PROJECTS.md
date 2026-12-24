@@ -25,8 +25,19 @@ as a regular `.mi` module. C backing libraries use milang's built-in C FFI
 
 Most of these now exist; see README.md for what each package provides.
 Recently added: `encoding`, `crypto`, `net`, `toml`, `msgpack`,
-`iter/lazy`, `fileio/stream`, `template`, `markdown`, `ndarray` and
-`dataframe`. The sections below are the original proposals and may differ
+lazy iterators (`iter`), streaming files (`fileio`), `template`, `markdown`,
+`ndarray`, `dataframe` and `ini`.
+
+Overlapping packages were merged: the list half of `iter` and `query` became
+`lists` (`dataframe` covers tables), `serialization` was replaced by `csv`,
+`json` and `ini`, and `math` and `strings` were trimmed to what milang's
+standard modules don't already provide (`strbuf` gave way to `std/builder`).
+milang's core and std stay minimal; helpers like these belong here.
+`function`, `result`, `monad` and `builder` moved here from milang's std. `vector` keeps 2D
+and 3D geometry; n-dimensional vectors are `ndarray`'s. Names are camelCase
+throughout.
+
+The sections below are the original proposals and may differ
 from what was built (e.g. `dataframe` is pure milang, not built on
 `ndarray`; sockets are not behind a `world.net` capability).
 

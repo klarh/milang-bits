@@ -11,6 +11,7 @@
 --   toml.stringify (TTable [(key = "name"; val = TStr "x")])           -- "name = \"x\"\n"
 --
 -- parse returns Ok table or Err "message (line N)".
+{drop; init; last; push; take} = import "std/list"
 
 {fromCodepoint} = import "std/string"
 

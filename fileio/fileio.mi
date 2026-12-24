@@ -1,47 +1,185 @@
--- fileio: convenience wrappers for world.fs
+-- fileio: files, whole or a piece at a time
 --
--- Provides read_file, read_file_maybe, write_file, append_file,
--- remove_file, exists, read_lines, write_lines.
--- All effectful functions take `world` as last argument.
+-- Whole files, through world's file-system capability:
+--
+--   f = import "fileio/fileio.mi"
+--   text = f.readFile "notes.txt" world          -- "" if it can't be read
+--   f.writeLines "out.txt" ["a", "b"] world
+--
+-- Streams, for files too big to hold in memory or written as they are
+-- produced:
+--
+--   n = f.foldLines "big.log" (\count line -> count + 1) 0   -- Ok n
+--   out = f.open "out.txt" "w"
+--   out -> Ok = f.writeLine out.value "hello"; Err = ...
+--   -- as a lazy iterator (iter/iter.mi)
+--   it.toList (it.take 10 (f.lines h))
+--
+-- open gives Ok handle or Err msg. Reads return Nothing at the end of the
+-- file (and on a read error: check lastError h). Handles close themselves when
+-- no longer reachable; close explicitly to flush at a known point.
+--
+-- The stream functions are C calls, outside milang's capability model: code
+-- that can import this module can read and write files with them. See
+-- --no-ffi / --no-remote-ffi.
 
--- Extract value from Ok result, return default on Err
-unwrap_or result default_val = result ->
+_ann ffi ns = values =>
+  ffi.bytes "mis_read_line" 1 |> ffi.param 2 "int64"
+  ffi.bytes "mis_read" 2 |> ffi.param 3 "int64"
+  ffi.nonnull "mis_error"
+  ffi.nonnull "mis_temp_file"
+  ffi.nonnull "mis_last_error"
+_c = import' "fileio_ffi.h" (src = "fileio_ffi.c"; annotate = _ann)
+
+-- ── Opening and closing ──────────────────────────────────────────
+
+-- Open a file: mode "r" (read), "w" (write, replacing), "a" (append) or
+-- "r+" (read and write)
+open path mode = _opened (gc_manage (_c.mis_open path mode) _c.mis_free)
+_opened h = if (_c.mis_ok h) (Ok h) (Err (_c.mis_error h))
+
+openRead path = open path "r"
+openWrite path = open path "w"
+openAppend path = open path "a"
+
+-- Close (flushing what was written): Ok 0
+close h = _status h (_c.mis_close h)
+_status h rc = if (rc < 0) (Err (_c.mis_error h)) (Ok rc)
+
+-- The last error on a handle ("" if none)
+lastError h = _c.mis_error h
+
+-- Open path, run f on the handle, close it: Ok (f handle), or Err msg
+withFile path mode f = _withOpened f (open path mode)
+_withOpened f r = r ->
+  Ok = _run r.value f
+  Err = r
+_run h f =
+  out = f h
+  closed = close h
+  _afterClose out closed
+_afterClose out closed = closed ->
+  Ok = Ok out
+  Err = closed
+
+-- ── Reading ──────────────────────────────────────────────────────
+
+-- The next line, without its \n or \r\n; Nothing at the end of the file
+readLine h = _line (_c.mis_read_line h)
+_line r = if (r.out2 == 0) (Just r.value) Nothing
+
+-- Up to max bytes; Nothing at the end of the file
+read h max = _chunk (_c.mis_read h max)
+_chunk r = if (r.out3 == 0) (Just r.value) Nothing
+
+-- Everything from the current position to the end
+readAll h = _readAll h []
+_readAll h acc = _readAllNext h acc (read h 65536)
+_readAllNext h acc c = c ->
+  Nothing = join "" (reverse acc)
+  Just = _readAll h (Cons c.val acc)
+
+-- The remaining lines, lazily (an iter iterator; single-pass: each
+-- step reads the next line)
+lines h = (step = \_ -> _lineStep h (readLine h))
+_lineStep h l = l ->
+  Nothing = Nothing
+  Just = Just {val = l.val; rest = lines h}
+
+-- The remaining data in chunks of up to n bytes, lazily
+chunks h n = (step = \_ -> _chunkStep h n (read h n))
+_chunkStep h n c = c ->
+  Nothing = Nothing
+  Just = Just {val = c.val; rest = chunks h n}
+
+-- Combine the lines of a file from the first: Ok (f (f init l0) l1 ...),
+-- reading one line at a time
+foldLines path f init = withFile path "r" (\h -> _foldLines h f init)
+_foldLines h f acc = _foldLine h f acc (readLine h)
+_foldLine h f acc l = l ->
+  Nothing = acc
+  Just = _foldLines h f (f acc l.val)
+
+-- ── Writing ──────────────────────────────────────────────────────
+
+-- Write all of s: Ok (number of bytes)
+write h s = _status h (_c.mis_write h s (len s))
+
+-- Write s and a newline
+writeLine h s = write h (s + "\n")
+
+-- Write each string of a list, in order: Ok (total bytes)
+writeAll h strs = _writeAll h strs 0
+_writeAll h strs n = strs ->
+  Nil = Ok n
+  Cons = _wrote h strs.tail n (write h strs.head)
+_wrote h rest n r = r ->
+  Ok = _writeAll h rest (n + r.value)
+  Err = r
+
+-- Push buffered writes to the operating system: Ok 0
+flush h = _status h (_c.mis_flush h)
+
+-- ── Position ─────────────────────────────────────────────────────
+
+-- Move to byte pos from the start: Ok 0
+seek h pos = _status h (_c.mis_seek h pos 0)
+
+-- Move by delta bytes from the current position
+seekBy h delta = _status h (_c.mis_seek h delta 1)
+
+-- Move to the end (for appending, or to find the size with tell)
+seekEnd h = _status h (_c.mis_seek h 0 2)
+
+-- The current position: Ok bytes
+tell h = _status h (_c.mis_tell h)
+
+-- ── Whole files, safely ──────────────────────────────────────────
+
+-- A new empty file in dir named prefix + 6 random characters: Ok path
+tempFile dir prefix = _temp (_c.mis_temp_file dir prefix)
+_temp p = if (len p == 0) (Err (_c.mis_last_error 0)) (Ok p)
+
+-- Replace path's contents with s all at once: other readers see the old
+-- file or the new one, never a partly written one (a temporary file in
+-- the same directory, synced, then renamed over path). Ok 0
+atomicWrite path s = _atomic (_c.mis_atomic_write path s (len s))
+_atomic rc = if (rc < 0) (Err (_c.mis_last_error 0)) (Ok 0)
+
+-- ── Whole files, through world ───────────────────────────────────
+
+-- The file's contents, or "" if it can't be read
+readFile :~ [fs.read]
+readFile path world = _orDefault (world.fs.read.file path) ""
+_orDefault r d = r ->
   Ok val = val
-  Err _ = default_val
+  Err _ = d
 
--- Read file contents, return empty string on error
-read_file :~ [fs.read]
-read_file path world = unwrap_or (world.fs.read.file path) ""
-
--- Read file contents, return Maybe Str
-read_file_maybe :~ [fs.read]
-read_file_maybe path world = (world.fs.read.file path) ->
+-- Just the file's contents, or Nothing
+readFileMaybe :~ [fs.read]
+readFileMaybe path world = (world.fs.read.file path) ->
   Ok val = Just val
   Err _ = Nothing
 
--- Check if file exists (returns 0 or 1)
+-- 1 if the file exists, else 0
 exists :~ [fs.read]
 exists path world = world.fs.read.exists path
 
--- Write string to file (overwrites)
-write_file :~ [fs.write]
-write_file path content world = world.fs.write.file path content
+-- Replace the file's contents
+writeFile :~ [fs.write]
+writeFile path content world = world.fs.write.file path content
 
--- Append string to file
-append_file :~ [fs.write]
-append_file path content world = world.fs.write.append path content
+-- Add to the end of the file
+appendFile :~ [fs.write]
+appendFile path content world = world.fs.write.append path content
 
--- Remove file
-remove_file :~ [fs.write]
-remove_file path world = world.fs.write.remove path
+removeFile :~ [fs.write]
+removeFile path world = world.fs.write.remove path
 
--- Read file as list of lines
-read_lines :~ [fs.read]
-read_lines path world = split (read_file path world) "\n"
+-- The file's lines (split at \n)
+readLines :~ [fs.read]
+readLines path world = split (readFile path world) "\n"
 
--- Join strings with newlines
-join_lines xs = join "\n" (map toString xs)
-
--- Write list of strings as lines to file
-write_lines :~ [fs.write]
-write_lines path xs world = world.fs.write.file path (join_lines xs)
+-- Write a list as lines (each converted with toString), joined by \n
+writeLines :~ [fs.write]
+writeLines path xs world = world.fs.write.file path (join "\n" (map toString xs))

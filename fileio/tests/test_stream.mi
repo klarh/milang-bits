@@ -1,5 +1,6 @@
-st = import "../stream.mi"
-it = import "../../iter/lazy.mi"
+{max} = import "std/math"
+st = import "../fileio.mi"
+it = import "../../iter/iter.mi"
 t = import "../../testing/testing.mi"
 {startsWith} = import "std/string"
 

@@ -1,0 +1,16 @@
+-- function: small combinators
+--
+--   fn = import "function/function.mi"
+--   fn.on (\a b -> a - b) len "ab" "cde"    -- -1: compare by length
+--   fn.uncurry (\a b -> a * b) (3, 4)       -- 12
+
+id x = x
+const x y = x
+flip f a b = f b a
+
+-- Apply a binary function to the results of g on each argument
+on f g a b = f (g a) (g b)
+
+-- A function of a pair (tuple) as a two-argument function, and back
+curry f a b = f (a, b)
+uncurry f pair = f pair._0 pair._1

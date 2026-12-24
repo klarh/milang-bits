@@ -6,182 +6,182 @@ check label result world = world.io.println (te.fmt label result)
 
 main world =
   -- HashMap tests
-  m = c.hm_new 8
-  c.hm_put m "x" 10
-  c.hm_put m "y" 20
-  c.hm_put m "z" 30
-  check "hm size" (te.eq (c.hm_size m) 3) world
-  check "hm has x" (te.eq (c.hm_has m "x") 1) world
-  check "hm has missing" (te.eq (c.hm_has m "w") 0) world
-  check "hm get_or hit" (te.eq (c.hm_get_or m "x" 0) 10) world
-  check "hm get_or miss" (te.eq (c.hm_get_or m "w" 99) 99) world
-  c.hm_put m "x" 42
-  check "hm overwrite" (te.eq (c.hm_get_or m "x" 0) 42) world
-  c.hm_remove m "y"
-  check "hm remove size" (te.eq (c.hm_size m) 2) world
-  check "hm remove gone" (te.eq (c.hm_has m "y") 0) world
-  c.hm_clear m
-  check "hm clear" (te.eq (c.hm_size m) 0) world
+  m = c.hmNew 8
+  c.hmPut m "x" 10
+  c.hmPut m "y" 20
+  c.hmPut m "z" 30
+  check "hm size" (te.eq (c.hmSize m) 3) world
+  check "hm has x" (te.eq (c.hmHas m "x") 1) world
+  check "hm has missing" (te.eq (c.hmHas m "w") 0) world
+  check "hm get_or hit" (te.eq (c.hmGetOr m "x" 0) 10) world
+  check "hm get_or miss" (te.eq (c.hmGetOr m "w" 99) 99) world
+  c.hmPut m "x" 42
+  check "hm overwrite" (te.eq (c.hmGetOr m "x" 0) 42) world
+  c.hmRemove m "y"
+  check "hm remove size" (te.eq (c.hmSize m) 2) world
+  check "hm remove gone" (te.eq (c.hmHas m "y") 0) world
+  c.hmClear m
+  check "hm clear" (te.eq (c.hmSize m) 0) world
 
   -- Deque tests
-  d = c.deque_new 4
-  c.deque_push_back d 10
-  c.deque_push_back d 20
-  c.deque_push_front d 5
-  check "deque size" (te.eq (c.deque_size d) 3) world
-  check "deque front" (te.eq (c.deque_peek_front d) 5) world
-  check "deque back" (te.eq (c.deque_peek_back d) 20) world
-  check "deque get 1" (te.eq (c.deque_get d 1) 10) world
-  v1 = c.deque_pop_front d
+  d = c.dequeNew 4
+  c.dequePushBack d 10
+  c.dequePushBack d 20
+  c.dequePushFront d 5
+  check "deque size" (te.eq (c.dequeSize d) 3) world
+  check "deque front" (te.eq (c.dequePeekFront d) 5) world
+  check "deque back" (te.eq (c.dequePeekBack d) 20) world
+  check "deque get 1" (te.eq (c.dequeGet d 1) 10) world
+  v1 = c.dequePopFront d
   check "deque pop_front" (te.eq v1 5) world
-  v2 = c.deque_pop_back d
+  v2 = c.dequePopBack d
   check "deque pop_back" (te.eq v2 20) world
-  check "deque after pops" (te.eq (c.deque_size d) 1) world
-  c.deque_clear d
-  check "deque clear" (te.eq (c.deque_size d) 0) world
+  check "deque after pops" (te.eq (c.dequeSize d) 1) world
+  c.dequeClear d
+  check "deque clear" (te.eq (c.dequeSize d) 0) world
 
   -- Deque wraparound
-  d2 = c.deque_new 4
-  c.deque_push_back d2 1
-  c.deque_push_back d2 2
-  c.deque_push_back d2 3
-  c.deque_push_back d2 4
-  c.deque_pop_front d2
-  c.deque_pop_front d2
-  c.deque_push_back d2 5
-  c.deque_push_back d2 6
-  check "deque wrap front" (te.eq (c.deque_peek_front d2) 3) world
-  check "deque wrap back" (te.eq (c.deque_peek_back d2) 6) world
-  check "deque wrap size" (te.eq (c.deque_size d2) 4) world
+  d2 = c.dequeNew 4
+  c.dequePushBack d2 1
+  c.dequePushBack d2 2
+  c.dequePushBack d2 3
+  c.dequePushBack d2 4
+  c.dequePopFront d2
+  c.dequePopFront d2
+  c.dequePushBack d2 5
+  c.dequePushBack d2 6
+  check "deque wrap front" (te.eq (c.dequePeekFront d2) 3) world
+  check "deque wrap back" (te.eq (c.dequePeekBack d2) 6) world
+  check "deque wrap size" (te.eq (c.dequeSize d2) 4) world
 
   -- MinHeap tests
-  h = c.heap_new 4
-  c.heap_push h 30
-  c.heap_push h 10
-  c.heap_push h 20
-  c.heap_push h 5
-  check "heap size" (te.eq (c.heap_size h) 4) world
-  check "heap peek" (te.eq (c.heap_peek h) 5) world
-  p1 = c.heap_pop h
+  h = c.heapNew 4
+  c.heapPush h 30
+  c.heapPush h 10
+  c.heapPush h 20
+  c.heapPush h 5
+  check "heap size" (te.eq (c.heapSize h) 4) world
+  check "heap peek" (te.eq (c.heapPeek h) 5) world
+  p1 = c.heapPop h
   check "heap pop 1" (te.eq p1 5) world
-  p2 = c.heap_pop h
+  p2 = c.heapPop h
   check "heap pop 2" (te.eq p2 10) world
-  p3 = c.heap_pop h
+  p3 = c.heapPop h
   check "heap pop 3" (te.eq p3 20) world
-  p4 = c.heap_pop h
+  p4 = c.heapPop h
   check "heap pop 4" (te.eq p4 30) world
-  check "heap empty" (te.eq (c.heap_size h) 0) world
+  check "heap empty" (te.eq (c.heapSize h) 0) world
 
   -- IntSet tests
-  s = c.iset_new 8
-  c.iset_add s 10
-  c.iset_add s 20
-  c.iset_add s 30
-  check "iset size" (te.eq (c.iset_size s) 3) world
-  check "iset has 10" (te.eq (c.iset_has s 10) 1) world
-  check "iset has 99" (te.eq (c.iset_has s 99) 0) world
-  c.iset_add s 10
-  check "iset dup" (te.eq (c.iset_size s) 3) world
-  c.iset_remove s 20
-  check "iset remove" (te.eq (c.iset_size s) 2) world
-  check "iset removed" (te.eq (c.iset_has s 20) 0) world
-  c.iset_clear s
-  check "iset clear" (te.eq (c.iset_size s) 0) world
+  s = c.isetNew 8
+  c.isetAdd s 10
+  c.isetAdd s 20
+  c.isetAdd s 30
+  check "iset size" (te.eq (c.isetSize s) 3) world
+  check "iset has 10" (te.eq (c.isetHas s 10) 1) world
+  check "iset has 99" (te.eq (c.isetHas s 99) 0) world
+  c.isetAdd s 10
+  check "iset dup" (te.eq (c.isetSize s) 3) world
+  c.isetRemove s 20
+  check "iset remove" (te.eq (c.isetSize s) 2) world
+  check "iset removed" (te.eq (c.isetHas s 20) 0) world
+  c.isetClear s
+  check "iset clear" (te.eq (c.isetSize s) 0) world
 
   -- HashMap stress (trigger resize)
-  m2 = c.hm_new 4
-  c.hm_put m2 "a" 1
-  c.hm_put m2 "b" 2
-  c.hm_put m2 "c" 3
-  c.hm_put m2 "d" 4
-  c.hm_put m2 "e" 5
-  c.hm_put m2 "f" 6
-  check "hm stress size" (te.eq (c.hm_size m2) 6) world
-  check "hm stress get" (te.eq (c.hm_get_or m2 "f" 0) 6) world
+  m2 = c.hmNew 4
+  c.hmPut m2 "a" 1
+  c.hmPut m2 "b" 2
+  c.hmPut m2 "c" 3
+  c.hmPut m2 "d" 4
+  c.hmPut m2 "e" 5
+  c.hmPut m2 "f" 6
+  check "hm stress size" (te.eq (c.hmSize m2) 6) world
+  check "hm stress get" (te.eq (c.hmGetOr m2 "f" 0) 6) world
 
-  -- hm_from_list
-  m3 = c.hm_from_list [(key = "a"; val = 1), (key = "b"; val = 2), (key = "c"; val = 3)]
-  check "hm_from_list size" (te.eq (c.hm_size m3) 3) world
-  check "hm_from_list get" (te.eq (c.hm_get_or m3 "b" 0) 2) world
+  -- hmFromList
+  m3 = c.hmFromList [(key = "a"; val = 1), (key = "b"; val = 2), (key = "c"; val = 3)]
+  check "hm_from_list size" (te.eq (c.hmSize m3) 3) world
+  check "hm_from_list get" (te.eq (c.hmGetOr m3 "b" 0) 2) world
 
-  -- hm_keys / hm_values / hm_to_list
-  check "hm_keys len" (te.eq (len (c.hm_keys m3)) 3) world
-  check "hm_values len" (te.eq (len (c.hm_values m3)) 3) world
-  check "hm_to_list len" (te.eq (len (c.hm_to_list m3)) 3) world
+  -- hmKeys / hmValues / hmToList
+  check "hm_keys len" (te.eq (len (c.hmKeys m3)) 3) world
+  check "hm_values len" (te.eq (len (c.hmValues m3)) 3) world
+  check "hm_to_list len" (te.eq (len (c.hmToList m3)) 3) world
 
-  -- hm_update
-  c.hm_update m3 "a" (\x -> x + 100)
-  check "hm_update" (te.eq (c.hm_get_or m3 "a" 0) 101) world
+  -- hmUpdate
+  c.hmUpdate m3 "a" (\x -> x + 100)
+  check "hm_update" (te.eq (c.hmGetOr m3 "a" 0) 101) world
 
-  -- hm_merge
-  m4 = c.hm_from_list [(key = "x"; val = 99)]
-  c.hm_merge m3 m4
-  check "hm_merge" (te.eq (c.hm_get_or m3 "x" 0) 99) world
+  -- hmMerge
+  m4 = c.hmFromList [(key = "x"; val = 99)]
+  c.hmMerge m3 m4
+  check "hm_merge" (te.eq (c.hmGetOr m3 "x" 0) 99) world
 
-  -- deque_from_list / deque_to_list
-  d2 = c.deque_from_list [10, 20, 30]
-  check "deque_from_list size" (te.eq (c.deque_size d2) 3) world
-  check "deque_from_list 0" (te.eq (c.deque_peek_front d2) 10) world
-  dl = c.deque_to_list d2
+  -- dequeFromList / dequeToList
+  d2 = c.dequeFromList [10, 20, 30]
+  check "deque_from_list size" (te.eq (c.dequeSize d2) 3) world
+  check "deque_from_list 0" (te.eq (c.dequePeekFront d2) 10) world
+  dl = c.dequeToList d2
   check "deque_to_list len" (te.eq (len dl) 3) world
 
-  -- deque_contains
-  check "deque_contains yes" (te.eq (c.deque_contains d2 20) 1) world
-  check "deque_contains no" (te.eq (c.deque_contains d2 99) 0) world
+  -- dequeContains
+  check "deque_contains yes" (te.eq (c.dequeContains d2 20) 1) world
+  check "deque_contains no" (te.eq (c.dequeContains d2 99) 0) world
 
-  -- deque_reverse
-  c.deque_reverse d2
-  check "deque_reverse" (te.eq (c.deque_peek_front d2) 30) world
+  -- dequeReverse
+  c.dequeReverse d2
+  check "deque_reverse" (te.eq (c.dequePeekFront d2) 30) world
 
-  -- heap_from_list / heap_to_sorted_list
-  h2 = c.heap_from_list [5, 1, 3, 2, 4]
-  check "heap_from_list size" (te.eq (c.heap_size h2) 5) world
-  check "heap_from_list peek" (te.eq (c.heap_peek h2) 1) world
-  hs = c.heap_to_sorted_list h2
+  -- heapFromList / heapToSortedList
+  h2 = c.heapFromList [5, 1, 3, 2, 4]
+  check "heap_from_list size" (te.eq (c.heapSize h2) 5) world
+  check "heap_from_list peek" (te.eq (c.heapPeek h2) 1) world
+  hs = c.heapToSortedList h2
   check "heap_to_sorted len" (te.eq (len hs) 5) world
 
-  -- heap_push_all
-  h3 = c.heap_new 4
-  c.heap_push_all h3 [9, 7, 8]
-  check "heap_push_all size" (te.eq (c.heap_size h3) 3) world
-  check "heap_push_all peek" (te.eq (c.heap_peek h3) 7) world
+  -- heapPushAll
+  h3 = c.heapNew 4
+  c.heapPushAll h3 [9, 7, 8]
+  check "heap_push_all size" (te.eq (c.heapSize h3) 3) world
+  check "heap_push_all peek" (te.eq (c.heapPeek h3) 7) world
 
-  -- iset_from_list / iset_to_list
-  s2 = c.iset_from_list [3, 1, 4, 1, 5]
-  check "iset_from_list size" (te.eq (c.iset_size s2) 4) world
-  sl = c.iset_to_list s2
+  -- isetFromList / isetToList
+  s2 = c.isetFromList [3, 1, 4, 1, 5]
+  check "iset_from_list size" (te.eq (c.isetSize s2) 4) world
+  sl = c.isetToList s2
   check "iset_to_list len" (te.eq (len sl) 4) world
 
-  -- iset_add_all
-  s3 = c.iset_new 8
-  c.iset_add_all s3 [10, 20, 30]
-  check "iset_add_all size" (te.eq (c.iset_size s3) 3) world
+  -- isetAddAll
+  s3 = c.isetNew 8
+  c.isetAddAll s3 [10, 20, 30]
+  check "iset_add_all size" (te.eq (c.isetSize s3) 3) world
 
-  -- iset_union
-  sa = c.iset_from_list [1, 2, 3]
-  sb = c.iset_from_list [3, 4, 5]
-  su = c.iset_union sa sb
-  check "iset_union size" (te.eq (c.iset_size su) 5) world
+  -- isetUnion
+  sa = c.isetFromList [1, 2, 3]
+  sb = c.isetFromList [3, 4, 5]
+  su = c.isetUnion sa sb
+  check "iset_union size" (te.eq (c.isetSize su) 5) world
 
-  -- iset_intersection
-  si = c.iset_intersection sa sb
-  check "iset_intersect size" (te.eq (c.iset_size si) 1) world
-  check "iset_intersect has 3" (te.eq (c.iset_has si 3) 1) world
+  -- isetIntersection
+  si = c.isetIntersection sa sb
+  check "iset_intersect size" (te.eq (c.isetSize si) 1) world
+  check "iset_intersect has 3" (te.eq (c.isetHas si 3) 1) world
 
-  -- iset_difference
-  sd = c.iset_difference sa sb
-  check "iset_diff size" (te.eq (c.iset_size sd) 2) world
-  check "iset_diff has 1" (te.eq (c.iset_has sd 1) 1) world
-  check "iset_diff no 3" (te.eq (c.iset_has sd 3) 0) world
+  -- isetDifference
+  sd = c.isetDifference sa sb
+  check "iset_diff size" (te.eq (c.isetSize sd) 2) world
+  check "iset_diff has 1" (te.eq (c.isetHas sd 1) 1) world
+  check "iset_diff no 3" (te.eq (c.isetHas sd 3) 0) world
 
-  -- iset_is_subset
-  sc = c.iset_from_list [1, 2]
-  check "iset_subset yes" (te.eq (c.iset_is_subset sc sa) 1) world
-  check "iset_subset no" (te.eq (c.iset_is_subset sa sb) 0) world
+  -- isetIsSubset
+  sc = c.isetFromList [1, 2]
+  check "iset_subset yes" (te.eq (c.isetIsSubset sc sa) 1) world
+  check "iset_subset no" (te.eq (c.isetIsSubset sa sb) 0) world
 
-  -- iset_equals
-  se = c.iset_from_list [3, 2, 1]
-  check "iset_equals yes" (te.eq (c.iset_equals sa se) 1) world
-  check "iset_equals no" (te.eq (c.iset_equals sa sb) 0) world
+  -- isetEquals
+  se = c.isetFromList [3, 2, 1]
+  check "iset_equals yes" (te.eq (c.isetEquals sa se) 1) world
+  check "iset_equals no" (te.eq (c.isetEquals sa sb) 0) world
 
   0

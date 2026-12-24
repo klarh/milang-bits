@@ -7,7 +7,7 @@ check label result world = world.io.println (t.fmt label result)
 
 -- Count of each value 0..k-1 in xs
 counts k xs = map (\v -> len (filter (\x -> x == v) xs)) (range 0 k)
-all_between lo hi xs = len (filter (\x -> x < lo || x > hi) xs) == 0
+allBetween lo hi xs = len (filter (\x -> x < lo || x > hi) xs) == 0
 
 main world =
   g = r.seed 42
@@ -20,14 +20,14 @@ main world =
 
   rolls = (r.ints 600 1 6 g).val
   check "ints count" (t.eq (len rolls) 600) world
-  check "ints in range" (t.ok (all_between 1 6 rolls)) world
+  check "ints in range" (t.ok (allBetween 1 6 rolls)) world
   check "ints cover range" (t.eq (sort (nub rolls)) [1, 2, 3, 4, 5, 6]) world
   check "ints roughly uniform" (t.ok (len (filter (\c -> c < 60 || c > 140) (counts 7 (map (\x -> x) rolls))) <= 1)) world
 
   fs = (r.replicate 200 r.float g).val
   check "float in [0, 1)" (t.ok (len (filter (\x -> x < 0.0 || x >= 1.0) fs) == 0)) world
   check "float mean near 0.5" (t.ok (sum fs / 200.0 > 0.4 && sum fs / 200.0 < 0.6)) world
-  check "floatIn" (t.ok (all_between 2.0 3.0 (r.replicate 50 (r.floatIn 2.0 3.0) g).val)) world
+  check "floatIn" (t.ok (allBetween 2.0 3.0 (r.replicate 50 (r.floatIn 2.0 3.0) g).val)) world
 
   bs = (r.replicate 400 r.bool g).val
   check "bool values" (t.eq (sort (nub bs)) [0, 1]) world

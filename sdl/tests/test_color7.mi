@@ -1,9 +1,10 @@
 sdl = import "../sdl.mi"
+{drop} = import "std/list"
 
 colors = [sdl.red, sdl.green, sdl.blue, sdl.yellow, sdl.cyan]
 
-get_nth xs n = head (drop n xs)
+getNth xs n = head (drop n xs)
 
 main world = r1
-  c = get_nth colors 2
+  c = getNth colors 2
   r1 = world.io.println (toString c)

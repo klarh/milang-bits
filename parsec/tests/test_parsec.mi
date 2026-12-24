@@ -14,20 +14,20 @@ main world =
   r2 = pc.run (pc.char "x") "abc"
   check "char fail" r2.ok 0 world
 
-  -- any_char
-  r3 = pc.run (pc.any_char) "xyz"
+  -- anyChar
+  r3 = pc.run (pc.anyChar) "xyz"
   check "any_char" (toString r3.val) "x" world
 
-  -- one_of
-  r4 = pc.run (pc.one_of "aeiou") "echo"
+  -- oneOf
+  r4 = pc.run (pc.oneOf "aeiou") "echo"
   check "one_of ok" (toString r4.val) "e" world
-  r5 = pc.run (pc.one_of "aeiou") "xyz"
+  r5 = pc.run (pc.oneOf "aeiou") "xyz"
   check "one_of fail" r5.ok 0 world
 
-  -- none_of
-  r6 = pc.run (pc.none_of "abc") "xyz"
+  -- noneOf
+  r6 = pc.run (pc.noneOf "abc") "xyz"
   check "none_of ok" (toString r6.val) "x" world
-  r7 = pc.run (pc.none_of "abc") "abc"
+  r7 = pc.run (pc.noneOf "abc") "abc"
   check "none_of fail" r7.ok 0 world
 
   -- string
@@ -40,12 +40,12 @@ main world =
   check "seq2 ok" r9.ok 1 world
   check "seq2 val" (toString r9.val) "[a, b]" world
 
-  -- keep_left
-  r10 = pc.run (pc.keep_left (pc.char "a") (pc.char "b")) "abc"
+  -- keepLeft
+  r10 = pc.run (pc.keepLeft (pc.char "a") (pc.char "b")) "abc"
   check "keep_left" (toString r10.val) "a" world
 
-  -- keep_right
-  r11 = pc.run (pc.keep_right (pc.char "a") (pc.char "b")) "abc"
+  -- keepRight
+  r11 = pc.run (pc.keepRight (pc.char "a") (pc.char "b")) "abc"
   check "keep_right" (toString r11.val) "b" world
 
   -- alt
@@ -57,15 +57,15 @@ main world =
   check "pmap" (toString r13.val) "a!" world
 
   -- many
-  r14 = pc.run (pc.many (pc.one_of "0123456789")) "123abc"
+  r14 = pc.run (pc.many (pc.oneOf "0123456789")) "123abc"
   check "many ok" (toString r14.val) "[1, 2, 3]" world
-  r15 = pc.run (pc.many (pc.one_of "0123456789")) "abc"
+  r15 = pc.run (pc.many (pc.oneOf "0123456789")) "abc"
   check "many empty" (toString r15.val) "[]" world
 
   -- many1
-  r16 = pc.run (pc.many1 (pc.one_of "0123456789")) "456"
+  r16 = pc.run (pc.many1 (pc.oneOf "0123456789")) "456"
   check "many1 ok" (toString r16.val) "[4, 5, 6]" world
-  r17 = pc.run (pc.many1 (pc.one_of "0123456789")) "abc"
+  r17 = pc.run (pc.many1 (pc.oneOf "0123456789")) "abc"
   check "many1 fail" r17.ok 0 world
 
   -- choice
@@ -73,7 +73,7 @@ main world =
   check "choice ok" (toString r18.val) "a" world
 
   -- between
-  r19 = pc.run (pc.between (pc.char "(") (pc.char ")") (pc.one_of "abc")) "(a)"
+  r19 = pc.run (pc.between (pc.char "(") (pc.char ")") (pc.oneOf "abc")) "(a)"
   check "between" (toString r19.val) "a" world
 
   -- optional
@@ -94,7 +94,7 @@ main world =
   check "skip pos" r24.pos 1 world
 
   -- label
-  r25 = pc.run (pc.label "need digit" (pc.one_of "0123456789")) "abc"
+  r25 = pc.run (pc.label "need digit" (pc.oneOf "0123456789")) "abc"
   check "label" r25.err "need digit" world
 
 

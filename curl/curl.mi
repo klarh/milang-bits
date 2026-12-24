@@ -20,6 +20,7 @@
 -- Note that C calls are outside milang's capability model: code that can
 -- import this module can reach the network and read local files (file://
 -- URLs). See --no-ffi / --no-remote-ffi.
+{push} = import "std/list"
 
 _ann ffi ns = values =>
   ffi.bytes "miu_body" 1

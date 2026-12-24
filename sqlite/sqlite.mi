@@ -20,6 +20,7 @@
 -- result before returning. Note that C calls are outside milang's capability
 -- model: code that can import this module can read and write any database
 -- file the process can (see --no-ffi / --no-remote-ffi).
+{drop} = import "std/list"
 
 Sql = {SqlNull; SqlInt v; SqlFloat v; SqlText v; SqlBlob v}
 

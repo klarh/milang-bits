@@ -33,14 +33,14 @@ main world =
   check "run 3 steps" (sm.current (sm.run light ["next", "next", "next"])) "red" world
   check "run 2 steps" (sm.current (sm.run light ["next", "next"])) "yellow" world
   check "run 1 step" (sm.current (sm.run light ["next"])) "green" world
-  -- in_state
-  check "in_state yes" (sm.in_state light "red") 1 world
-  check "in_state no" (sm.in_state light "green") 0 world
-  -- can_handle
-  check "can_handle yes" (sm.can_handle light "next") 1 world
-  check "can_handle no" (sm.can_handle light "stop") 0 world
-  -- valid_events
-  check "valid_events red" (sm.valid_events light) ["next"] world
+  -- inState
+  check "in_state yes" (sm.inState light "red") 1 world
+  check "in_state no" (sm.inState light "green") 0 world
+  -- canHandle
+  check "can_handle yes" (sm.canHandle light "next") 1 world
+  check "can_handle no" (sm.canHandle light "stop") 0 world
+  -- validEvents
+  check "valid_events red" (sm.validEvents light) ["next"] world
   -- reachable
   check "reachable red" (sm.reachable light) ["green"] world
   -- door machine
@@ -49,7 +49,7 @@ main world =
   check "door lock" (sm.current (sm.step door "lock")) "locked" world
   check "door sequence" (sm.current (sm.run door ["open", "close", "lock", "unlock"])) "closed" world
   -- door valid events
-  check "door events" (sm.valid_events door) ["open", "lock"] world
+  check "door events" (sm.validEvents door) ["open", "lock"] world
   check "door reachable" (sm.reachable door) ["opened", "locked"] world
   -- skip invalid events in run
   check "skip invalid" (sm.current (sm.run door ["open", "lock", "close"])) "closed" world

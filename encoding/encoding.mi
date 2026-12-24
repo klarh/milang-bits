@@ -11,6 +11,7 @@
 --   enc.base64url "\xfb\xff"      -- "-_8" (URL-safe alphabet, no padding)
 --   enc.urlEncode "a b&c"         -- "a%20b%26c"
 --   enc.uuid4 world               -- "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
+{min} = import "std/math"
 
 _byte s i = default 0 (byteAt s i)
 _bytes s = map (\i -> _byte s i) (range 0 (len s))

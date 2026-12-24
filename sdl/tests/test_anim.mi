@@ -6,11 +6,11 @@ main world = r1
   dummy2 = sdl.quit win
   r1 = world.io.println "done"
 
-anim win frame = if (frame > 200) 0 (draw_frame win frame)
+anim win frame = if (frame > 200) 0 (drawFrame win frame)
 
-draw_frame win frame = anim win (frame + 1)
+drawFrame win frame = anim win (frame + 1)
   x = frame * 2
   d1 = sdl.clear win sdl.black
-  d2 = sdl.fill_rect win (sdl.rect x 100 30 30) sdl.red
+  d2 = sdl.fillRect win (sdl.rect x 100 30 30) sdl.red
   d3 = sdl.present win
   d4 = sdl.delay 16

@@ -41,7 +41,7 @@ main world =
   r7 = ap.parse spec ["--unknown", "-x", "file"]
   check "unknown args" r7.args ["--unknown", "-x", "file"] world
   -- Test 8: help text generation
-  h = ap.help_text "myapp" "a test app" spec
+  h = ap.helpText "myapp" "a test app" spec
   check "help contains name" (indexOf h "myapp") 0 world
   check "help contains verbose" ((indexOf h "verbose") >= 0) 1 world
   0

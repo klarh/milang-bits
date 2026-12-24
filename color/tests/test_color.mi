@@ -27,17 +27,17 @@ main world =
   check "black" (c.black "hi") (esc 30 + "hi" + esc 39) world
   check "white" (c.white "hi") (esc 37 + "hi" + esc 39) world
   -- Bright colors
-  check "bright_red" (c.bright_red "hi") (esc 91 + "hi" + esc 39) world
-  check "bright_green" (c.bright_green "hi") (esc 92 + "hi" + esc 39) world
+  check "bright_red" (c.brightRed "hi") (esc 91 + "hi" + esc 39) world
+  check "bright_green" (c.brightGreen "hi") (esc 92 + "hi" + esc 39) world
   -- Background colors
-  check "bg_red" (c.bg_red "hi") (esc 41 + "hi" + esc 49) world
-  check "bg_blue" (c.bg_blue "hi") (esc 44 + "hi" + esc 49) world
+  check "bg_red" (c.bgRed "hi") (esc 41 + "hi" + esc 49) world
+  check "bg_blue" (c.bgBlue "hi") (esc 44 + "hi" + esc 49) world
   -- 256 colors
   check "fg256" (c.fg256 196 "hi") ("\x1b[38;5;196m" + "hi" + esc 39) world
   check "bg256" (c.bg256 21 "hi") ("\x1b[48;5;21m" + "hi" + esc 49) world
   -- RGB colors
-  check "fg_rgb" (c.fg_rgb 255 0 128 "hi") ("\x1b[38;2;255;0;128m" + "hi" + esc 39) world
-  check "bg_rgb" (c.bg_rgb 0 255 0 "hi") ("\x1b[48;2;0;255;0m" + "hi" + esc 49) world
+  check "fg_rgb" (c.fgRgb 255 0 128 "hi") ("\x1b[38;2;255;0;128m" + "hi" + esc 39) world
+  check "bg_rgb" (c.bgRgb 0 255 0 "hi") ("\x1b[48;2;0;255;0m" + "hi" + esc 49) world
   -- Composition
   check "bold+red" (c.bold (c.red "hi")) (esc 1 + esc 31 + "hi" + esc 39 + esc 22) world
   -- Strip

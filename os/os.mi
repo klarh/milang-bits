@@ -13,6 +13,7 @@
 --     tmp = os.tempDir world.random world.fs.write "/tmp" "app-"
 --     ...
 --     os.removeTree world.fs (os.okOr "" tmp)
+{drop} = import "std/list"
 
 -- ── Environment (pass world.getEnv) ──────────────────────────────
 

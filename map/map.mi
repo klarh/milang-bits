@@ -8,6 +8,7 @@
 --   ages = m.fromList [(key = "ann"; val = 31), (key = "bob"; val = 27)]
 --   m.lookup "bob" ages             -- Just 27
 --   m.keys (m.insert "cy" 40 ages)  -- ["ann", "bob", "cy"]
+{push} = import "std/list"
 
 Tree = {Leaf; Node key val left right height}
 

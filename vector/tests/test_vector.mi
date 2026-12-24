@@ -43,12 +43,4 @@ main world =
   check "rotateAxis" (t.eq (rv3 (v.rotateAxis k (pi / 2) i)) (v.vec3 0.0 1.0 0.0)) world
   check "lerp3" (t.eq (v.lerp3 0.5 v.zero3 (v.vec3 2 4 6)) (v.vec3 1.0 2.0 3.0)) world
 
-  check "add" (t.eq (v.add [1, 2, 3] [10, 20, 30]) [11, 22, 33]) world
-  check "sub" (t.eq (v.sub [5, 5] [1, 2]) [4, 3]) world
-  check "scale" (t.eq (v.scale 3 [1, 2]) [3, 6]) world
-  check "dot" (t.eq (v.dot [1, 2, 3] [4, 5, 6]) 32) world
-  check "norm" (t.eq (v.norm [1, 2, 2, 4]) 5.0) world
-  check "cosine" (t.eq (r6 (v.cosine [1, 0] [1, 1])) (r6 (1.0 / 1.4142135623730951))) world
-  check "cosine zero" (t.eq (v.cosine [0, 0] [1, 1]) 0.0) world
-  check "centroid" (t.eq (v.centroid [[0, 0], [2, 4], [4, 2]]) [2.0, 2.0]) world
   0

@@ -1,0 +1,9 @@
+l = import "../lists.mi"
+main world =
+  k = len world.argv
+  xs = [1, 2, 3, 4, 5, k]
+  world.io.println [l.find (\x -> x > 2) xs, l.find (\x -> x > 9) xs, l.findIndex (\x -> x == 4) xs]
+  world.io.println [l.takeWhile (\x -> x < 3) xs, l.dropWhile (\x -> x < 3) xs, l.intersperse 0 [1, 2, 3], l.zipWith (\a b -> a * b) [1, 2, 3] [4, 5]]
+  world.io.println (l.span (\x -> x < 3) xs)
+  world.io.println [l.count (\x -> x % 2 == 0) xs, l.sumBy (\x -> x * 2) xs]
+  world.io.println [l.chunks 2 xs, l.windows 3 [1, 2, 3, 4], l.dedup [1, 1, 2, 2, 2, 1, k]]

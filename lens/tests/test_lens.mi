@@ -11,46 +11,46 @@ person = (name = "Alice"; age = 30; address = (city = "NYC"; zip = "10001"))
 
 main world =
   -- field lens: strings
-  name_lens = l.field "name"
-  check "view name" (l.view name_lens person) "Alice" world
+  nameLens = l.field "name"
+  check "view name" (l.view nameLens person) "Alice" world
 
   -- set through lens
-  p2 = l.set name_lens person "Bob"
-  check "set name" (l.view name_lens p2) "Bob" world
+  p2 = l.set nameLens person "Bob"
+  check "set name" (l.view nameLens p2) "Bob" world
 
   -- compose lenses for nested access
-  city_lens = l.compose (l.field "address") (l.field "city")
-  check "compose view" (l.view city_lens person) "NYC" world
-  p4 = l.set city_lens person "LA"
-  check "compose set" (l.view city_lens p4) "LA" world
-  check "compose preserves name" (l.view name_lens p4) "Alice" world
+  cityLens = l.compose (l.field "address") (l.field "city")
+  check "compose view" (l.view cityLens person) "NYC" world
+  p4 = l.set cityLens person "LA"
+  check "compose set" (l.view cityLens p4) "LA" world
+  check "compose preserves name" (l.view nameLens p4) "Alice" world
 
   -- over through composed lens
-  zip_lens = l.compose (l.field "address") (l.field "zip")
-  p5 = l.over zip_lens (\z -> z + "-5678") person
-  check "compose over" (l.view zip_lens p5) "10001-5678" world
+  zipLens = l.compose (l.field "address") (l.field "zip")
+  p5 = l.over zipLens (\z -> z + "-5678") person
+  check "compose over" (l.view zipLens p5) "10001-5678" world
 
   -- mapped lens
-  upper_name = l.mapped toUpper name_lens
-  check "mapped view" (l.view upper_name person) "ALICE" world
+  upperName = l.mapped toUpper nameLens
+  check "mapped view" (l.view upperName person) "ALICE" world
 
   -- constant lens
   c = l.constant "hello"
   check "constant view" (l.view c person) "hello" world
 
-  -- field_default
-  dl2 = l.field_default "name" "nobody"
+  -- fieldDefault
+  dl2 = l.fieldDefault "name" "nobody"
   check "field_default present" (l.view dl2 person) "Alice" world
 
-  -- path_lens for deep access
-  deep = l.path_lens ["address", "city"]
+  -- pathLens for deep access
+  deep = l.pathLens ["address", "city"]
   check "path_lens view" (l.view deep person) "NYC" world
   p6 = l.set deep person "SF"
   check "path_lens set" (l.view deep p6) "SF" world
 
   -- chained operations (string result)
-  age_lens = l.field "age"
-  p9 = l.set city_lens (l.over age_lens (\a -> a * 2) person) "Boston"
-  check "chained city" (l.view city_lens p9) "Boston" world
+  ageLens = l.field "age"
+  p9 = l.set cityLens (l.over ageLens (\a -> a * 2) person) "Boston"
+  check "chained city" (l.view cityLens p9) "Boston" world
 
   0

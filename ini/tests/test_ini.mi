@@ -1,0 +1,18 @@
+ini = import "../ini.mi"
+t = import "../../testing/testing.mi"
+
+check label result world = world.io.println (t.fmt label result)
+
+text = "# settings\nname = Alice\nage=30\n\n; another comment\n[server]\nhost = example.org\nport = 8080\n[paths]\nhome = /home/a=b\n[server]\ntls = on\n"
+
+main world =
+  k = len world.argv
+  cfg = ini.parse text
+  check "top key" (t.eq cfg.name "Alice") world
+  check "no spaces" (t.eq cfg.age "30") world
+  check "section" (t.eq cfg.server.host "example.org") world
+  check "value with =" (t.eq cfg.paths.home "/home/a=b") world
+  check "section reopened" (t.eq cfg.server.tls "on") world
+  check "earlier keys kept" (t.eq cfg.server.port "8080") world
+  check "runtime text" (t.eq (ini.parse ("x = " + toString k)).x (toString k)) world
+  check "empty" (t.eq (ini.parse "") ()) world

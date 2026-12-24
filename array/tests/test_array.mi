@@ -8,9 +8,9 @@ check label result world = world.io.println (te.fmt label result)
 main world =
   -- new + push + length
   a = arr.new 4
-  arr.push_back a 10
-  arr.push_back a 20
-  arr.push_back a 30
+  arr.pushBack a 10
+  arr.pushBack a 20
+  arr.pushBack a 30
   check "new+push length" (te.eq (arr.length a) 3) world
 
   -- get
@@ -25,10 +25,10 @@ main world =
   arr.set a 1 20
 
   -- pop
-  popped = arr.pop_back a
+  popped = arr.popBack a
   check "pop value" (te.eq popped 30) world
   check "pop length" (te.eq (arr.length a) 2) world
-  arr.push_back a 30
+  arr.pushBack a 30
 
   -- swap
   arr.swap a 0 2
@@ -37,23 +37,23 @@ main world =
   arr.swap a 0 2
 
   -- reverse
-  arr.reverse_mut a
+  arr.reverseMut a
   check "reverse 0" (te.eq (arr.get a 0) 30) world
   check "reverse 2" (te.eq (arr.get a 2) 10) world
-  arr.reverse_mut a
+  arr.reverseMut a
 
   -- sort
   b = arr.new 4
-  arr.push_back b 30
-  arr.push_back b 10
-  arr.push_back b 20
-  arr.sort_mut b
+  arr.pushBack b 30
+  arr.pushBack b 10
+  arr.pushBack b 20
+  arr.sortMut b
   check "sort 0" (te.eq (arr.get b 0) 10) world
   check "sort 1" (te.eq (arr.get b 1) 20) world
   check "sort 2" (te.eq (arr.get b 2) 30) world
 
   -- slice
-  s = arr.arr_slice a 0 2
+  s = arr.arrSlice a 0 2
   check "slice len" (te.eq (arr.length s) 2) world
   check "slice 0" (te.eq (arr.get s 0) 10) world
   check "slice 1" (te.eq (arr.get s 1) 20) world
@@ -64,93 +64,93 @@ main world =
   check "copy 0" (te.eq (arr.get c 0) (arr.get a 0)) world
 
   -- concat
-  d = arr.arr_concat a b
+  d = arr.arrConcat a b
   check "concat len" (te.eq (arr.length d) 6) world
 
-  -- index_of / contains
-  check "index_of found" (te.eq (arr.index_of a 20) 1) world
-  check "index_of missing" (te.eq (arr.index_of a 99) (0 - 1)) world
-  check "contains yes" (te.eq (arr.arr_contains a 10) 1) world
-  check "contains no" (te.eq (arr.arr_contains a 99) 0) world
+  -- arrIndexOf / contains
+  check "index_of found" (te.eq (arr.arrIndexOf a 20) 1) world
+  check "index_of missing" (te.eq (arr.arrIndexOf a 99) (0 - 1)) world
+  check "contains yes" (te.eq (arr.arrContains a 10) 1) world
+  check "contains no" (te.eq (arr.arrContains a 99) 0) world
 
-  -- from_list
-  e = arr.from_list [5, 15, 25]
+  -- fromList
+  e = arr.fromList [5, 15, 25]
   check "from_list len" (te.eq (arr.length e) 3) world
   check "from_list 0" (te.eq (arr.get e 0) 5) world
   check "from_list 2" (te.eq (arr.get e 2) 25) world
 
-  -- to_list
-  lst = arr.to_list e
+  -- toList
+  lst = arr.toList e
   check "to_list" (te.eq (toString lst) "[5, 15, 25]") world
 
-  -- arr_map
-  f = arr.arr_map (\x -> x * 2) e
+  -- arrMap
+  f = arr.arrMap (\x -> x * 2) e
   check "map 0" (te.eq (arr.get f 0) 10) world
   check "map 2" (te.eq (arr.get f 2) 50) world
 
-  -- arr_filter
-  g = arr.from_list [1, 2, 3, 4, 5]
-  h = arr.arr_filter (\x -> x > 3) g
+  -- arrFilter
+  g = arr.fromList [1, 2, 3, 4, 5]
+  h = arr.arrFilter (\x -> x > 3) g
   check "filter len" (te.eq (arr.length h) 2) world
   check "filter 0" (te.eq (arr.get h 0) 4) world
 
-  -- arr_fold / arr_sum
-  check "sum" (te.eq (arr.arr_sum g) 15) world
-  check "fold" (te.eq (arr.arr_fold (\acc x -> acc + x) 0 g) 15) world
+  -- arrFold / arrSum
+  check "sum" (te.eq (arr.arrSum g) 15) world
+  check "fold" (te.eq (arr.arrFold (\acc x -> acc + x) 0 g) 15) world
 
-  -- arr_to_string
-  check "to_string" (te.eq (arr.arr_to_string e) "[5, 15, 25]") world
+  -- arrToString
+  check "to_string" (te.eq (arr.arrToString e) "[5, 15, 25]") world
 
   -- clear
   arr.clear a
   check "clear" (te.eq (arr.length a) 0) world
 
-  -- from_range
-  r = arr.from_range 3 7
+  -- fromRange
+  r = arr.fromRange 3 7
   check "from_range len" (te.eq (arr.length r) 4) world
   check "from_range 0" (te.eq (arr.get r 0) 3) world
   check "from_range 3" (te.eq (arr.get r 3) 6) world
 
-  -- arr_take / arr_drop
-  t1 = arr.arr_take g 2
+  -- arrTake / arrDrop
+  t1 = arr.arrTake g 2
   check "take len" (te.eq (arr.length t1) 2) world
   check "take 0" (te.eq (arr.get t1 0) 1) world
-  d1 = arr.arr_drop g 3
+  d1 = arr.arrDrop g 3
   check "drop len" (te.eq (arr.length d1) 2) world
   check "drop 0" (te.eq (arr.get d1 0) 4) world
 
-  -- arr_any / arr_all / arr_count
-  check "any true" (te.eq (arr.arr_any (\x -> x > 3) g) 1) world
-  check "any false" (te.eq (arr.arr_any (\x -> x > 10) g) 0) world
-  check "all true" (te.eq (arr.arr_all (\x -> x > 0) g) 1) world
-  check "all false" (te.eq (arr.arr_all (\x -> x > 3) g) 0) world
-  check "count" (te.eq (arr.arr_count (\x -> x > 2) g) 3) world
+  -- arrAny / arrAll / arrCount
+  check "any true" (te.eq (arr.arrAny (\x -> x > 3) g) 1) world
+  check "any false" (te.eq (arr.arrAny (\x -> x > 10) g) 0) world
+  check "all true" (te.eq (arr.arrAll (\x -> x > 0) g) 1) world
+  check "all false" (te.eq (arr.arrAll (\x -> x > 3) g) 0) world
+  check "count" (te.eq (arr.arrCount (\x -> x > 2) g) 3) world
 
-  -- arr_min / arr_max
-  check "min" (te.eq (arr.arr_min g) 1) world
-  check "max" (te.eq (arr.arr_max g) 5) world
+  -- arrMin / arrMax
+  check "min" (te.eq (arr.arrMin g) 1) world
+  check "max" (te.eq (arr.arrMax g) 5) world
 
-  -- arr_find_index
-  check "find_index found" (te.eq (arr.arr_find_index (\x -> x == 3) g) 2) world
-  check "find_index not found" (te.eq (arr.arr_find_index (\x -> x > 10) g) (0 - 1)) world
+  -- arrFindIndex
+  check "find_index found" (te.eq (arr.arrFindIndex (\x -> x == 3) g) 2) world
+  check "find_index not found" (te.eq (arr.arrFindIndex (\x -> x > 10) g) (0 - 1)) world
 
-  -- arr_equals
-  g2 = arr.from_list [1, 2, 3, 4, 5]
-  check "equals true" (te.eq (arr.arr_equals g g2) 1) world
-  check "equals false" (te.eq (arr.arr_equals g e) 0) world
+  -- arrEquals
+  g2 = arr.fromList [1, 2, 3, 4, 5]
+  check "equals true" (te.eq (arr.arrEquals g g2) 1) world
+  check "equals false" (te.eq (arr.arrEquals g e) 0) world
 
-  -- arr_enumerate
-  en = arr.arr_enumerate e
+  -- arrEnumerate
+  en = arr.arrEnumerate e
   check "enumerate len" (te.eq (len en) 3) world
 
-  -- arr_zip
-  za = arr.from_list [10, 20, 30]
-  zb = arr.from_list [1, 2]
-  zr = arr.arr_zip za zb
+  -- arrZip
+  za = arr.fromList [10, 20, 30]
+  zb = arr.fromList [1, 2]
+  zr = arr.arrZip za zb
   check "zip len" (te.eq (len zr) 2) world
 
-  -- arr_zip_with
-  zw = arr.arr_zip_with (\x y -> x + y) za zb
+  -- arrZipWith
+  zw = arr.arrZipWith (\x y -> x + y) za zb
   check "zip_with len" (te.eq (len zw) 2) world
 
   0

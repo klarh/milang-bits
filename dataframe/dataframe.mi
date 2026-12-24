@@ -16,6 +16,7 @@
 -- fromCsv reads a header line and infers each column: Int if every
 -- non-empty field is an integer, else Float if every one is a number, else
 -- Str; empty fields are Nothing.
+{last; drop} = import "std/list"
 
 _csv = import "../csv/csv.mi"
 _list = import "std/list"

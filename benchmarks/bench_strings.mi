@@ -1,12 +1,14 @@
 -- Benchmark: String processing — build, reverse, scan
 -- Tests: string concatenation, character access, string traversal
 
-s = import "../strings/strings.mi"
+{occurrences} = import "../strings/strings.mi"
 
-build_str n acc = if (n <= 0) acc \
-  (build_str (n - 1) (acc + "abcdefghij"))
+buildStr n acc = if (n <= 0) acc \
+  (buildStr (n - 1) (acc + "abcdefghij"))
+
+strReverse s = join "" (reverse (map (\i -> slice s i (i + 1)) (range 0 (len s))))
 
 main world =
-  str = build_str 1000 ""
-  rev = s.str_reverse str
-  world.io.println (toString (strlen str + strlen rev + s.count str "a" + s.count rev "a"))
+  str = buildStr 1000 ""
+  rev = strReverse str
+  world.io.println (toString (len str + len rev + occurrences "a" str + occurrences "a" rev))

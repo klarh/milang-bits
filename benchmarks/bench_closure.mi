@@ -1,14 +1,14 @@
 -- Benchmark: Closure creation and application
 -- Tests: higher-order function overhead, closure allocation
 
-apply_n f n x = if (n <= 0) x (apply_n f (n - 1) (f x))
+applyN f n x = if (n <= 0) x (applyN f (n - 1) (f x))
 
-build_fns n acc = if (n <= 0) acc \
-  (build_fns (n - 1) (concat [(\x -> x + n)] acc))
+buildFns n acc = if (n <= 0) acc \
+  (buildFns (n - 1) (concat [(\x -> x + n)] acc))
 
-apply_all fns x = fold (\acc f -> f acc) x fns
+applyAll fns x = fold (\acc f -> f acc) x fns
 
 -- world.argv prevents compile-time evaluation
 main world = world.io.println (toString \
-  (apply_n (\x -> x + 1) (1000000 + fold (\a x -> a) 0 world.argv) 0 + \
-   apply_all (build_fns 10000 []) 0))
+  (applyN (\x -> x + 1) (1000000 + fold (\a x -> a) 0 world.argv) 0 + \
+   applyAll (buildFns 10000 []) 0))

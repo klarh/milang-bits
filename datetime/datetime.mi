@@ -12,6 +12,7 @@
 --   main world = world.io.println (d.toIso (d.now world))
 --
 -- Leap seconds are not represented (as in Unix time).
+{drop} = import "std/list"
 
 -- Floor division and modulo (milang's / and % truncate toward zero)
 _fdiv a b = (a - _fmod a b) / b
