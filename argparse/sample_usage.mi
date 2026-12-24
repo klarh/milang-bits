@@ -3,7 +3,7 @@ ap = import "argparse.mi"
 
 spec = [
   ap.flag "v" "verbose" "increase verbosity",
-  ap.opt  "o" "output"  "output file" "a.out"
+  ap.opt "o" "output" "output file" "a.out"
 ]
 
 handleOk result world = \

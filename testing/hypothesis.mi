@@ -17,7 +17,6 @@
 {charAt} = import "std/string"
 {at; init; push} = import "std/list"
 
-
 -- ── RNG (Park-Miller LCG, period 2^31-2) ──
 
 {abs} = import "std/math"

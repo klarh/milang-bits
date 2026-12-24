@@ -13,7 +13,6 @@ allShown r = r -> Ok = join " " (map mp.show r.value); Err = r.msg
 valueOr r = r -> Ok = r.value; Err = mp.MNil
 lenOr r = r -> Ok = toString (len (mp.asStr "" r.value)); Err = r.msg
 
-
 -- every case decodes at run time through one decoder (one copy in C)
 packCases = [
   (name = "pack nil"; v = mp.MNil; hex = "c0"),

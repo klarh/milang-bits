@@ -6,7 +6,6 @@
 
 {words; unwords} = import "std/string"
 
-
 -- s repeated n times
 repeat s n = join "" (map (\_ -> s) (range 0 n))
 repeat :: Str : Num : Str

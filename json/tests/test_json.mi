@@ -49,7 +49,6 @@ main world =
   check "empty input" (t.ok (startsWith (rt "") "ERR")) world
   check "digit after dot" (t.ok (startsWith (rt "1.") "ERR")) world
 
-
   -- nesting
   doc = parsed "{\"name\": \"milang\", \"tags\": [\"fp\", \"small\"], \"meta\": {\"stars\": 5, \"ok\": true, \"none\": null}}"
   check "nested roundtrip" (t.eq (j.stringify doc) "{\"name\":\"milang\",\"tags\":[\"fp\",\"small\"],\"meta\":{\"stars\":5,\"ok\":true,\"none\":null}}") world
@@ -62,7 +61,6 @@ main world =
   check "path out of range" (t.eq (j.path ["tags", "7"] doc) Nothing) world
   check "deep nesting" (t.eq (rt "[[[[[[1]]]]], {\"a\": {\"b\": {\"c\": []}}}]") "[[[[[[1]]]]],{\"a\":{\"b\":{\"c\":[]}}}]") world
   check "empty containers" (t.eq (rt "[{}, [], \"\"]") "[{},[],\"\"]") world
-
 
   check "pointer escapes" (t.eq (j.asNum 0 (default j.JNull (j.pointer "/a~1b/c~0d" (parsed "{\"a/b\": {\"c~d\": 7}}")))) 7) world
   withY = j.set "y" (j.JNum 1) (parsed "{\"x\": 1}")

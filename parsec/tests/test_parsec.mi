@@ -97,7 +97,6 @@ main world =
   r25 = pc.run (pc.label "need digit" (pc.oneOf "0123456789")) "abc"
   check "label" r25.err "need digit" world
 
-
   -- digit
   r28 = pc.run (pc.digit) "5abc"
   check "digit ok" (toString r28.val) "5" world
