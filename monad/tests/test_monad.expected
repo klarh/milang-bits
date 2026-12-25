@@ -1,4 +1,4 @@
-maybe ok: Just(5)
+maybe ok: Just (val = 5)
 maybe fail: Nothing
 identity: 30
 collect: [3, 12, 10]
