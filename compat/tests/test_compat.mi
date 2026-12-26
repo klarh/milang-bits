@@ -1,0 +1,17 @@
+compat = import "../compat.mi"
+yn b = if b "yes" "no"
+-- (holds on any compiler that has compat at all)
+_ = compat.require [compat.atLeast "0.0", compat.feature "toFloat"]
+readLink world p = if (compat.has "world.fs.read.link") "link" "no link"
+main world =
+  world.io.println (toString (compat.versionParts "v1.10.3"))
+  world.io.println (yn (compat.atLeast "0.0").ok)
+  world.io.println (yn (compat.atLeast "999.1").ok)
+  world.io.println (yn (compat.before "999").ok)
+  world.io.println (compat.atLeast "0.2").what
+  world.io.println (yn (compat.has "world.fs.read.link"))
+  world.io.println (yn (compat.has "world.fs.read.fly"))
+  world.io.println (yn (compat.anyOf [compat.feature "nope", compat.feature "toInt"]).ok)
+  world.io.println (compat.anyOf [compat.feature "a", compat.feature "b"]).what
+  world.io.println (toString (compat.require []))
+  world.io.println (readLink world "x")
