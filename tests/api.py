@@ -72,12 +72,8 @@ def main():
         if args.verbose:
             print("  " + text.replace("\n", "\n  "))
     nums = [int(x) for x in tag.lstrip("v").split(".")]
-    # (before 1.0.0 everything shifts down one: a breaking change is the
-    # second number, anything else the third)
-    if nums[0] == 0:
-        bump = {"major": 1, "minor": 2, "patch": 2}[worst]
-    else:
-        bump = {"major": 0, "minor": 1, "patch": 2}[worst]
+    bump = {"major": 0, "minor": 1, "patch": 2}[worst]
+    nums = (nums + [0, 0, 0])[:3]
     nums = nums[:bump] + [nums[bump] + 1] + [0] * (2 - bump)
     print("release: %s (%s -> v%s)" % (worst, tag, ".".join(map(str, nums))))
     return 1 if failed else 0

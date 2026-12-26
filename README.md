@@ -146,9 +146,9 @@ milang test --exclude sdl --exclude tk --interpret
 
 Releases are tagged `vX.Y.Z`. Before tagging one, `tests/api.py` compares
 every module's public names with the last release and prints the version
-the changes call for (a removed or changed name is a breaking change, an
-added one a minor one; before 1.0.0, a breaking change moves the second
-number and anything else the third):
+the changes call for: a removed or changed name is a major release, an
+added one a minor release, and anything else a bugfix release (0.y.z too:
+the numbers are always major.minor.bugfix):
 
 ```sh
 python tests/api.py -m path/to/milang -v
