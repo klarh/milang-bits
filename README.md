@@ -141,6 +141,18 @@ milang test --exclude sdl --interpret
 `tests/run.py -m path/to/milang` does the same for older milang versions
 (it skips SDL by default, and also runs the files in `bugs/`).
 
+## Releasing
+
+Releases are tagged `vX.Y.Z`. Before tagging one, `tests/api.py` compares
+every module's public names with the last release and prints the version
+the changes call for (a removed or changed name is a breaking change, an
+added one a minor one; before 1.0.0, a breaking change moves the second
+number and anything else the third):
+
+```sh
+python tests/api.py -m path/to/milang -v
+```
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
