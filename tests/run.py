@@ -7,7 +7,7 @@ Modeled on milang-copilot/tests/run.py.
 Usage:
     python tests/run.py -m ./milang
     python tests/run.py -m ./milang -n 4 -t 60
-    python tests/run.py -m ./milang --exclude sdl  # skip SDL tests (need display)
+    python tests/run.py -m ./milang --exclude sdl tk  # skip SDL and Tk tests (need display)
 """
 
 import argparse
@@ -32,7 +32,7 @@ parser.add_argument(
     "--cc", default=None, help="C compiler to pass to milang (e.g. gcc, clang)"
 )
 parser.add_argument(
-    "--exclude", nargs="*", default=["sdl"], help="Library dirs to exclude (default: sdl)"
+    "--exclude", nargs="*", default=["sdl", "tk"], help="Library dirs to exclude (default: sdl, tk: they open windows)"
 )
 parser.add_argument(
     "--interpret", action="store_true", help="Run with --interpret flag"

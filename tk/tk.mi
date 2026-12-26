@@ -1,0 +1,235 @@
+-- tk: Tk GUIs (windows, widgets, events), through a wish process
+--
+--   t = tk.open world                        -- Ok Tk, or Err why not
+--   tk.widget t "button" ".b" (text = "Save"; command = tk.event "save")
+--   tk.pack t ".b" (side = "left"; padx = 4)
+--   tk.nextEvent t (-1)                      -- Just (val = (name = "save"; args = []))
+--
+-- Everything Tk does is reachable: eval runs any Tcl script, and widget,
+-- configure, pack, bind and the rest build the common commands, with the
+-- options as a record (text = "Save" is -text Save). A Tk callback cannot
+-- call milang code (Tk runs in another process): it is a named event
+-- (event "save", or eventWith "key" ["%K"] for Tk's % substitutions),
+-- which nextEvent hands to the program.
+--
+-- Needs wish (Tk 8.6 or newer) on PATH, or openWith's cmd. The wish is
+-- stopped when the program exits, or with close.
+
+{startsWith} = import "std/string"
+{drop} = import "std/list"
+compat = import "../compat/compat.mi"
+
+-- (process.spawn is newer than milang 0.1.1)
+_ = compat.require [compat.feature "world.process.spawn"]
+
+-- | The Tcl that wish runs first: requests come as commands on its input
+-- (milang::call SCRIPT), and each gets one reply on its output,
+-- "STATUS LENGTH\n" and then LENGTH bytes (UTF-8). Events from Tk
+-- callbacks wait in a queue until milang::wait asks for one.
+_boot = join "\n" [
+  "fconfigure stdin -encoding utf-8",
+  "fconfigure stdout -translation binary -encoding binary",
+  "namespace eval milang { variable queue {}; variable waiting 0; variable timer {} }",
+  "proc milang::send {status payload} {",
+  "  set b [encoding convertto utf-8 $payload]",
+  "  puts -nonewline stdout [string cat $status { } [string length $b] \\n $b]",
+  "  flush stdout",
+  "}",
+  "proc milang::items {xs} {",
+  "  set out {}",
+  "  foreach x $xs { append out [string length [encoding convertto utf-8 $x]] : $x }",
+  "  return $out",
+  "}",
+  "proc milang::call {script} {",
+  "  if {[catch {uplevel #0 $script} r]} { milang::send error $r } else { milang::send ok $r }",
+  "}",
+  "proc milang::callList {script} {",
+  "  if {[catch {uplevel #0 $script} r]} { milang::send error $r } else { milang::send ok [milang::items $r] }",
+  "}",
+  "proc milang::event {name args} {",
+  "  variable queue",
+  "  lappend queue [milang::items [linsert $args 0 $name]]",
+  "  milang::deliver",
+  "}",
+  "proc milang::deliver {} {",
+  "  variable queue; variable waiting; variable timer",
+  "  if {$waiting && [llength $queue]} {",
+  "    set waiting 0",
+  "    if {$timer ne {}} { after cancel $timer; set timer {} }",
+  "    set e [lindex $queue 0]; set queue [lrange $queue 1 end]",
+  "    milang::send event $e",
+  "  }",
+  "}",
+  "proc milang::wait {ms} {",
+  "  variable waiting; variable timer",
+  "  set waiting 1",
+  "  if {$ms >= 0} { set timer [after $ms milang::timeout] }",
+  "  milang::deliver",
+  "}",
+  "proc milang::timeout {} {",
+  "  variable waiting; variable timer",
+  "  set timer {}",
+  "  if {$waiting} { set waiting 0; milang::send timeout {} }",
+  "}",
+  "proc bgerror {msg} { milang::event error $msg }",
+  ""]
+
+-- ── Starting and stopping ─────────────────────────────────────────
+
+-- | Start Tk (wish on PATH): Ok Tk, or Err why not
+open world = openWith world "wish" []
+
+-- | Start Tk with another program (a wish, or a tclsh that loads Tk)
+openWith world cmd args =
+  pr = world.process
+  (pr.spawn (cmd = cmd; args = args)) ->
+    Err {msg} = Err ("tk: " + msg)
+    Ok {value} =
+      t = (process = pr; p = value)
+      (pr.write value _boot) ->
+        Err {msg} = Err ("tk: " + msg)
+        Ok =
+          (eval t "package require Tk") ->
+            Ok = Ok t
+            Err {msg} = Err (if (startsWith msg "tk: ") msg ("tk: " + msg))
+
+-- | Stop Tk (its windows close): its exit status
+close t =
+  _ = t.process.write t.p "exit\n"
+  t.process.wait t.p
+
+-- ── Tcl ───────────────────────────────────────────────────────────
+
+-- | A string as one Tcl word, whatever it holds
+quote s = if (s == "") "{}" (fold (\acc r -> replace acc r._0 r._1) s _specials)
+_specials = [("\\", "\\\\"), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t"), (" ", "\\ "),
+             ("\"", "\\\""), ("$", "\\$"), ("[", "\\["), ("]", "\\]"), ("{", "\\{"),
+             ("}", "\\}"), (";", "\\;"), ("#", "\\#")]
+
+-- | A value as one Tcl word: a string quoted, a number written out, True
+-- and False as 1 and 0, a list as a Tcl list
+word v = typeOf v ->
+  "Str" = quote v
+  "Record" = v ->
+    True = "1"
+    False = "0"
+    [] = "{}"
+    [x, ...xs] = quote (list v)
+    _ = quote (toString v)
+  _ = quote (toString v)
+
+-- | Values as a Tcl list
+list vs = join " " (map word vs)
+
+-- | A record of options as Tk writes them: (text = "Hi"; padx = 4) is
+-- -text Hi -padx 4
+options opts = _options (fieldNames opts) (fields opts)
+_options names values = names ->
+  [] = ""
+  [n, ...ns] = values ->
+    [v, ...vs] = " -" + n + " " + word v + _options ns vs
+    _ = ""
+
+-- | Run a Tcl script: Ok its result, or Err its error
+eval t script = _request t ("milang::call " + quote script + "\n") (\s -> s)
+
+-- | Run a Tcl script whose result is a list: Ok its items
+evalList t script = _request t ("milang::callList " + quote script + "\n") _items
+
+_request t line decode =
+  (t.process.write t.p line) ->
+    Err = Err "tk: wish has exited"
+    Ok =
+      r = _reply t
+      r.status ->
+        "ok" = Ok (decode r.payload)
+        "error" = Err r.payload
+        _ = Err "tk: wish has exited"
+
+-- one reply: (status; payload)
+_reply t = (t.process.readLine t.p) ->
+  Just {val} =
+    sp = indexOf val " "
+    n = default 0 (toInt (slice val (sp + 1) (len val)))
+    (status = slice val 0 sp; payload = _readExact t n "")
+  _ = (status = "closed"; payload = "")
+
+_readExact t n acc = if (len acc >= n) acc \
+  ((t.process.read t.p (n - len acc)) -> Just {val} = _readExact t n (acc + val); _ = acc)
+
+-- items written by milang::items: LENGTH:BYTES, one after another
+_items s = _itemsFrom s 0 []
+_itemsFrom s i acc = if (i >= len s) acc (_itemAt s i (indexOf (slice s i (len s)) ":") acc)
+_itemAt s i c acc =
+  n = default 0 (toInt (slice s i (i + c)))
+  start = i + c + 1
+  _itemsFrom s (start + n) (concat acc [slice s start (start + n)])
+
+-- ── Widgets ───────────────────────────────────────────────────────
+
+-- | Make a widget: kind ("button", "label", "ttk::entry", ...), its path
+-- (".f.b") and options. Ok its path
+widget t kind path opts = eval t (kind + " " + quote path + options opts)
+
+-- | Change a widget's options
+configure t path opts = eval t (quote path + " configure" + options opts)
+
+-- | An option of a widget ("text"): Ok its value
+cget t path opt = eval t (quote path + " cget -" + opt)
+
+-- | Remove widgets (and what is inside them)
+destroy t paths = eval t ("destroy " + list paths)
+
+-- | The widgets inside one: Ok their paths
+children t path = evalList t ("winfo children " + quote path)
+
+-- | Whether a widget exists
+exists t path = (eval t ("winfo exists " + quote path)) -> Ok {value} = value == "1"; _ = False
+
+-- | Call a widget's own command: call t ".lb" ["insert", "end", "item"]
+call t path args = eval t (quote path + " " + list args)
+
+-- | Place widgets with a geometry manager (options as a record)
+pack t path opts = eval t ("pack " + quote path + options opts)
+grid t path opts = eval t ("grid " + quote path + options opts)
+place t path opts = eval t ("place " + quote path + options opts)
+
+-- | The window manager: wm t ["title", ".", "My app"]
+wm t args = eval t ("wm " + list args)
+
+-- ── Variables ─────────────────────────────────────────────────────
+
+-- | Set a (global) Tcl variable, as a widget's -textvariable or -variable
+setVar t name value = eval t ("set " + quote ("::" + name) + " " + word value)
+
+-- | A Tcl variable's value: Ok it, or Err when it is not set
+getVar t name = eval t ("set " + quote ("::" + name))
+
+-- ── Events ────────────────────────────────────────────────────────
+
+-- | A callback (-command, bind) that sends the event name to the program
+event name = "milang::event " + quote name
+
+-- | A callback that sends the name with Tk's substitutions as arguments:
+-- eventWith "key" ["%K", "%x", "%y"]
+eventWith name subs = event name + " " + join " " subs
+
+-- | Bind an event sequence ("<Return>", "<Button-1>") on a widget (or a
+-- class, or "all") to a callback
+bind t path sequence callback = eval t ("bind " + quote path + " " + quote sequence + " " + quote callback)
+
+-- | The next event: Just (val = (name; args)), Timeout when timeout seconds pass
+-- first (a negative timeout waits as long as it takes), Nothing when Tk
+-- has exited. A Tcl error in a callback comes as the event "error".
+nextEvent t timeout =
+  ms = if (timeout < 0) (-1) (round (timeout * 1000.0))
+  (t.process.write t.p ("milang::wait " + toString ms + "\n")) ->
+    Err = Nothing
+    Ok =
+      r = _reply t
+      r.status ->
+        "event" =
+          items = _items r.payload
+          Just (val = (name = default "" (head items); args = drop 1 items))
+        "timeout" = Timeout
+        _ = Nothing

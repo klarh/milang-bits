@@ -1,0 +1,56 @@
+tk = import "../tk.mi"
+t = import "../../testing/testing.mi"
+
+check label result world = world.io.println (t.fmt label result)
+
+-- (Tk needs a display: without one, the tests say so and pass)
+main world = (tk.open world) ->
+  Err {msg} = world.io.println ("SKIP: " + msg)
+  Ok {value} = run value world
+
+-- (its window shows while the tests run: Tk sends events only to windows
+-- on the screen)
+run k world =
+  check "eval" (t.eq (tk.eval k "expr {6 * 7}") (Ok "42")) world
+  check "eval error" (t.eq (tk.eval k "nosuchcommand") (Err "invalid command name \"nosuchcommand\"")) world
+  -- quoting: what Tcl would read as syntax arrives as it was written
+  odd = "a b; [exit] $x {y} \"q\" \\ \n#c é"
+  check "quote round trip" (t.eq (tk.eval k ("set s " + tk.quote odd)) (Ok odd)) world
+  check "empty string" (t.eq (tk.eval k ("string length " + tk.quote "")) (Ok "0")) world
+  check "word" (t.eq [tk.word True, tk.word False, tk.word 2.5, tk.word "a b", tk.word ["x y", "z"]] ["1", "0", "2.5", "a\\ b", "x\\\\\\ y\\ z"]) world
+  check "list" (t.eq (tk.evalList k ("list " + tk.list ["a b", "", "c", "4"])) (Ok ["a b", "", "c", "4"])) world
+  check "options" (t.eq (tk.options (text = "Hi there"; padx = 4)) " -text Hi\\ there -padx 4") world
+  -- widgets
+  check "widget" (t.eq (tk.widget k "button" ".b" (text = "Save"; command = tk.event "save")) (Ok ".b")) world
+  check "cget" (t.eq (tk.cget k ".b" "text") (Ok "Save")) world
+  _ = tk.configure k ".b" (text = "Saved")
+  check "configure" (t.eq (tk.cget k ".b" "text") (Ok "Saved")) world
+  _ = tk.pack k ".b" (side = "left"; padx = 4)
+  check "children" (t.eq (tk.children k ".") (Ok [".b"])) world
+  check "exists" (t.ok (tk.exists k ".b")) world
+  check "not exists" (t.notOk (tk.exists k ".nope")) world
+  -- variables
+  _ = tk.setVar k "name" "Ann Lee"
+  _ = tk.widget k "entry" ".e" (textvariable = "name")
+  _ = tk.pack k ".e" (fill = "x")
+  _ = tk.eval k "tkwait visibility .e"
+  check "getVar" (t.eq (tk.getVar k "name") (Ok "Ann Lee")) world
+  check "entry reads it" (t.eq (tk.call k ".e" ["get"]) (Ok "Ann Lee")) world
+  -- events: a button's command, a binding with substitutions, a timeout
+  check "no event yet" (t.eq (tk.nextEvent k 0.05) Timeout) world
+  _ = tk.call k ".b" ["invoke"]
+  check "command event" (t.eq (tk.nextEvent k 1) (Just (val = (name = "save"; args = [])))) world
+  _ = tk.bind k ".e" "<<Hello>>" (tk.eventWith "hello" ["%W", "%d"])
+  _ = tk.eval k "event generate .e <<Hello>> -data {two words}"
+  check "bound event" (t.eq (tk.nextEvent k 1) (Just (val = (name = "hello"; args = [".e", "two words"])))) world
+  -- events from a script queue up until asked for
+  _ = tk.eval k "milang::event one; milang::event two 2"
+  check "queued 1" (t.eq (tk.nextEvent k 1) (Just (val = (name = "one"; args = [])))) world
+  check "queued 2" (t.eq (tk.nextEvent k 1) (Just (val = (name = "two"; args = ["2"])))) world
+  -- an error in a callback is an event
+  _ = tk.eval k "after 0 {error oops}"
+  check "error event" (t.eq (tk.nextEvent k 1) (Just (val = (name = "error"; args = ["oops"])))) world
+  _ = tk.destroy k [".b", ".e"]
+  check "destroy" (t.eq (tk.children k ".") (Ok [])) world
+  check "close" (t.eq (tk.close k) 0) world
+  check "after close" (t.eq (tk.nextEvent k 0.1) Nothing) world

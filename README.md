@@ -105,6 +105,7 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 | Library | Description |
 |---------|-------------|
 | **[sdl](sdl/)** | SDL2 graphics bindings via FFI. Window management, 2D rendering (rects, lines, points), text rendering (SDL2_ttf), event handling, render-to-texture canvas. Includes [bouncing ball](sdl/examples/bouncing_ball.mi) and [drawing canvas](sdl/examples/canvas.mi) examples. |
+| **[tk](tk/)** | Tk GUIs through a `wish` process: `open`, `eval`/`evalList` for any Tcl, `widget`, `configure`, `cget`, `pack`/`grid`/`place`, `bind`, `wm`, Tcl variables (`setVar`/`getVar`), and events from Tk callbacks (`event`, `eventWith`, `nextEvent` with a timeout); `quote`, `word` and `options` write Tcl words. Needs `wish` (Tk 8.6) and a milang with `world.process.spawn` (newer than 0.1.1). |
 
 ### Testing & Output
 
@@ -130,16 +131,16 @@ lines:
 milang run array/tests/test_array.mi
 ```
 
-Run the whole suite in parallel with `milang test` (SDL tests need a
-display, so leave them out unless you have one):
+Run the whole suite in parallel with `milang test` (the SDL and Tk tests
+open windows, so leave them out unless you have a display):
 
 ```sh
-milang test --exclude sdl                # compiled
-milang test --exclude sdl --interpret
+milang test --exclude sdl --exclude tk                # compiled
+milang test --exclude sdl --exclude tk --interpret
 ```
 
 `tests/run.py -m path/to/milang` does the same for older milang versions
-(it skips SDL by default, and also runs the files in `bugs/`).
+(it skips SDL and Tk by default, and also runs the files in `bugs/`).
 
 ## Releasing
 
