@@ -1,16 +1,16 @@
 -- compat: what a package needs of the compiler, checked at compile time.
 --
 --   compat = import "../compat/compat.mi"
---   _ = compat.require [compat.atLeast "0.2", compat.feature "world.fs.read.link"]
+--   _ = compat.require [compat.atLeast "0.2.0", compat.feature "world.fs.read.link"]
 --
 -- A requirement that is not met fails the build, at the require, with what
--- is missing: "needs milang 0.2 or newer (this is milang 0.1)". Everything
+-- is missing: "needs milang 0.2.0 or newer (this is milang 0.1.0)". Everything
 -- here folds away at compile time; nothing of it is left in the program.
 --
 -- For code that can do without a feature, test for it instead of
 -- requiring it: has "world.fs.read.link", or the compiler's own
 -- compiles #(world.fs.read.link), which also sees names, module fields and
--- types (compiles is in milang 0.1 and newer; so is this module).
+-- types (compiles is in milang 0.1.0 and newer; so is this module).
 
 {startsWith} = import "std/string"
 
@@ -33,7 +33,7 @@ _atOrAfterFrom x xs b = b ->
   [] = True
   [y, ...ys] = if (x == y) (_atOrAfter xs ys) (x > y)
 
--- | The requirement that milang be version v or newer ("0.2")
+-- | The requirement that milang be version v or newer ("0.2.0")
 atLeast v = (ok = _atOrAfter milang.release (versionParts v); what = "milang " + v + " or newer")
 
 -- | The requirement that milang be older than version v (for code that
