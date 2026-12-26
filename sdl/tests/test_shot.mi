@@ -1,0 +1,18 @@
+-- Draws shapes and text, saves a screenshot (SDL_VIDEODRIVER=offscreen works)
+sdl = import "../sdl.mi"
+
+main world =
+  out = default "shot.png" (head (drop 1 world.argv))
+  win = sdl.init 320 200 "shot"
+  font = sdl.openFont 16
+  sdl.clear win (sdl.rgb 20 24 32)
+  sdl.fillRect win (sdl.rect 10 10 60 40) sdl.red
+  sdl.fillCircle win 160 100 40 (sdl.rgb 60 160 255)
+  sdl.drawCircle win 160 100 55 sdl.yellow
+  sdl.drawLine win 0 199 319 0 (sdl.color 255 255 255 128)
+  w = sdl.drawTextWith win font "hello, milang" 10 170 sdl.white
+  r = sdl.screenshot win 320 200 out
+  sdl.present win
+  sdl.quit win
+  world.io.println ("text width " + toString w + ", saved " + toString r)
+{drop} = import "std/list"

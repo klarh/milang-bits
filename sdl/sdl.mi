@@ -1,8 +1,11 @@
+-- sdl: windows, 2D drawing, text and input with SDL2 (and SDL2_ttf,
+-- SDL2_image for screenshots)
+
 ann ffi ns = values =>
   ffi.struct "SDL_Rect" |> ffi.field "x" "int32" |> ffi.field "y" "int32" |> ffi.field "w" "int32" |> ffi.field "h" "int32"
   ffi.struct "SDL_Color" |> ffi.field "r" "uint8" |> ffi.field "g" "uint8" |> ffi.field "b" "uint8" |> ffi.field "a" "uint8"
-  ffi.opaque "SDL_Event" |> ffi.include "<SDL2/SDL_events.h>" |> ffi.accessor "type" "uint32" |> ffi.accessor "key.keysym.sym" "int32" |> ffi.accessor "motion.x" "int32" |> ffi.accessor "motion.y" "int32" |> ffi.accessor "button.x" "int32" |> ffi.accessor "button.y" "int32"
-  ffi.opaque "SDL_Surface" |> ffi.include "<SDL2/SDL_surface.h>" |> ffi.accessor "w" "int32" |> ffi.accessor "h" "int32"
+  ffi.opaque "SDL_Event" |> ffi.include "<SDL2/SDL_events.h>" |> ffi.accessor "type" "uint32" |> ffi.accessor "key.keysym.sym" "int32" |> ffi.accessor "motion.x" "int32" |> ffi.accessor "motion.y" "int32" |> ffi.accessor "button.x" "int32" |> ffi.accessor "button.y" "int32" |> ffi.accessor "button.button" "uint8"
+  ffi.opaque "SDL_Surface" |> ffi.include "<SDL2/SDL_surface.h>" |> ffi.accessor "w" "int32" |> ffi.accessor "h" "int32" |> ffi.accessor "pixels" "ptr" |> ffi.accessor "pitch" "int32"
 
 sdl = import' "/usr/include/SDL2/SDL_ttf.h" ((
   filter = ["SDL_Init", "SDL_Quit", "SDL_CreateWindow", "SDL_DestroyWindow",
@@ -15,6 +18,10 @@ sdl = import' "/usr/include/SDL2/SDL_ttf.h" ((
             "SDL_DestroyTexture", "SDL_FreeSurface",
             "SDL_PollEvent", "SDL_Delay", "SDL_GetTicks",
             "SDL_SetWindowTitle",
+            "SDL_SetRenderDrawBlendMode", "SDL_BLENDMODE_BLEND",
+            "SDL_CreateRGBSurfaceWithFormat", "SDL_RenderReadPixels",
+            "SDL_PIXELFORMAT_ARGB8888",
+            "SDL_BUTTON_LEFT", "SDL_BUTTON_MIDDLE", "SDL_BUTTON_RIGHT",
             "TTF_Init", "TTF_Quit", "TTF_OpenFont", "TTF_CloseFont",
             "TTF_RenderText_Blended",
             "calloc", "free",
@@ -27,8 +34,15 @@ sdl = import' "/usr/include/SDL2/SDL_ttf.h" ((
             "SDL_MOUSEMOTION", "SDL_MOUSEBUTTONDOWN", "SDL_MOUSEBUTTONUP",
             "SDLK_ESCAPE", "SDLK_SPACE", "SDLK_RETURN",
             "SDLK_UP", "SDLK_DOWN", "SDLK_LEFT", "SDLK_RIGHT",
-            "SDLK_a", "SDLK_d", "SDLK_s", "SDLK_w"];
+            "SDLK_a", "SDLK_d", "SDLK_s", "SDLK_w",
+            "SDLK_n", "SDLK_p", "SDLK_q", "SDLK_r"];
   flags = "-lSDL2 -lSDL2_ttf";
+  annotate = ann
+))
+{sqrt; sin; cos; tau; max} = import "std/math"
+img = import' "/usr/include/SDL2/SDL_image.h" ((
+  filter = ["IMG_SavePNG"]
+  flags = "-lSDL2_image"
   annotate = ann
 ))
 
@@ -39,6 +53,11 @@ evtKeyup = sdl.SDL_KEYUP
 evtMousemotion = sdl.SDL_MOUSEMOTION
 evtMousedown = sdl.SDL_MOUSEBUTTONDOWN
 evtMouseup = sdl.SDL_MOUSEBUTTONUP
+
+-- Mouse buttons (an event's button)
+buttonLeft = sdl.SDL_BUTTON_LEFT
+buttonMiddle = sdl.SDL_BUTTON_MIDDLE
+buttonRight = sdl.SDL_BUTTON_RIGHT
 
 -- Key constants (all auto-extracted from SDL2 headers)
 keyEscape = sdl.SDLK_ESCAPE
@@ -52,6 +71,10 @@ keyA = sdl.SDLK_a
 keyD = sdl.SDLK_d
 keyS = sdl.SDLK_s
 keyW = sdl.SDLK_w
+keyN = sdl.SDLK_n
+keyP = sdl.SDLK_p
+keyQ = sdl.SDLK_q
+keyR = sdl.SDLK_r
 
 -- Color constructors
 color r g b a = (r = r; g = g; b = b; a = a)
@@ -76,11 +99,13 @@ init w h title = (window = win; renderer = ren; event = ev)
   win = sdl.SDL_CreateWindow title sdl.SDL_WINDOWPOS_CENTERED sdl.SDL_WINDOWPOS_CENTERED w h sdl.SDL_WINDOW_SHOWN
   ren = sdl.SDL_CreateRenderer win (0 - 1) (sdl.SDL_RENDERER_ACCELERATED + sdl.SDL_RENDERER_PRESENTVSYNC)
   ev = gc_manage (sdl.calloc 1 56).val sdl.free
+  d3 = sdl.SDL_SetRenderDrawBlendMode ren sdl.SDL_BLENDMODE_BLEND
 
 quit ctx = r
   r1 = sdl.SDL_DestroyRenderer ctx.renderer
   r2 = sdl.SDL_DestroyWindow ctx.window
-  r3 = sdl.TTF_Quit 0
+  -- (not TTF_Quit: fonts from openFont are closed when the program ends,
+  -- after this, and need SDL_ttf still there)
   r = sdl.SDL_Quit 0
 
 -- Drawing
@@ -113,7 +138,8 @@ nextEvent ctx = ev
   ekey = if (etype == sdl.SDL_KEYDOWN) (sdl.SDL_Event_key_keysym_sym ctx.event) (if (etype == sdl.SDL_KEYUP) (sdl.SDL_Event_key_keysym_sym ctx.event) 0)
   emx = if (etype == sdl.SDL_MOUSEMOTION) (sdl.SDL_Event_motion_x ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONDOWN) (sdl.SDL_Event_button_x ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_x ctx.event) 0))
   emy = if (etype == sdl.SDL_MOUSEMOTION) (sdl.SDL_Event_motion_y ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONDOWN) (sdl.SDL_Event_button_y ctx.event) (if (etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_y ctx.event) 0))
-  ev = (type = etype; key = ekey; mx = emx; my = emy)
+  ebutton = if (etype == sdl.SDL_MOUSEBUTTONDOWN || etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_button ctx.event) 0
+  ev = (type = etype; key = ekey; mx = emx; my = emy; button = ebutton)
 
 pollEvent ctx = sdl.SDL_PollEvent ctx.event
 eventType ctx = sdl.SDL_Event_type ctx.event
@@ -137,8 +163,18 @@ tryFont path rest size = result
   f = sdl.TTF_OpenFont path size
   result = if (ptrIsNull f) (findFont rest size) f.val
 
+-- Text in a new font each call (openFont once and drawTextWith is faster)
 drawText ctx text x y size c = r
   font = loadFont size
+  w = drawTextWith ctx font text x y c
+  r = sdl.TTF_CloseFont font
+
+-- A font to draw with (0 if none of fontPaths is there); closed when
+-- it is no longer used
+openFont size = gc_manage (loadFont size) sdl.TTF_CloseFont
+
+-- Draw text with a font from openFont; its width in pixels
+drawTextWith ctx font text x y c = if (text == "") 0 w
   sc = (r = c.r; g = c.g; b = c.b; a = c.a)
   surf = (sdl.TTF_RenderText_Blended font text sc).val
   tex = sdl.SDL_CreateTextureFromSurface ctx.renderer surf
@@ -148,11 +184,40 @@ drawText ctx text x y size c = r
   d1 = sdl.SDL_RenderCopy ctx.renderer tex Nothing dst
   d2 = sdl.SDL_DestroyTexture tex
   d3 = sdl.SDL_FreeSurface surf
-  r = sdl.TTF_CloseFont font
+  w = sw
+
+-- Circles: filled (a line per row) and outlined (points around it)
+fillCircle ctx cx cy radius c =
+  d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
+  fold (\acc dy -> acc + _circleRow ctx cx cy radius dy) 0 (range (0 - radius) (radius + 1))
+_circleRow ctx cx cy radius dy = sdl.SDL_RenderDrawLine ctx.renderer (cx - hw) (cy + dy) (cx + hw) (cy + dy)
+  hw = floor (sqrt (radius * radius - dy * dy))
+
+drawCircle ctx cx cy radius c =
+  d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
+  steps = max 8 (radius * 6)
+  fold (\acc i -> acc + _circleSeg ctx cx cy radius steps i) 0 (range 0 steps)
+_circleSeg ctx cx cy radius steps i = sdl.SDL_RenderDrawLine ctx.renderer x1 y1 x2 y2
+  a1 = tau * float i / float steps
+  a2 = tau * float (i + 1) / float steps
+  x1 = cx + round (float radius * cos a1)
+  y1 = cy + round (float radius * sin a1)
+  x2 = cx + round (float radius * cos a2)
+  y2 = cy + round (float radius * sin a2)
+
+-- Save what has been drawn (before present) as a PNG: 0 on success
+screenshot ctx w h path =
+  surf = (sdl.SDL_CreateRGBSurfaceWithFormat 0 w h 32 sdl.SDL_PIXELFORMAT_ARGB8888).val
+  d1 = sdl.SDL_RenderReadPixels ctx.renderer Nothing sdl.SDL_PIXELFORMAT_ARGB8888 (sdl.SDL_Surface_pixels surf) (sdl.SDL_Surface_pitch surf)
+  r = img.IMG_SavePNG surf path
+  d2 = sdl.SDL_FreeSurface surf
+  r
 
 -- Timing
 delay ms = sdl.SDL_Delay ms
 ticks = sdl.SDL_GetTicks 0
+-- Milliseconds since init, now (ticks is the time the module was loaded)
+now u = sdl.SDL_GetTicks u
 
 -- Window control
 setTitle ctx title = sdl.SDL_SetWindowTitle ctx.window title
