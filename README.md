@@ -26,6 +26,15 @@ Names are camelCase throughout.
 Libraries that use C FFI (array, binary, collections, curl, regex, sdl,
 sqlite, zlib) require the corresponding system libraries to be installed.
 
+Libraries for particular platforms live in their own repositories:
+
+- [milang-bits-web](https://github.com/klarh/milang-bits-web): for programs
+  compiled for the web (`--target web`): DOM events, page updates that keep
+  focus, and page architectures (loom, knot, mailbox).
+- [milang-gpu](https://github.com/klarh/milang-gpu): ordinary milang
+  functions run on an NVIDIA GPU, as fused lazy arrays, reductions and
+  tensor-core matrix products.
+
 ## Libraries
 
 ### Data Structures
