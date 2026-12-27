@@ -1,0 +1,58 @@
+-- html: HTML as values, rendered to a string (text escaped)
+--
+--   {el; text; attr; on; render} = import "html/html.mi"
+--   view n = el "div" [attr "class" "counter"] [
+--     el "button" [on "click" "dec"] [text "-"],
+--     el "span" [] [text (toString n)],
+--     el "button" [on "click" "inc"] [text "+"]]
+--   render (view 3)
+--   -- <div class="counter"><button data-on-click="dec">-</button>...
+--
+-- text is escaped, so a string from elsewhere (a fetch, the user) cannot
+-- become markup; raw puts HTML in as it is (from the template package,
+-- say: raw (tpl.render src data)). on event name is the attribute
+-- data-on-EVENT="name", which the events package turns into messages:
+-- html itself has no JavaScript, and works natively as on the web.
+
+Node = {Element tag attrs children; Text s; Raw s}
+
+-- | An element: tag, its attributes (attr, flag, on) and its children
+el tag attrs children = Element tag attrs children
+
+-- | Text, escaped as it is rendered
+text s = Text s
+
+-- | HTML as it is (not escaped)
+raw s = Raw s
+
+-- | An attribute, name="value" (the value escaped)
+attr name value = (name = name; value = Just value)
+
+-- | An attribute without a value: flag "disabled"
+flag name = (name = name; value = Nothing)
+
+-- | data-on-EVENT="name": the events package's message (name) for EVENT
+on event name = attr ("data-on-" + event) name
+
+-- (elements that have no closing tag)
+_void = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+
+-- | Text escaped for HTML (&, <, >, ", ')
+escape s = replace (replace (replace (replace (replace s "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;") "'" "&#39;"
+
+_attr a = a.value ->
+  Just {val} = " " + a.name + "=\"" + escape val + "\""
+  Nothing = " " + a.name
+
+-- | The HTML for a node
+render node = node ->
+  Text {s} = escape s
+  Raw {s} = s
+  Element {tag; attrs; children} =
+    open = "<" + tag + join "" (map _attr attrs) + ">"
+    if (contains _void tag) open (open + renderAll children + "</" + tag + ">")
+
+-- | The HTML for a list of nodes, one after another
+renderAll nodes = join "" (map render nodes)
+
+contains xs x = xs -> [] = False; [y, ...rest] = if (y == x) True (contains rest x)

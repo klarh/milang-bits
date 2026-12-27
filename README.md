@@ -43,6 +43,7 @@ sqlite, zlib) require the corresponding system libraries to be installed.
 |---------|-------------|
 | **[fmt](fmt/)** | String formatting with `interpolate` (positional `{}`), `padLeft`/`padRight`, `surround`, `joinWith`. |
 | **[parsec](parsec/)** | Parser combinator library. Core combinators (`char`, `string`, `oneOf`, `noneOf`, `digit`, `letter`), repetition (`many`, `many1`, `sepBy`), sequencing (`seq2`, `keepLeft`, `keepRight`, `between`), alternation (`alt`, `choice`), transforms (`pmap`), and `run`. |
+| **[html](html/)** | HTML as values: `el`, `text` (escaped), `raw`, `attr`, `flag`, `on` (a `data-on-EVENT` attribute, for [milang-bits-web](https://github.com/klarh/milang-bits-web)'s events), `render`, `renderAll`, `escape`. Works natively as on the web. |
 | **[json](json/)** | Full JSON: `parse` (Ok value / Err with the byte offset; escapes, surrogate pairs), `stringify`, `pretty`, `encode` (any milang value), and access/editing with `get`, `at`, `path`, `pointer` (RFC 6901), `keys`, `set`, `asStr`/`asNum`/`asBool`/`asList`. |
 | **[builder](builder/)** | Build a string (or binary data) piece by piece in linear time: `new`, `from`, `add`, `addAll`, `addLine`, `addByte`, `addBytes`, `size`, `toString`. |
 | **[strings](strings/)** | String helpers beyond the builtins and `std/string`: `repeat`, `padLeft`/`padRight`/`center`, `occurrences`, `isBlank`, `capitalize`, `titleCase`, `snakeToCamel`/`camelToSnake`, and ASCII classes `isDigit`, `isAlpha`, `isAlnum`, `isUpper`, `isLower`, `isSpace`. |

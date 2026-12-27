@@ -1,0 +1,17 @@
+h = import "../html.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+main world =
+  k = len world.argv
+  dyn s = s + slice "" 0 k
+  check "text" (t.eq (h.render (h.text (dyn "a < b & \"c\" 'd'"))) "a &lt; b &amp; &quot;c&quot; &#39;d&#39;") world
+  check "raw" (t.eq (h.render (h.raw (dyn "<b>x</b>"))) "<b>x</b>") world
+  check "element" (t.eq (h.render (h.el "p" [] [h.text (dyn "hi")])) "<p>hi</p>") world
+  check "attributes" (t.eq (h.render (h.el "a" [h.attr "href" (dyn "x?a=1&b=\"2\""), h.flag "download"] [])) "<a href=\"x?a=1&amp;b=&quot;2&quot;\" download></a>") world
+  check "on" (t.eq (h.render (h.el "button" [h.on "click" (dyn "inc")] [h.text "+"])) "<button data-on-click=\"inc\">+</button>") world
+  check "void" (t.eq (h.render (h.el "input" [h.attr "value" (dyn "v")] [h.text "ignored"])) "<input value=\"v\">") world
+  check "nested" (t.eq (h.render (h.el "ul" [] (map (\i -> h.el "li" [] [h.text (toString i)]) [1, 2, k + 2]))) "<ul><li>1</li><li>2</li><li>3</li></ul>") world
+  check "renderAll" (t.eq (h.renderAll [h.text (dyn "a"), h.el "br" [] [], h.text "b"]) "a<br>b") world
