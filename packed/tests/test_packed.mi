@@ -1,0 +1,42 @@
+-- Test packed library
+p = import "../packed.mi"
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+main world =
+  k = float (len world.argv)
+  v = p.f32s [1.5, 2.0 * k, 0.25]
+  check "count" (p.count v) 3 world
+  check "bytes" (len v.bytes) 12 world
+  check "at" (p.at v 1) (Just 2.0) world
+  check "at: out of range" (p.at v 3) Nothing world
+  check "getOr" (p.getOr 9.0 v 5) 9.0 world
+  check "toList" (p.toList v) [1.5, 2.0, 0.25] world
+  check "sub" (p.toList (p.sub v 1 3)) [2.0, 0.25] world
+  check "append" (p.toList (p.append v (p.f32s [4.0]))) [1.5, 2.0, 0.25, 4.0] world
+  check "fromBytes" (p.toList (p.fromBytes "u8" "hi")) [104, 105] world
+  check "i32s" (p.toList (p.i32s [0 - 1, 7])) [0 - 1, 7] world
+  -- WGSL layout: vec3 aligned to 16, the struct to 16
+  w = p.layout "wgsl" [p.field "pos" "f32" 3, p.field "mass" "f32" 1, p.field "vel" "f32" 2]
+  check "wgsl offsets" (map (\f -> f.offset) w.fields) [0, 12, 16] world
+  check "wgsl size" w.size 32 world
+  c = p.layout "c" [p.field "id" "u8" 1, p.field "x" "f32" 1]
+  check "c offsets" (map (\f -> f.offset) c.fields) [0, 4] world
+  check "c size" c.size 8 world
+  pk = p.layout "packed" [p.field "id" "u8" 1, p.field "x" "f32" 1]
+  check "packed size" pk.size 5 world
+  disk = p.layout "wgsl" [p.field "pos" "f32" 2, p.field "vel" "f32" 2]
+  rs = [(pos = (x = 1.0; y = 2.0 * k); vel = (x = 0.0; y = 0.5)), (pos = (x = 3.0; y = 4.0); vel = (x = 0.0 - 1.0; y = 0.0))]
+  b = p.structs disk rs
+  check "structs: bytes" (len b) 32 world
+  check "structs: as floats" (unpack "f32" b) [1.0, 2.0, 0.0, 0.5, 3.0, 4.0, 0.0 - 1.0, 0.0] world
+  check "fromStructs" (p.fromStructs disk b) rs world
+  b2 = p.structs w [(pos = [1.0, 2.0, 3.0]; mass = 5.0 * k; vel = (x = 6.0; y = 7.0))]
+  check "structs: padding" (unpack "f32" b2) [1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 0.0, 0.0] world
+  check "fromStructs: padding" (p.fromStructs w b2) [(pos = (x = 1.0; y = 2.0; z = 3.0); mass = 5.0; vel = (x = 6.0; y = 7.0))] world
+  mixed = p.layout "c" [p.field "id" "u8" 1, p.field "x" "f32" 1]
+  check "mixed formats" (p.fromStructs mixed (p.structs mixed [(id = 7; x = 0.5 * k)])) [(id = 7; x = 0.5)] world
