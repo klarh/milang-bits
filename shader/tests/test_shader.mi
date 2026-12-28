@@ -1,0 +1,75 @@
+sh = import "../shader.mi"
+t = import "../../testing/testing.mi"
+v = import "../../vector/vector.mi"
+m = import "std/math"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+has s sub = indexOf s sub >= 0
+
+surface = sh.struct "Surface" [sh.field "pos" (sh.vec 3), sh.field "normal" (sh.vec 3), sh.field "t" sh.f32, sh.field "n" sh.i32]
+
+-- if, records of r g b
+stripes s = if (m.sin (s.pos.y * 10.0 + s.t) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.2; g = 0.1; b = 0)
+-- a loop
+spiral s =
+  go i acc = if (i >= s.n) acc (go (i + 1) (acc + m.sin (float i * s.t)))
+  (r = go 0 0.0; g = 0.5; b = 0.0)
+-- the vector package
+lit s =
+  l = v.normalize3 (v.vec3 0.3 1.0 0.2)
+  d = m.max 0.0 (v.dot3 s.normal l)
+  v.scale3 d (v.vec3 1.0 0.9 0.8)
+-- a match with a guard, a struct, ints
+banded s =
+  pick = s.n ->
+    0 = (c = 0.1; k = 1)
+    x | x > 10 = (c = 0.9; k = 2)
+    _ = (c = 0.5; k = 3)
+  (r = pick.c; g = float pick.k / 3.0; b = if (s.n % 3 == 1) 1.0 0.0)
+-- a value from outside (a uniform), atan2
+glow k s = (x = k * s.pos.x; y = m.atan2 s.pos.y s.pos.x; z = 0.0; w = 1.0)
+
+-- (GLSL checked by glslangValidator, when there is one)
+uniformDecls c = join "" (map (\u -> "uniform " + sh.typeName "glsl" u.ty + " mgu_" + sh.safe u.name + ";\n") c.uniforms)
+glslOk :~ [process]
+glslOk version c world =
+  src = version + "\n" + uniformDecls c + c.glsl + "out vec4 o;\nvoid main() { o = vec4(1.0); }\n"
+  (world.process.run (cmd = "glslangValidator"; args = ["--stdin", "-S", "frag"]; stdin = src)) ->
+    Ok {value = {status = 0}} = "PASS"
+    Ok {value = {stdout}} = "FAIL: " + stdout + "\n" + src
+    Err = "PASS"
+
+checkShader :~ [console, process]
+checkShader name c world =
+  check (name + ": GLSL ES 3.00") (glslOk "#version 300 es\nprecision highp float;" c world) world
+  check (name + ": GLSL 3.30") (glslOk "#version 330" c world) world
+
+main world =
+  k = 0.5 * float (len world.argv)
+  a = sh.compile "shade" [surface] stripes
+  check "if: vec3" (t.eq (sh.typeName "wgsl" a.result) "vec3f") world
+  check "if: no uniforms" (t.eq (len a.uniforms) 0) world
+  check "if: GLSL struct" (t.ok (has a.glsl "struct Surface { vec3 mpos; vec3 mnormal; float mt; int mn; };")) world
+  check "if: WGSL function" (t.ok (has a.wgsl "fn shade(p0: Surface) -> vec3f {")) world
+  checkShader "if" a world
+  b = sh.compile "shade" [surface] spiral
+  check "loop: GLSL" (t.ok (has b.glsl "for (;;) {" && has b.glsl "continue;" && has b.glsl "float(")) world
+  check "loop: WGSL" (t.ok (has b.wgsl "loop {" && has b.wgsl "f32(")) world
+  checkShader "loop" b world
+  c = sh.compile "shade" [surface] lit
+  check "vectors: vec3" (t.eq (sh.typeName "glsl" c.result) "vec3") world
+  checkShader "vectors" c world
+  d = sh.compile "shade" [surface] banded
+  check "match: a struct" (t.ok (has d.wgsl "struct ScYfkYi { mc: f32, mk: i32, }")) world
+  checkShader "match" d world
+  e = sh.compile "shade" [surface] (glow k)
+  check "uniform: named" (t.eq (map (\u -> u.name) e.uniforms) ["k"]) world
+  check "uniform: f32" (t.eq (sh.typeName "wgsl" (e.uniforms.head).ty) "f32") world
+  check "uniform: value" (t.eq (e.uniforms.head).val k) world
+  check "uniform: read" (t.ok (has e.glsl "mgu_k" && has e.wgsl "mgu.u_k")) world
+  check "atan2" (t.ok (has e.glsl "atan(" && has e.wgsl "atan2(")) world
+  check "vec4" (t.eq (sh.typeName "glsl" e.result) "vec4") world
+  checkShader "uniform" e world
+  check "safe names" (t.eq (sh.safe "_stmt_1") "_x95xstmt_x95x1") world

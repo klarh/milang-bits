@@ -1,0 +1,592 @@
+-- shader: milang functions as GPU shader code (GLSL and WGSL)
+--
+--   sh = import "shader/shader.mi"
+--   surface = sh.struct "Surface" [sh.field "pos" (sh.vec 3), sh.field "t" sh.f32]
+--   stripes s = if (sin (s.pos.y * 10.0 + s.t) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.2; g = 0.1; b = 0.0)
+--   c = sh.compile "shade" [surface] stripes
+--   c.glsl    -- struct Surface {...}; vec3 shade(Surface p0) {...}
+--   c.wgsl    -- struct Surface {...} fn shade(p0: Surface) -> vec3f {...}
+--   c.result  -- the type it gives: vec 3
+--
+-- compile name params f gives a function, name, of parameters of the
+-- types params (as GLSL and as WGSL source), computing f. It reads f's
+-- code after partial evaluation (reflect), so what is known when the
+-- program is compiled is already folded in, and helpers are inlined.
+-- What f uses that is only known at run time becomes a uniform: c.uniforms
+-- lists them (name; ty; val), and the code reads uniform n as mgu_n in
+-- GLSL and mgu.u_n in WGSL (n made safe: see safe), for the program
+-- drawing with it to declare and fill.
+--
+-- The code is of numbers (f32, i32), bools, vectors and structs:
+-- - a record of numbers with the fields x y (z (w)), or r g b (a), is a
+--   vector (vec2 .. vec4 of f32): the records of the vector package are
+--   vectors, and .x (or .r) reads one;
+-- - other records are structs, named by their fields' names and types;
+-- - literals take the type of what they meet (x * 2 is f32 for an f32 x),
+--   and alone are i32 or f32;
+-- - lets, if and matches (of bools, numbers, and a struct's fields),
+--   lambdas and helpers (inlined), std/math, float, and the extended
+--   operators (of vectors: their own operations);
+-- - a tail-recursive helper is a loop: its variables keep the types they
+--   start with (start a float sum at 0.0, not 0).
+-- What GPU code cannot do is an error: strings, lists, functions as
+-- values that are not inlined, recursion that is not a tail call, and
+-- records with different shapes from one if's branches.
+
+_p = import "prelude"
+_l = import "std/list"
+_s = import "std/string"
+
+-- ── Types ───────────────────────────────────────────────────────
+
+Ty = {TF; TI; TB; TV n; TS name tag fields; TLI; TLF; TNone}
+
+f32 = TF
+i32 = TI
+bool = TB
+vec n = if (n >= 2 && n <= 4) (TV n) (error "shader: a vector has 2 to 4 components")
+-- | A struct type, its fields from field
+struct name fields = TS name "" fields
+field n t = (name = n; ty = t)
+
+-- | A type's name in "glsl" or "wgsl"
+typeName lang t = t ->
+  TF = if (lang == "glsl") "float" "f32"
+  TI = if (lang == "glsl") "int" "i32"
+  TB = "bool"
+  TV = if (lang == "glsl") ("vec" + toString t.n) ("vec" + toString t.n + "f")
+  TS = t.name
+  TLI = typeName lang TI
+  TLF = typeName lang TF
+  _ = error "shader: a value of no type"
+
+_key t = t ->
+  TF = "f"
+  TI = "i"
+  TB = "b"
+  TV = "v" + toString t.n
+  TS = t.name
+  TLI = "li"
+  TLF = "lf"
+  _ = "none"
+_same a b = _key a == _key b
+_isFlex t = t ->
+  TLI = 1
+  TLF = 1
+  TNone = 1
+  _ = 0
+_isScalar t = t ->
+  TF = 1
+  TI = 1
+  TLI = 1
+  TLF = 1
+  _ = 0
+_isFloaty t = t ->
+  TF = 1
+  TLF = 1
+  _ = 0
+_default t = t ->
+  TLI = TI
+  TLF = TF
+  TNone = TF
+  _ = t
+
+-- (the type of two values that meet: a literal takes the other's)
+_join a b = if (_same a b) a (_joinOf a b)
+_joinOf a b = a ->
+  TNone = b
+  TLI = _joinLit b a
+  TLF = _joinLitF b a
+  _ = b ->
+    TNone = a
+    TLI = _joinLit a b
+    TLF = _joinLitF a b
+    _ = error ("shader: a " + _show a + " meets a " + _show b)
+_joinLit t lit = t ->
+  TLF = TLF
+  TF = TF
+  TI = TI
+  TB = TB
+  _ = error ("shader: an integer meets a " + _show t)
+_joinLitF t lit = t ->
+  TLI = TLF
+  TF = TF
+  _ = error ("shader: a float meets a " + _show t)
+_show t = t ->
+  TS = "struct (" + join ", " (map (\f -> f.name) t.fields) + ")"
+  TLI = "int"
+  TLF = "float"
+  _ = typeName "glsl" t
+
+-- ── Names ───────────────────────────────────────────────────────
+
+-- | A milang name as a GLSL/WGSL one: letters and digits kept, the rest
+-- as _xNNNx (so never two _ in a row)
+safe n = join "" (map (\i -> _safeByte (default 0 (byteAt n i))) (range 0 (len n)))
+_safeByte b = if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) (fromByte b) ("_x" + toString b + "x")
+
+_member n = "m" + safe n
+_uniform lang n = if (lang == "glsl") ("mgu_" + safe n) ("mgu.u_" + safe n)
+
+-- (a struct for a record's fields: named by its tag and fields)
+_structOf tg fields = TS ("S" + (if (tg == "") "" (safe tg + "T")) + join "" (map (\f -> safe f.name + "Y" + _tyCode f.ty) fields)) tg fields
+_tyCode t = t ->
+  TS = "Q" + t.name + "Q"
+  _ = _key t
+
+-- ── Output ──────────────────────────────────────────────────────
+
+-- What code computing a value adds: statements before it, the expression,
+-- structs and uniforms it uses
+_out stmts code decls unis = (stmts = stmts; code = code; decls = decls; unis = unis)
+_pure code = _out [] code [] []
+_then a b = _out (concat a.stmts b.stmts) b.code (concat a.decls b.decls) (concat a.unis b.unis)
+_alls outs = fold (\acc o -> _then acc (o <- (code = acc.code))) (_pure "") outs
+-- (the structs a type needs, those of its fields first)
+_needs t = t ->
+  TS = concat (_l.flatMap (\f -> _needs f.ty) t.fields) [t]
+  _ = []
+_typed t o = o <- (decls = concat (_needs t) o.decls)
+
+-- A compiled value: its type, and its code at a type (its own, or what a
+-- literal's turns into) in a language
+CE = {CE ty gen}
+_ce t g = CE t g
+_gen ce lang t = ce.gen lang t
+
+-- What a name is: a value, or a function (inlined where called), or a
+-- recursive helper (a loop: from reflect's defs, or a block's, with the
+-- block's scope)
+CR = {RVal ce; RFn param body env; RDef name; RRec name lam env; RBuiltin name}
+
+-- ── Compiling ───────────────────────────────────────────────────
+
+-- c: (env = [(name; ent)]; defs; outer (reflect's env); p (a unique path,
+-- for names); loops (the helpers being made loops); loop (Nothing, or the
+-- loop being made: name, vars, arity, result))
+
+-- | The function name of parameters params (types) computing f, in GLSL
+-- and WGSL: (glsl; wgsl; result; uniforms)
+compile name params f = _compileR name params (reflect f)
+_compileR name params r =
+  n = len params
+  code = r.code
+  ps = _lamParams code n
+  if (len ps < n) (error ("shader: " + name + " takes " + toString n + " parameters")) \
+    (_finish name params (_bodyOf r params ps (_lamBody code n)))
+_bodyOf r params ps body =
+  c0 = (env = []; defs = r.defs; outer = r.env; p = "t"; loops = []; loop = Nothing)
+  args = map (\i -> (name = default "" (_l.at ps i); ent = RVal (_varCE (default TF (_l.at params i)) ("p" + toString i)))) (range 0 (len ps))
+  _value (c0 <- (env = _p.reverse args)) body
+_finish name params ce =
+  t = _default ce.ty
+  g = _gen ce "glsl" t
+  w = _gen ce "wgsl" t
+  pdecls = _l.flatMap _needs params
+  (glsl = _fnText "glsl" name params t (_typed t (g <- (decls = concat pdecls g.decls))); \
+   wgsl = _fnText "wgsl" name params t (_typed t (w <- (decls = concat pdecls w.decls))); \
+   result = t; uniforms = _uniqueBy (\u -> u.name) g.unis)
+
+_lamParams ast n = if (n == 0) [] (if (tag ast == "Lam") (Cons ast.param (_lamParams ast.body (n - 1))) [])
+_lamBody ast n = if (n == 0) ast (if (tag ast == "Lam") (_lamBody ast.body (n - 1)) ast)
+
+_fnText lang name params t o =
+  decls = _uniqueBy (\d -> d.name) o.decls
+  sdecls = join "\n" (map (\d -> _structText lang d) decls)
+  ps = map (\i -> (i = i; ty = default TF (_l.at params i))) (range 0 (len params))
+  body = join "" (map (\s -> "  " + s + "\n") o.stmts)
+  head = if (lang == "glsl") \
+    (typeName lang t + " " + name + "(" + join ", " (map (\q -> typeName lang q.ty + " p" + toString q.i) ps) + ") {\n") \
+    ("fn " + name + "(" + join ", " (map (\q -> "p" + toString q.i + ": " + typeName lang q.ty) ps) + ") -> " + typeName lang t + " {\n")
+  sdecls + (if (sdecls == "") "" "\n") + head + body + "  return " + o.code + ";\n}\n"
+_structText lang s = if (lang == "glsl") \
+  ("struct " + s.name + " { " + join " " (map (\f -> typeName lang (_default f.ty) + " " + _member f.name + ";") s.fields) + " };") \
+  ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + typeName lang (_default f.ty) + ",") s.fields) + " }")
+
+_uniqueBy key xs = _uniqueFrom key xs []
+_uniqueFrom key xs seen = xs ->
+  [] = []
+  [x, ...rest] = if (_p.any (\s -> s == key x) seen) (_uniqueFrom key rest seen) (Cons x (_uniqueFrom key rest (Cons (key x) seen)))
+
+-- A variable of type t
+_varCE t v = _ce t (\lang tt -> _pure v)
+
+_nth xs i = _l.at xs i ->
+  Just {val = v} = v
+  Nothing = error "shader: (internal) no such element"
+_sub c s = c <- (p = c.p + s)
+_ind s = "  " + s
+_stmts ss = _out ss "" [] []
+
+-- ── Values ──────────────────────────────────────────────────────
+
+_value c ast = _expect (_compile c ast)
+_expect r = r ->
+  RVal = r.ce
+  RFn = error "shader: a function where a value is needed (shader code calls functions where they are made; it cannot keep them)"
+  RDef = error ("shader: " + r.name + ", a function, used as a value")
+  _ = error ("shader: " + r.name + " cannot be a value in shader code")
+
+_compile c ast = tag ast ->
+  "Int" = RVal (_lit TLI ast.val)
+  "Float" = RVal (_lit TLF ast.val)
+  "Var" = _var c ast.name
+  "Op" = RVal (_op c ast.op ast.left ast.right)
+  "App" = _app c (_spineFn ast) (_spineArgs ast [])
+  "Lam" = RFn ast.param ast.body c.env
+  "With" = _with c ast.bindings ast.body 0
+  "Case" = RVal (_caseWith c ast (\c2 b -> _value c2 b) 1)
+  "Rec" = RVal (_rec c ast)
+  "Access" = RVal (_access (_value (_sub c "x") ast.expr) ast.field)
+  "Builtin" = RBuiltin ast.name
+  "List" = error "shader: lists cannot be computed in shader code (a vector is a record: x y z, or r g b)"
+  "String" = error "shader: strings cannot be computed in shader code"
+  _ = error ("shader: " + tag ast + " cannot be computed in shader code")
+_spineFn ast = if (tag ast == "App") (_spineFn ast.fn) ast
+_spineArgs ast acc = if (tag ast == "App") (_spineArgs ast.fn (Cons ast.arg acc)) acc
+
+-- (a literal: its text at the type it meets)
+_lit t v = _ce t (\lang tt -> _pure (_litText tt v))
+_litText tt v = tt ->
+  TF = _floatText v
+  TLF = _floatText v
+  TI = _intText v
+  TLI = _intText v
+  TB = if (v == 0) "false" "true"
+  _ = error ("shader: a number where a " + _show tt + " is needed")
+_intText v = if (typeOf v /= "Int") (error "shader: a float where an integer is needed") (if (v < 0) ("(" + toString v + ")") (toString v))
+_floatText v = _floatOf v (toString v)
+_floatOf v s = if (s == "inf" || s == "-inf" || s == "nan") (error "shader: an infinite or NaN number") \
+  (_negText v (if (_has s 46 || _has s 101) s (s + ".0")))
+_negText v s = if (v < 0) ("(" + s + ")") s
+_has s b = _p.any (\i -> byteAt s i == Just b) (range 0 (len s))
+_bool v = _ce TB (\lang tt -> _pure (if v "true" "false"))
+
+-- (a name: a local, a recursive helper, a value from outside, a builtin)
+_var c n = _lookup c.env n ->
+  Just {val = e} = e
+  Nothing = _outer c n
+_lookup env n = env ->
+  [] = Nothing
+  [e, ...rest] = if (e.name == n) (Just e.ent) (_lookup rest n)
+_outer c n = if (n == "True") (RVal (_bool 1)) (if (n == "False") (RVal (_bool 0)) \
+  (if (_has1 (getField c.defs n)) (RDef n) (_outerValue n (getField c.outer n))))
+_has1 m = m ->
+  Just = 1
+  _ = 0
+_outerValue n m = m ->
+  Just {val = v} = RVal (_uniformCE n v (_valueTy n v))
+  Nothing = RBuiltin n
+_uniformCE n v t = _ce t (\lang tt -> _out [] (_uniform lang n) [] [(name = n; ty = t; val = _uniformVal v)])
+_valueTy n v = typeOf v ->
+  "Float" = TF
+  "Int" = TI
+  "Record" = if (_isVecValue v) (TV (len (fieldNames v))) (error ("shader: " + n + ", from outside, is a record that is not a vector: uniforms are numbers and vectors"))
+  _ = error ("shader: " + n + ", from outside, is a " + typeOf v + ": uniforms are numbers and vectors")
+_isVecValue v = _vecNames (fieldNames v) && _p.all (\f -> _isNum (getField v f)) (fieldNames v)
+_isNum m = m ->
+  Just {val = x} = typeOf x == "Float" || typeOf x == "Int"
+  _ = 0
+_vecNames ns = len ns >= 2 && len ns <= 4 && (join "," ns == join "," (_l.take (len ns) ["x", "y", "z", "w"]) || join "," ns == join "," (_l.take (len ns) ["r", "g", "b", "a"]))
+_uniformVal v = if (typeOf v == "Record") (map (\f -> default 0.0 (getField v f)) (fieldNames v)) v
+
+-- ── Lets and calls ──────────────────────────────────────────────
+
+-- (name bound to cr for what k makes: a value with statements is a
+-- variable; a literal's computation, or a function, is put where used)
+_letIn c name cr k = cr ->
+  RVal = _letVal c name cr.ce k
+  _ = k (c <- (env = Cons {name = name; ent = cr} c.env))
+_letVal c name ce k = if (_isFlex ce.ty && len (_gen ce "glsl" (_default ce.ty)).stmts == 0) \
+  (k (c <- (env = Cons {name = name; ent = RVal ce} c.env))) \
+  (_declare c name ce k (_default ce.ty) ("v" + c.p + "n" + safe name))
+_declare c name ce k t v = _declared ce t v (k (c <- (env = Cons {name = name; ent = RVal (_varCE t v)} c.env)))
+_declared ce t v r = r ->
+  RVal = RVal (_ce r.ce.ty (\lang tt -> _then (_letOut lang v t (_gen ce lang t)) (_gen r.ce lang tt)))
+  _ = error "shader: a function made after computing values (shader code calls functions where they are made)"
+_letOut lang v t o = _typed t (o <- (stmts = concat o.stmts [_letStmt lang v t o.code]; code = ""))
+_letStmt lang v t code = if (lang == "glsl") (typeName lang t + " " + v + " = " + code + ";") ("let " + v + ": " + typeName lang t + " = " + code + ";")
+
+_with c bs body i = bs ->
+  [] = _compile (_sub c "e") body
+  [b, ...rest] = _letIn (_sub c ("w" + toString i)) b.name (_binding c b i) (\c2 -> _with (c2 <- (p = c.p)) rest body (i + 1))
+_binding c b i = if (tag b.val == "Lam" && _mentions b.name b.val) (RRec b.name b.val c.env) (_compile (_sub c ("v" + toString i)) b.val)
+-- (whether code names n: a recursive helper's body names it)
+_mentions n ast = tag ast ->
+  "Var" = ast.name == n
+  "Op" = _mentions n ast.left || _mentions n ast.right
+  "App" = _mentions n ast.fn || _mentions n ast.arg
+  "Lam" = ast.param /= n && _mentions n ast.body
+  "With" = _p.any (\b -> _mentions n b.val) ast.bindings || _mentions n ast.body
+  "Case" = _mentions n ast.scrutinee || _p.any (_mentions n) ast.alts || _p.any (\g -> tag g /= "NoGuard" && _mentions n g) ast.guards
+  "Rec" = _p.any (\f -> _mentions n f.val) ast.fields
+  "Access" = _mentions n ast.expr
+  "List" = _p.any (_mentions n) ast.items
+  _ = 0
+
+_app c f args = _appOf c (_compile (_sub c "f") f) args
+_appOf c fr args = fr ->
+  RBuiltin = RVal (_builtin c (_unprefixed fr.name) args)
+  RDef = RVal (_loopCall c fr.name (_defAst c fr.name) [] args)
+  RRec = RVal (_loopCall c fr.name fr.lam fr.env args)
+  _ = _applyR c fr (map (\i -> _compile (_sub c ("a" + toString i)) (_nth args i)) (range 0 (len args))) 0
+-- (a function given values: its parameter bound, in its own scope)
+_applyR c r crs i = crs ->
+  [] = r
+  [a, ...rest] = _applyOne c r a rest i
+_applyOne c r a rest i = r ->
+  RFn = _letIn (c <- (env = r.env; p = c.p + "q" + toString i)) r.param a (\c2 -> _applyR (c2 <- (p = c.p + "b" + toString i)) (_compile (c2 <- (p = c.p + "g" + toString i)) r.body) rest (i + 1))
+  RVal = error "shader: a value called as a function"
+  _ = error ("shader: " + r.name + " given values it cannot take here")
+
+-- ── Operators ───────────────────────────────────────────────────
+
+_op c op la ra = _opCE op (_value (_sub c "l") la) (_value (_sub c "r") ra)
+_isCmp op = _p.any (\o -> o == op) ["==", "/=", "<", ">", "<=", ">="]
+_isOpName n = _isCmp n || _p.any (\o -> o == n) ["+", "-", "*", "/", "%", "**"]
+_opCE op a b = if (_isCmp op) (_cmpCE op a b) (if (op == "**") (_powCE a b) (_arith op a b))
+_opText op = if (op == "/=") "!=" op
+_cmpCE op a b = _cmpOf op a b (_join a.ty b.ty)
+_cmpOf op a b t = if (not (_isScalar t) && not (_same t TB && (op == "==" || op == "/="))) (error ("shader: " + op + " compares numbers, not a " + _show t)) \
+  (_ce TB (\lang tt -> _bin lang (_opText op) a (_default t) b (_default t)))
+_bin lang op a ta b tb = _binOf op (_genF lang a ta) (_genF lang b tb)
+_binOf op x y = _then x (_then y (_pure ("(" + x.code + " " + op + " " + y.code + ")")))
+_vecN t = t ->
+  TV = t.n
+  _ = 0
+_arith op a b = if (not (_p.any (\o -> o == op) ["+", "-", "*", "/", "%"])) (error ("shader: the operator " + op + " in shader code")) \
+  (_arithOf op a b (_vecN a.ty) (_vecN b.ty))
+_arithOf op a b na nb = if (na == 0 && nb == 0) (_scalarArith op a b (_join a.ty b.ty)) \
+  (if (op == "%") (error "shader: % of vectors") \
+   (if (na > 0 && nb > 0 && na /= nb) (error "shader: vectors of different sizes") (_vecArith op a b (if (na > 0) na nb))))
+_scalarArith op a b t = if (not (_isScalar t)) (error ("shader: " + op + " of a " + _show t)) \
+  (if (op == "%" && _isFloaty t) (error "shader: % of floats") (_ce t (\lang tt -> _bin lang op a tt b tt)))
+_vecArith op a b n = _ce (TV n) (\lang tt -> _bin lang op a (_sideTy a n) b (_sideTy b n))
+_sideTy ce n = if (_vecN ce.ty > 0) (TV n) TF
+_powCE a b = _ce TF (\lang tt -> _callOf "pow" [_genF lang a TF, _genF lang b TF])
+-- (a value at type t: an i32 where an f32 is needed converted)
+_genF lang ce t = if (_same ce.ty TI && _same t TF) (_convF lang (_gen ce lang TI)) (_gen ce lang t)
+_convF lang o = o <- (code = (if (lang == "glsl") "float(" "f32(") + o.code + ")")
+_callOf name outs = _then (_alls outs) (_pure (name + "(" + join ", " (map (\o -> o.code) outs) + ")"))
+
+-- ── Records ─────────────────────────────────────────────────────
+
+_access ce f = ce.ty ->
+  TV = _swizzle ce f ce.ty.n
+  TS = _fieldAccess ce f ce.ty
+  _ = error ("shader: ." + f + " of a " + _show ce.ty)
+_swizzle ce f n = if (_comp f < 0 || _comp f >= n) (error ("shader: a vec" + toString n + " has no " + f)) \
+  (_ce TF (\lang tt -> _sel (_gen ce lang ce.ty) ("." + f)))
+_comp f = f ->
+  "x" = 0
+  "y" = 1
+  "z" = 2
+  "w" = 3
+  "r" = 0
+  "g" = 1
+  "b" = 2
+  "a" = 3
+  _ = 0 - 1
+_sel o suffix = o <- (code = "(" + o.code + ")" + suffix)
+_fieldAccess ce f t = _fieldTy t.fields f ->
+  Just {val = ft} = _ce ft (\lang tt -> _sel (_gen ce lang t) ("." + _member f))
+  Nothing = error ("shader: no field " + f + " in a " + _show t)
+_fieldTy fs f = fs ->
+  [] = Nothing
+  [x, ...rest] = if (x.name == f) (Just x.ty) (_fieldTy rest f)
+
+_rec c ast = if ((ast.tag == "True" || ast.tag == "False") && len ast.fields == 0) (_bool (ast.tag == "True")) \
+  (_recOf ast.tag (map (\i -> _recField c (_nth ast.fields i) i) (range 0 (len ast.fields))))
+_recField c f i = (name = f.name; ce = _value (_sub c ("k" + toString i)) f.val)
+_recOf tg fs = if (tg == "" && _vecNames (map (\f -> f.name) fs) && _p.all (\f -> _isScalar f.ce.ty) fs) (_vecRec fs) \
+  (if (len fs == 0) (error ("shader: the record " + tg + " has no fields: shader code has no empty records")) (_structRec tg fs))
+_vecRec fs = _ce (TV (len fs)) (\lang tt -> _callOf (typeName lang (TV (len fs))) (map (\f -> _genF lang f.ce TF) fs))
+_structRec tg fs = _structMade (_structOf tg (map (\f -> field f.name (_default f.ce.ty)) fs)) fs
+_structMade t fs = _ce t (\lang tt -> _typed t (_callOf t.name (map (\f -> _genF lang f.ce (_default f.ce.ty)) fs)))
+
+-- ── Builtins ────────────────────────────────────────────────────
+
+-- (a prelude function's copy, _S<n>_float, is float)
+_unprefixed n = if (_s.startsWith n "_S" && len n > 2 && _isDigit (byteAt n 2)) (_afterUnderscore n 2) n
+_isDigit b = b ->
+  Just {val = v} = v >= 48 && v <= 57
+  _ = 0
+_afterUnderscore n i = if (i >= len n) n (if (byteAt n i == Just 95) (slice n (i + 1) (len n)) (_afterUnderscore n (i + 1)))
+
+_builtin c n args = n ->
+  "_truthy" = _truthyCE (_arg c args 0)
+  "_fmath1" = _math1 (_nth args 0).val (_arg c args 1)
+  "_fmath2" = _math2 (_nth args 0).val (_arg c args 1) (_arg c args 2)
+  "_opOr" = _opOr c args
+  "float" = _floatCE (_arg c args 0)
+  "toFloat" = _floatCE (_arg c args 0)
+  "floor" = _fx "floor" (_arg c args 0)
+  "ceil" = _fx "ceil" (_arg c args 0)
+  "round" = _fx "round" (_arg c args 0)
+  "abs" = _absCE (_arg c args 0)
+  _ = if (_isOpName n && len args == 2) (_op c n (_nth args 0) (_nth args 1)) (error ("shader: " + n + " cannot be called in shader code"))
+_arg c args i = _value (_sub c ("a" + toString i)) (_nth args i)
+
+_truthyCE ce = if (_same ce.ty TB) ce (if (_isScalar ce.ty) \
+  (_ce TB (\lang tt -> _binOf "!=" (_gen ce lang (_default ce.ty)) (_pure (_litText (_default ce.ty) 0)))) \
+  (error ("shader: a " + _show ce.ty + " where a condition is needed")))
+
+_math1Names = ["sqrt", "exp", "log", "log10", "log2", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt", "expm1", "log1p", "trunc", "asinh", "acosh", "atanh"]
+_math1 i x = _m1 (default "?" (_l.at _math1Names i)) x
+_m1 name x = name ->
+  "log10" = _fxWith x (\a -> "(log(" + a + ") * 0.4342944819032518)")
+  "cbrt" = _fxWith x (\a -> "(sign(" + a + ") * pow(abs(" + a + "), 1.0 / 3.0))")
+  "expm1" = _fxWith x (\a -> "(exp(" + a + ") - 1.0)")
+  "log1p" = _fxWith x (\a -> "log(1.0 + " + a + ")")
+  "?" = error "shader: a math function not known in shader code"
+  _ = _fx name x
+_fx name x = _fxWith x (\a -> name + "(" + a + ")")
+_fxWith x f = _ce (_floatTy x.ty) (\lang tt -> _fxo (_genF lang x (_floatTy x.ty)) f)
+_fxo o f = o <- (code = f o.code)
+_floatTy t = if (_vecN t > 0) t TF
+_math2 i a b = _m2 (default "?" (_l.at ["atan2", "hypot", "fmod2", "fpow"] i)) a b
+_m2 name a b = if (name == "?") (error "shader: a math function not known in shader code") \
+  (_ce TF (\lang tt -> _f2 lang name (_genF lang a TF) (_genF lang b TF)))
+_f2 lang name x y = _then x (_then y (_pure (_f2text lang name x.code y.code)))
+_f2text lang name x y = name ->
+  "atan2" = (if (lang == "glsl") "atan(" "atan2(") + x + ", " + y + ")"
+  "hypot" = "length(" + typeName lang (TV 2) + "(" + x + ", " + y + "))"
+  "fmod2" = "(" + x + " - " + y + " * trunc(" + x + " / " + y + "))"
+  _ = "pow(" + x + ", " + y + ")"
+_floatCE x = _ce (_floatTy x.ty) (\lang tt -> _genF lang x (_floatTy x.ty))
+_absCE x = _ce x.ty (\lang tt -> _callOf "abs" [_gen x lang tt])
+
+-- (an extended operator: the primitive for numbers; for the rest, its
+-- extension, inlined: a vector's + is what its extension says)
+_opOr c args = _opOrOf c (_nth args 0).val (_nth args 1) (_arg c args 2) (_arg c args 3)
+_opOrOf c op g a b = if (_isScalar a.ty && _isScalar b.ty) (_opCE op a b) \
+  (_expect (_applyR c (_compile (_sub c "g") g) [RVal a, RVal b] 0))
+
+-- ── Matches ─────────────────────────────────────────────────────
+
+-- A match's alternatives, each as tests of the value, names bound, a
+-- guard and a body; one that cannot match its type is left out. value:
+-- the match gives a value (r<path>); else each body is a loop's step.
+M = {MNever; MOk tests binds}
+_caseWith c ast body value = _caseOf c ast body value (_scrutinee (_sub c "s") ast.scrutinee)
+-- (if's test, cond -> {False = 0; Nil = 0; Nothing = 0; v = _truthy v}:
+-- the condition, as a bool)
+_scrutinee c ast = if (_isTruthTest ast) (_truthyCE (_value c ((_nth ast.bindings 0).val))) (_value c ast)
+_isTruthTest ast = tag ast == "With" && len ast.bindings == 1 && tag ast.body == "Case" && _truthCase (_nth ast.bindings 0).name ast.body
+_truthCase n cs = tag cs.scrutinee == "Var" && cs.scrutinee.name == n && len cs.alts == 4 && _truthyCall (_nth cs.alts 3) n \
+  && join "," (map (\q -> tag q + ":" + default "" (getField q "tag")) cs.pats) == "PRec:False,PRec:Nil,PRec:Nothing,PVar:"
+_truthyCall a n = tag a == "App" && tag a.fn == "Builtin" && a.fn.name == "_truthy" && tag a.arg == "Var" && a.arg.name == n
+_caseOf c ast body value sc = _caseAlts c body value sc (_default sc.ty) ("s" + c.p) \
+  (map (\i -> (pat = _nth ast.pats i; guard = _nth ast.guards i; rhs = _nth ast.alts i; i = i)) (range 0 (len ast.pats)))
+_caseAlts c body value sc st sv raw = _caseMade c value sc st sv (_l.flatMap (\a -> _alt c st sv body a) raw)
+_caseMade c value sc st sv alts = _ce (fold (\acc a -> _join acc a.ce.ty) TNone alts) \
+  (\lang tt -> _then (_letOut lang sv st (_gen sc lang st)) (_altsOut lang c.p value tt alts))
+_alt c st sv body a = _altOf c body a (_match st sv a.pat)
+_altOf c body a m = m ->
+  MNever = []
+  MOk = [_altMade (_bindAll (_sub c ("a" + toString a.i)) m.binds) body a m.tests]
+_altMade c2 body a tests = (tests = tests; guard = _guardOf c2 a.guard; ce = body (_sub c2 "b") a.rhs)
+_guardOf c g = if (tag g == "NoGuard") Nothing (Just (_truthyCE (_value (_sub c "g") g)))
+_bindAll c binds = c <- (env = concat (_p.reverse (map (\b -> (name = b.name; ent = RVal b.ce)) binds)) c.env)
+
+_match st code pat = tag pat ->
+  "PWild" = MOk [] []
+  "PVar" = MOk [] [(name = pat.name; ce = _varCE st code)]
+  "PLit" = _matchLit st code pat.val
+  "PRec" = _matchRec st code pat
+  _ = MNever
+_matchLit st code v = st ->
+  TB = if (tag v == "Int" && v.val == 0) (MOk ["!(" + code + ")"] []) (if (tag v == "Int" && v.val == 1) (MOk [code] []) MNever)
+  TF = if (tag v == "Int" || tag v == "Float") (MOk ["(" + code + " == " + _litText TF v.val + ")"] []) MNever
+  TI = if (tag v == "Int") (MOk ["(" + code + " == " + _litText TI v.val + ")"] []) MNever
+  _ = MNever
+_matchRec st code pat = st ->
+  TB = if (len pat.fields /= 0) MNever (if (pat.tag == "True") (MOk [code] []) (if (pat.tag == "False") (MOk ["!(" + code + ")"] []) MNever))
+  TS = if (pat.tag == st.tag || pat.tag == "") (_matchFields st code pat.fields) MNever
+  TV = if (pat.tag == "") (_matchComps st code pat.fields) MNever
+  _ = MNever
+_matchFields st code fs = fs ->
+  [] = MOk [] []
+  [f, ...rest] = _matchField st code f rest (_fieldTy st.fields f.name)
+_matchField st code f rest ft = ft ->
+  Just {val = t} = _both (_match t ("(" + code + ")." + _member f.name) f.pat) (_matchFields st code rest)
+  Nothing = MNever
+_matchComps st code fs = fs ->
+  [] = MOk [] []
+  [f, ...rest] = if (_comp f.name < 0 || _comp f.name >= st.n) MNever (_both (_match TF ("(" + code + ")." + f.name) f.pat) (_matchComps st code rest))
+_both a b = a ->
+  MOk = _both2 a b
+  _ = MNever
+_both2 a b = b ->
+  MOk = MOk (concat a.tests b.tests) (concat a.binds b.binds)
+  _ = MNever
+
+_altsOut lang p value tt alts = _altsWith lang value tt alts ("r" + p) \
+  (if (_p.any (\a -> tag a.guard == "Just") alts) (_flagged lang ("d" + p) ("r" + p) value tt alts) (_chain lang ("r" + p) value tt alts))
+_altsWith lang value tt alts rv arms = if value (_then (_typed tt (_stmts [_varDecl lang rv tt])) (arms <- (code = rv))) arms
+_varDecl lang v t = if (lang == "glsl") (typeName lang t + " " + v + ";") ("var " + v + ": " + typeName lang t + ";")
+_chain lang rv value tt alts = alts ->
+  [] = _pure ""
+  [a, ...rest] = if (len a.tests == 0) (_arm lang rv value tt a) (_ifElse (join " && " a.tests) (_arm lang rv value tt a) (_chain lang rv value tt rest))
+_arm lang rv value tt a = _armOf rv value (_gen a.ce lang tt)
+_armOf rv value o = if value (o <- (stmts = concat o.stmts [rv + " = " + o.code + ";"]; code = "")) (o <- (code = ""))
+_ifElse cond a b = _out (concat (Cons ("if (" + cond + ") {") (map _ind a.stmts)) (concat (Cons "} else {" (map _ind b.stmts)) ["}"])) "" (concat a.decls b.decls) (concat a.unis b.unis)
+_ifOnly cond o = o <- (stmts = concat (Cons ("if (" + cond + ") {") (map _ind o.stmts)) ["}"])
+-- (with guards: a flag, d, says an alternative was taken)
+_flagged lang d rv value tt alts = _then (_stmts [if (lang == "glsl") ("bool " + d + " = false;") ("var " + d + ": bool = false;")]) \
+  (_alls (map (\a -> _flagArm lang d (_flagSet d (_arm lang rv value tt a)) a) alts))
+_flagSet d o = o <- (stmts = Cons (d + " = true;") o.stmts)
+_flagArm lang d arm a = _flagArmOf lang (join " && " (Cons ("!" + d) a.tests)) arm a.guard
+_flagArmOf lang test arm g = g ->
+  Just {val = gce} = _ifOnly test (_guarded (_gen gce lang TB) arm)
+  _ = _ifOnly test arm
+_guarded go arm = _then (go <- (code = "")) (_ifOnly go.code arm)
+
+-- ── Loops ───────────────────────────────────────────────────────
+
+-- A recursive helper called: a loop, its parameters variables (l...),
+-- each step either its result (R...; break) or the next values of its
+-- variables (continue)
+_loopCall c name d env args = if (_p.any (\l -> l == name) c.loops) \
+  (error ("shader: " + name + " calls itself other than as its last step: shader code has loops (tail recursion), not recursion")) \
+  (_loopOf c name d (Cons {name = name; ent = RRec name d env} env) args)
+_defAst c name = getField c.defs name ->
+  Just {val = d} = d
+  Nothing = error ("shader: no definition of " + name)
+_loopOf c name d env args = if (len (_lamParams d (len args)) /= len args || tag (_lamBody d (len args)) == "Lam") \
+  (error ("shader: " + name + " must be given all its arguments")) \
+  (_loopMade c name env (_lamParams d (len args)) (_lamBody d (len args)) (map (\i -> _arg c args i) (range 0 (len args))))
+_loopMade c name env ps body inits = _loopWith c name env body \
+  (map (\i -> (name = _nth ps i; v = "l" + c.p + "n" + toString i; ty = _default (_nth inits i).ty; init = _nth inits i)) (range 0 (len ps)))
+_loopWith c name env body vars = _loopBody vars ("R" + c.p) \
+  (_tail (c <- (env = concat (_p.reverse (map (\x -> (name = x.name; ent = RVal (_varCE x.ty x.v))) vars)) env; loops = Cons name c.loops; \
+                loop = Just {name = name; vars = vars}; p = c.p + "L"; rv = "R" + c.p)) body)
+_loopBody vars rv tb = _ce tb.ty (\lang tt -> _loopOut lang vars rv tt (_gen tb lang tt))
+_loopOut lang vars rv tt body = _then (_alls (map (\x -> _varInit lang x.v x.ty (_genF lang x.init x.ty)) vars)) \
+  (_typed tt (_out (concat [_varDecl lang rv tt, if (lang == "glsl") "for (;;) {" "loop {"] (concat (map _ind body.stmts) ["}"])) rv body.decls body.unis))
+_varInit lang v t o = _typed t (o <- (stmts = concat o.stmts [if (lang == "glsl") (typeName lang t + " " + v + " = " + o.code + ";") ("var " + v + ": " + typeName lang t + " = " + o.code + ";")]; code = ""))
+
+-- (a loop's body: its steps)
+_tail c ast = tag ast ->
+  "With" = _expect (_withT c ast.bindings ast.body 0)
+  "Case" = _caseWith c ast (\c2 b -> _tail c2 b) 0
+  "App" = _tailApp c ast (_spineFn ast) (_spineArgs ast [])
+  _ = _leaf c ast
+_withT c bs body i = bs ->
+  [] = RVal (_tail (_sub c "e") body)
+  [b, ...rest] = _letIn (_sub c ("w" + toString i)) b.name (_binding c b i) (\c2 -> _withT (c2 <- (p = c.p)) rest body (i + 1))
+_tailApp c ast f args = if (tag f == "Var" && _isLoop c f.name) (_continue c (_loopVars c) args) (_leaf c ast)
+_isLoop c n = c.loop ->
+  Just {val = l} = l.name == n
+  _ = 0
+_loopVars c = c.loop ->
+  Just {val = l} = l.vars
+  _ = []
+_continue c vars args = if (len args /= len vars) (error "shader: a loop's step must give all its values") \
+  (_continueOf c.p vars (map (\i -> _arg c args i) (range 0 (len args))))
+_continueOf p vars news = _ce TNone (\lang tt -> _then (_alls (map (\i -> _stepVal lang p (_nth vars i) (_nth news i) i) (range 0 (len vars)))) \
+  (_stmts (concat (map (\i -> (_nth vars i).v + " = t" + p + "n" + toString i + ";") (range 0 (len vars))) ["continue;"])))
+_stepVal lang p x ce i = _letOut lang ("t" + p + "n" + toString i) x.ty (_genF lang ce (_join x.ty ce.ty))
+_leaf c ast = _leafOf c.rv (_value c ast)
+_leafOf rv v = _ce v.ty (\lang tt -> _breakWith rv (_gen v lang tt))
+_breakWith rv o = o <- (stmts = concat o.stmts [rv + " = " + o.code + ";", "break;"]; code = "")
