@@ -40,6 +40,12 @@ placed tm v =
   (clip = v.proj * (tm * w) + v.model.c3 * 0.0; side = v.pos.x * 2.0 - 1.0)
 turned a v = (r = ((c0 = (x = a; y = 0.0); c1 = (x = 0.0; y = a)) * (x = v.pos.x; y = v.pos.y)).x; g = 0.0; b = 0.0)
 
+-- buffers: a kernel reading elements of two
+particle = sh.struct "Particle" [sh.field "pos" (sh.vec 3), sh.field "vel" (sh.vec 3)]
+fall dt i b =
+  p = b.parts i
+  (pos = p.pos + p.vel * dt; vel = p.vel * b.w (i + 1))
+
 -- (GLSL checked by glslangValidator, when there is one)
 uniformDecls c = join "" (map (\u -> "uniform " + sh.typeName "glsl" u.ty + " mgu_" + u.id + ";\n") c.uniforms)
 glslOk :~ [process]
@@ -94,4 +100,9 @@ main world =
   g = sh.compile "turn" [vertexIn] (turned k)
   check "matrix made" (t.ok (has g.glsl "mat2(vec2(mgu_k, 0.0), vec2(0.0, mgu_k))" && has g.wgsl "mat2x2f(vec2f(mgu.u_k, 0.0), vec2f(0.0, mgu.u_k))")) world
   checkShader "matrix made" g world
+  kc = sh.compileWith (prefix = "k") "mg_kernel" [sh.i32, sh.buffers [sh.field "parts" particle, sh.field "w" sh.f32]] (fall k)
+  check "buffers: not parameters" (t.ok (has kc.wgsl "fn mg_kernel(p0: i32) -> SposYv3velYv3 {" && has kc.glsl "SposYv3velYv3 mg_kernel(int p0) {")) world
+  check "buffers: read" (t.ok (has kc.wgsl "mgb_parts[p0]" && has kc.wgsl "mgb_w[(p0 + 1)]")) world
+  check "buffers: their structs" (t.ok (has kc.wgsl "struct Particle { mpos: vec3f, mvel: vec3f, }")) world
+  check "declsOf" (t.eq (sh.declsOf "glsl" particle) "struct Particle { vec3 mpos; vec3 mvel; };") world
   check "safe names" (t.eq (sh.safe "_stmt_1") "_x95xstmt_x95x1") world

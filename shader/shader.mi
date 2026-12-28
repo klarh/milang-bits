@@ -34,6 +34,10 @@
 --   operators (of vectors: their own operations);
 -- - a tail-recursive helper is a loop: its variables keep the types they
 --   start with (start a float sum at 0.0, not 0).
+-- A parameter of type buffers fields is the buffers a compute kernel
+-- reads: b.pos j is element j of buffer pos (j an integer), read as
+-- mgb_pos[j] in both languages (the program running the kernel declares
+-- the buffers); the function's own parameters leave it out.
 -- What GPU code cannot do is an error: strings, lists, functions as
 -- values that are not inlined, recursion that is not a tail call, and
 -- records with different shapes from one if's branches.
@@ -48,7 +52,7 @@ _s = import "std/string"
 
 -- ── Types ───────────────────────────────────────────────────────
 
-Ty = {TF; TI; TB; TV n; TM n; TS name tag fields; TLI; TLF; TNone}
+Ty = {TF; TI; TB; TV n; TM n; TS name tag fields; TBufs fields; TLI; TLF; TNone}
 
 f32 = TF
 i32 = TI
@@ -56,6 +60,9 @@ bool = TB
 vec n = if (n >= 2 && n <= 4) (TV n) (error "shader: a vector has 2 to 4 components")
 -- | A square matrix, n x n (its columns vec n)
 mat n = if (n >= 2 && n <= 4) (TM n) (error "shader: a matrix has 2 to 4 columns")
+-- | Buffers a kernel reads, by name, each of elements of a type: fields
+-- from field (see compile)
+buffers fields = TBufs fields
 -- | A struct type, its fields from field
 struct name fields = TS name "" fields
 field n t = (name = n; ty = t)
@@ -68,6 +75,7 @@ typeName lang t = t ->
   TV = if (lang == "glsl") ("vec" + toString t.n) ("vec" + toString t.n + "f")
   TM = if (lang == "glsl") ("mat" + toString t.n) ("mat" + toString t.n + "x" + toString t.n + "f")
   TS = t.name
+  TBufs = error "shader: buffers are read, b.name i: they are not a value"
   TLI = typeName lang TI
   TLF = typeName lang TF
   _ = error "shader: a value of no type"
@@ -79,6 +87,7 @@ _key t = t ->
   TV = "v" + toString t.n
   TM = "m" + toString t.n
   TS = t.name
+  TBufs = "bufs"
   TLI = "li"
   TLF = "lf"
   _ = "none"
@@ -159,7 +168,10 @@ _alls outs = fold (\acc o -> _then acc (o <- (code = acc.code))) (_pure "") outs
 -- (the structs a type needs, those of its fields first)
 _needs t = t ->
   TS = concat (_l.flatMap (\f -> _needs f.ty) t.fields) [t]
+  TBufs = _l.flatMap (\f -> _needs f.ty) t.fields
   _ = []
+-- (a parameter in the function's own: not buffers)
+_isOwn t = tag t /= "TBufs"
 _typed t o = o <- (decls = concat (_needs t) o.decls)
 
 -- A compiled value: its type, and its code at a type (its own, or what a
@@ -171,7 +183,7 @@ _gen ce lang t = ce.gen lang t
 -- What a name is: a value, or a function (inlined where called), or a
 -- recursive helper (a loop: from reflect's defs, or a block's, with the
 -- block's scope)
-CR = {RVal ce; RFn param body env; RDef name; RRec name lam env; RBuiltin name}
+CR = {RVal ce; RFn param body env; RDef name; RRec name lam env; RBuiltin name; RBufs name fields; RBuf name ty}
 
 -- ── Compiling ───────────────────────────────────────────────────
 
@@ -194,7 +206,7 @@ _compileR up name params r =
     (_finish name params (_bodyOf up r params ps (_lamBody code n)))
 _bodyOf up r params ps body =
   c0 = (env = []; defs = r.defs; outer = r.env; p = "t"; loops = []; loop = Nothing; up = up)
-  args = map (\i -> (name = default "" (_l.at ps i); ent = RVal (_varCE (default TF (_l.at params i)) ("p" + toString i)))) (range 0 (len ps))
+  args = map (\i -> (name = default "" (_l.at ps i); ent = _paramEnt (default TF (_l.at params i)) i (default "" (_l.at ps i)))) (range 0 (len ps))
   _value (c0 <- (env = _p.reverse args)) body
 _finish name params ce =
   t = _default ce.ty
@@ -205,13 +217,14 @@ _finish name params ce =
    wgsl = _fnText "wgsl" name params t (_typed t (w <- (decls = concat pdecls w.decls))); \
    result = t; uniforms = _uniqueBy (\u -> u.id) g.unis)
 
+_paramEnt t i n = if (_isOwn t) (RVal (_varCE t ("p" + toString i))) (RBufs n t.fields)
 _lamParams ast n = if (n == 0) [] (if (tag ast == "Lam") (Cons ast.param (_lamParams ast.body (n - 1))) [])
 _lamBody ast n = if (n == 0) ast (if (tag ast == "Lam") (_lamBody ast.body (n - 1)) ast)
 
 _fnText lang name params t o =
   decls = _uniqueBy (\d -> d.name) o.decls
   sdecls = join "\n" (map (\d -> _structText lang d) decls)
-  ps = map (\i -> (i = i; ty = default TF (_l.at params i))) (range 0 (len params))
+  ps = filter (\q -> _isOwn q.ty) (map (\i -> (i = i; ty = default TF (_l.at params i))) (range 0 (len params)))
   body = join "" (map (\s -> "  " + s + "\n") o.stmts)
   head = if (lang == "glsl") \
     (typeName lang t + " " + name + "(" + join ", " (map (\q -> typeName lang q.ty + " p" + toString q.i) ps) + ") {\n") \
@@ -220,6 +233,10 @@ _fnText lang name params t o =
 _structText lang s = if (lang == "glsl") \
   ("struct " + s.name + " { " + join " " (map (\f -> typeName lang (_default f.ty) + " " + _member f.name + ";") s.fields) + " };") \
   ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + typeName lang (_default f.ty) + ",") s.fields) + " }")
+
+-- | The declarations type t needs in lang (its structs, those of their
+-- fields first): for a program using values of it from elsewhere
+declsOf lang t = join "\n" (map (\d -> _structText lang d) (_uniqueBy (\d -> d.name) (_needs t)))
 
 _uniqueBy key xs = _uniqueFrom key xs []
 _uniqueFrom key xs seen = xs ->
@@ -243,6 +260,8 @@ _expect r = r ->
   RVal = r.ce
   RFn = error "shader: a function where a value is needed (shader code calls functions where they are made; it cannot keep them)"
   RDef = error ("shader: " + r.name + ", a function, used as a value")
+  RBufs = error ("shader: " + r.name + " is buffers: read one, " + r.name + ".name i")
+  RBuf = error ("shader: the buffer " + r.name + " is read at an index: " + r.name + " i")
   _ = error ("shader: " + r.name + " cannot be a value in shader code")
 
 _compile c ast = tag ast ->
@@ -255,11 +274,18 @@ _compile c ast = tag ast ->
   "With" = _with c ast.bindings ast.body 0
   "Case" = RVal (_caseWith c ast (\c2 b -> _value c2 b) 1)
   "Rec" = RVal (_rec c ast)
-  "Access" = RVal (_access (_value (_sub c "x") ast.expr) ast.field)
+  "Access" = _accessR (_compile (_sub c "x") ast.expr) ast.field
   "Builtin" = RBuiltin ast.name
   "List" = error "shader: lists cannot be computed in shader code (a vector is a record: x y z, or r g b)"
   "String" = error "shader: strings cannot be computed in shader code"
   _ = error ("shader: " + tag ast + " cannot be computed in shader code")
+-- (a field: of a value, or the buffer of that name)
+_accessR r f = r ->
+  RBufs = _bufOf r f (_fieldTy r.fields f)
+  _ = RVal (_access (_expect r) f)
+_bufOf r f m = m ->
+  Just {val = t} = RBuf f t
+  Nothing = error ("shader: no buffer " + f + " in " + r.name)
 _spineFn ast = if (tag ast == "App") (_spineFn ast.fn) ast
 _spineArgs ast acc = if (tag ast == "App") (_spineArgs ast.fn (Cons ast.arg acc)) acc
 
@@ -358,6 +384,7 @@ _app c f args = _appOf c (_compile (_sub c "f") f) args
 _appOf c fr args = fr ->
   RBuiltin = RVal (_builtin c (_unprefixed fr.name) args)
   RDef = RVal (_loopCall c fr.name (_defAst c fr.name) [] args)
+  RBuf = RVal (_bufRead fr (_arg c args 0) (len args))
   RRec = RVal (_loopCall c fr.name fr.lam fr.env args)
   _ = _applyR c fr (map (\i -> _compile (_sub c ("a" + toString i)) (_nth args i)) (range 0 (len args))) 0
 -- (a function given values: its parameter bound, in its own scope)
@@ -368,6 +395,11 @@ _applyOne c r a rest i = r ->
   RFn = _letIn (c <- (env = r.env; p = c.p + "q" + toString i)) r.param a (\c2 -> _applyR (c2 <- (p = c.p + "b" + toString i)) (_compile (c2 <- (p = c.p + "g" + toString i)) r.body) rest (i + 1))
   RVal = error "shader: a value called as a function"
   _ = error ("shader: " + r.name + " given values it cannot take here")
+
+-- (element j of a buffer)
+_bufRead b j n = if (n /= 1) (error ("shader: a buffer is read at one index: " + b.name + " i")) \
+  (if (not (_same (_join j.ty TI) TI)) (error ("shader: a buffer's index is an integer, not a " + _show j.ty)) \
+   (_ce b.ty (\lang tt -> _typed b.ty (_then (_gen j lang TI) (_pure ("mgb_" + safe b.name + "[" + (_gen j lang TI).code + "]"))))))
 
 -- ── Operators ───────────────────────────────────────────────────
 
