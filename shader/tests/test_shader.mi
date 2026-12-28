@@ -1,4 +1,5 @@
 sh = import "../shader.mi"
+{(+); (-); (*); (/)} = sh.ops
 t = import "../../testing/testing.mi"
 v = import "../../vector/vector.mi"
 m = import "std/math"
@@ -31,8 +32,16 @@ banded s =
 -- a value from outside (a uniform), atan2
 glow k s = (x = k * s.pos.x; y = m.atan2 s.pos.y s.pos.x; z = 0.0; w = 1.0)
 
+-- matrices: columns, products, a matrix made, one from outside
+vertexIn = sh.struct "Vertex" [sh.field "pos" (sh.vec 3), sh.field "model" (sh.mat 4), sh.field "proj" (sh.mat 4)]
+h p = (x = p.x; y = p.y; z = p.z; w = 1.0)
+placed tm v =
+  w = v.model * h v.pos
+  (clip = v.proj * (tm * w) + v.model.c3 * 0.0; side = v.pos.x * 2.0 - 1.0)
+turned a v = (r = ((c0 = (x = a; y = 0.0); c1 = (x = 0.0; y = a)) * (x = v.pos.x; y = v.pos.y)).x; g = 0.0; b = 0.0)
+
 -- (GLSL checked by glslangValidator, when there is one)
-uniformDecls c = join "" (map (\u -> "uniform " + sh.typeName "glsl" u.ty + " mgu_" + sh.safe u.name + ";\n") c.uniforms)
+uniformDecls c = join "" (map (\u -> "uniform " + sh.typeName "glsl" u.ty + " mgu_" + u.id + ";\n") c.uniforms)
 glslOk :~ [process]
 glslOk version c world =
   src = version + "\n" + uniformDecls c + c.glsl + "out vec4 o;\nvoid main() { o = vec4(1.0); }\n"
@@ -72,4 +81,17 @@ main world =
   check "atan2" (t.ok (has e.glsl "atan(" && has e.wgsl "atan2(")) world
   check "vec4" (t.eq (sh.typeName "glsl" e.result) "vec4") world
   checkShader "uniform" e world
+  col x y z w = (x = x; y = y; z = z; w = w)
+  tm = (c0 = col 1.0 0.0 0.0 0.0; c1 = col 0.0 1.0 0.0 0.0; c2 = col 0.0 0.0 1.0 0.0; c3 = col 0.0 k 0.0 1.0)
+  f = sh.compileWith (prefix = "v") "place" [vertexIn] (placed tm)
+  check "matrix: a struct of clip" (t.ok (has f.glsl "struct SclipYv4sideYf { vec4 mclip; float mside; };")) world
+  check "matrix: products" (t.ok (has f.glsl "((p0).mproj * (mgu_vtm * vtw0nw))" && has f.wgsl "((p0).mproj * (mgu.u_vtm * vtw0nw))")) world
+  check "matrix: a column" (t.ok (has f.glsl "((p0).mmodel)[3]" && has f.wgsl "((p0).mmodel)[3]")) world
+  check "matrix: types" (t.ok (has f.glsl "mat4 mmodel;" && has f.wgsl "mmodel: mat4x4f,")) world
+  check "matrix uniform" (t.eq (map (\u -> u.id + ":" + sh.typeName "wgsl" u.ty + ":" + toString (len u.val)) f.uniforms) ["vtm:mat4x4f:16"]) world
+  check "matrix uniform: columns" (t.eq (f.uniforms.head).val [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, k, 0.0, 1.0]) world
+  checkShader "matrix" f world
+  g = sh.compile "turn" [vertexIn] (turned k)
+  check "matrix made" (t.ok (has g.glsl "mat2(vec2(mgu_k, 0.0), vec2(0.0, mgu_k))" && has g.wgsl "mat2x2f(vec2f(mgu.u_k, 0.0), vec2f(0.0, mgu.u_k))")) world
+  checkShader "matrix made" g world
   check "safe names" (t.eq (sh.safe "_stmt_1") "_x95xstmt_x95x1") world

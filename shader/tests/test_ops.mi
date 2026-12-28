@@ -1,0 +1,27 @@
+{(+); (-); (*); (/)} = import "../ops.mi"
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+v2 x y = (x = x; y = y)
+v4 x y z w = (x = x; y = y; z = z; w = w)
+tr = (c0 = v4 1.0 0.0 0.0 0.0; c1 = v4 0.0 1.0 0.0 0.0; c2 = v4 0.0 0.0 1.0 0.0; c3 = v4 2.0 3.0 0.0 1.0)
+sc = (c0 = v4 2.0 0.0 0.0 0.0; c1 = v4 0.0 2.0 0.0 0.0; c2 = v4 0.0 0.0 2.0 0.0; c3 = v4 0.0 0.0 0.0 1.0)
+
+main world =
+  -- (k: 1.0, known only when the program runs)
+  k = float (len world.argv)
+  p = v4 1.0 1.0 1.0 1.0
+  check "vector + vector" (t.eq (v2 1.0 2.0 + v2 k 3.0) (v2 2.0 5.0)) world
+  check "vector - number" (t.eq (v2 1.0 2.0 - k) (v2 0.0 1.0)) world
+  check "number * vector" (t.eq (2.0 * v2 k 3.0) (v2 2.0 6.0)) world
+  check "vector / vector" (t.eq (v2 4.0 9.0 / v2 2.0 3.0) (v2 2.0 3.0)) world
+  check "colours" (t.eq ((r = 0.5; g = 1.0; b = 0.0) * k) (r = 0.5; g = 1.0; b = 0.0)) world
+  check "matrix * vector" (t.eq (tr * p) (v4 3.0 4.0 1.0 1.0)) world
+  check "matrix * matrix" (t.eq ((tr * sc) * p) (v4 4.0 5.0 2.0 1.0)) world
+  check "the other order" (t.eq ((sc * tr) * p) (v4 6.0 8.0 2.0 1.0)) world
+  check "matrix * number" (t.eq ((sc * 0.5) * p) (v4 1.0 1.0 1.0 0.5)) world
+  check "matrix + matrix" (t.eq (((tr + sc) - tr) * p) (sc * p)) world
+  check "numbers" (t.eq (3 * 4 + 1 - 6 / 2) 10) world
+  check "strings" (t.eq ("a" + "b") "ab") world

@@ -1,0 +1,59 @@
+-- shader ops: + - * / of vectors and matrices, for shader code and the CPU
+--
+--   {(+); (-); (*); (/)} = import "shader/ops.mi"
+--   clip v = v.proj * (v.view * (v.model * (x = v.pos.x; y = v.pos.y; z = v.pos.z; w = 1.0)))
+--
+-- A vector is a record of numbers x y (z (w)), or r g b (a); a matrix is
+-- a record of its columns c0 c1 (c2 (c3)), each a vector. Vectors are
+-- added, subtracted, multiplied and divided a component at a time, by
+-- vectors of their size or by numbers; matrices are added and subtracted
+-- by matrices, and multiplied by matrices, by vectors (m * v: v a column)
+-- and by numbers. Numbers (and strings) go on to the primitives.
+--
+-- In shader code (the shader package) these are the GPU's own operators;
+-- on the CPU they compute the same. Import them where shader code is
+-- written: other uses of the operators there check, when what they are
+-- given is not known when compiling, whether it is a record.
+
+(+) a b = (l = _kind a; r = _kind b) ->
+  {l = "m"; r = "m"} = _each2 (\x y -> x + y) a b
+  {l = "v"; r = "v"} = _each2 (\x y -> x + y) a b
+  {l = "v"; r = "s"} = _each (\x -> x + b) a
+  {l = "s"; r = "v"} = _each (\y -> a + y) b
+(-) a b = (l = _kind a; r = _kind b) ->
+  {l = "m"; r = "m"} = _each2 (\x y -> x - y) a b
+  {l = "v"; r = "v"} = _each2 (\x y -> x - y) a b
+  {l = "v"; r = "s"} = _each (\x -> x - b) a
+  {l = "s"; r = "v"} = _each (\y -> a - y) b
+(*) a b = (l = _kind a; r = _kind b) ->
+  {l = "m"; r = "m"} = _each (\c -> _mv a c) b
+  {l = "m"; r = "v"} = _mv a b
+  {l = "m"; r = "s"} = _each (\c -> _each (\x -> x * b) c) a
+  {l = "s"; r = "m"} = _each (\c -> _each (\y -> a * y) c) b
+  {l = "v"; r = "v"} = _each2 (\x y -> x * y) a b
+  {l = "v"; r = "s"} = _each (\x -> x * b) a
+  {l = "s"; r = "v"} = _each (\y -> a * y) b
+(/) a b = (l = _kind a; r = _kind b) ->
+  {l = "v"; r = "v"} = _each2 (\x y -> x / y) a b
+  {l = "v"; r = "s"} = _each (\x -> x / b) a
+  {l = "s"; r = "v"} = _each (\y -> a / y) b
+
+-- (what a value is: a matrix, a vector, a number (scalar), or else)
+_kind x = if (typeOf x /= "Record") (if (typeOf x == "Int" || typeOf x == "Float") "s" "o") \
+  (if (_has x "c0") "m" (if (_has x "x" || _has x "r") "v" "o"))
+_has x n = getField x n ->
+  Just = 1
+  _ = 0
+_get x n = getField x n ->
+  Just {val = v} = v
+  _ = error ("shader ops: no " + n + " in a vector or matrix of another size")
+-- (f of each field; of the fields of a and b, by a's names)
+_each f a = fold (\acc n -> setField acc n (f (_get a n))) a (fieldNames a)
+_each2 f a b = fold (\acc n -> setField acc n (f (_get a n) (_get b n))) a (fieldNames a)
+-- (a matrix times a vector: the columns, each times its component)
+_mv m v = _mvFrom m v (fieldNames v) 1 (_each (\x -> x * _get v (_nthName v 0)) (_get m "c0"))
+_mvFrom m v ns i acc = if (i >= len ns) acc (_mvFrom m v ns (i + 1) (_each2 (\x y -> x + y) acc (_each (\x -> x * _get v (_nthName v i)) (_get m ("c" + toString i)))))
+_nthName v i = _nthOf (fieldNames v) i
+_nthOf ns i = ns ->
+  [n, ...rest] = if (i == 0) n (_nthOf rest (i - 1))
+  _ = error "shader ops: a matrix and a vector of different sizes"

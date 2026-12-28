@@ -17,10 +17,15 @@
 -- GLSL and mgu.u_n in WGSL (n made safe: see safe), for the program
 -- drawing with it to declare and fill.
 --
--- The code is of numbers (f32, i32), bools, vectors and structs:
+-- The code is of numbers (f32, i32), bools, vectors, matrices and structs:
 -- - a record of numbers with the fields x y (z (w)), or r g b (a), is a
 --   vector (vec2 .. vec4 of f32): the records of the vector package are
 --   vectors, and .x (or .r) reads one;
+-- - a record of vectors c0 c1 (c2 (c3)), its columns, is a matrix (mat2
+--   .. mat4), and .c0 reads a column;
+-- - + - * / of vectors and matrices are the GPU's own: the extensions of
+--   them in ops (import "shader/ops.mi"), which compute the same on the
+--   CPU, or any others, are taken to mean that (m * v: v a column);
 -- - other records are structs, named by their fields' names and types;
 -- - literals take the type of what they meet (x * 2 is f32 for an f32 x),
 --   and alone are i32 or f32;
@@ -33,18 +38,24 @@
 -- values that are not inlined, recursion that is not a tail call, and
 -- records with different shapes from one if's branches.
 
+-- | The operators of vectors and matrices (see ops.mi):
+-- {(+); (-); (*); (/)} = sh.ops
+ops = import "ops.mi"
+
 _p = import "prelude"
 _l = import "std/list"
 _s = import "std/string"
 
 -- ── Types ───────────────────────────────────────────────────────
 
-Ty = {TF; TI; TB; TV n; TS name tag fields; TLI; TLF; TNone}
+Ty = {TF; TI; TB; TV n; TM n; TS name tag fields; TLI; TLF; TNone}
 
 f32 = TF
 i32 = TI
 bool = TB
 vec n = if (n >= 2 && n <= 4) (TV n) (error "shader: a vector has 2 to 4 components")
+-- | A square matrix, n x n (its columns vec n)
+mat n = if (n >= 2 && n <= 4) (TM n) (error "shader: a matrix has 2 to 4 columns")
 -- | A struct type, its fields from field
 struct name fields = TS name "" fields
 field n t = (name = n; ty = t)
@@ -55,6 +66,7 @@ typeName lang t = t ->
   TI = if (lang == "glsl") "int" "i32"
   TB = "bool"
   TV = if (lang == "glsl") ("vec" + toString t.n) ("vec" + toString t.n + "f")
+  TM = if (lang == "glsl") ("mat" + toString t.n) ("mat" + toString t.n + "x" + toString t.n + "f")
   TS = t.name
   TLI = typeName lang TI
   TLF = typeName lang TF
@@ -65,6 +77,7 @@ _key t = t ->
   TI = "i"
   TB = "b"
   TV = "v" + toString t.n
+  TM = "m" + toString t.n
   TS = t.name
   TLI = "li"
   TLF = "lf"
@@ -126,7 +139,8 @@ safe n = join "" (map (\i -> _safeByte (default 0 (byteAt n i))) (range 0 (len n
 _safeByte b = if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) (fromByte b) ("_x" + toString b + "x")
 
 _member n = "m" + safe n
-_uniform lang n = if (lang == "glsl") ("mgu_" + safe n) ("mgu.u_" + safe n)
+-- (a uniform, by its id: its name made safe, after the prefix asked for)
+_uniform lang id = if (lang == "glsl") ("mgu_" + id) ("mgu.u_" + id)
 
 -- (a struct for a record's fields: named by its tag and fields)
 _structOf tg fields = TS ("S" + (if (tg == "") "" (safe tg + "T")) + join "" (map (\f -> safe f.name + "Y" + _tyCode f.ty) fields)) tg fields
@@ -166,16 +180,20 @@ CR = {RVal ce; RFn param body env; RDef name; RRec name lam env; RBuiltin name}
 -- loop being made: name, vars, arity, result))
 
 -- | The function name of parameters params (types) computing f, in GLSL
--- and WGSL: (glsl; wgsl; result; uniforms)
-compile name params f = _compileR name params (reflect f)
-_compileR name params r =
+-- and WGSL: (glsl; wgsl; result; uniforms), each uniform (name; id; ty;
+-- val), read as mgu_<id> (GLSL) or mgu.u_<id> (WGSL)
+compile name params f = _compileR "" name params (reflect f)
+-- | compile, with options: prefix, put before each uniform's id (for
+-- functions in one program: a vertex stage's and a fragment stage's)
+compileWith opts name params f = _compileR opts.prefix name params (reflect f)
+_compileR up name params r =
   n = len params
   code = r.code
   ps = _lamParams code n
   if (len ps < n) (error ("shader: " + name + " takes " + toString n + " parameters")) \
-    (_finish name params (_bodyOf r params ps (_lamBody code n)))
-_bodyOf r params ps body =
-  c0 = (env = []; defs = r.defs; outer = r.env; p = "t"; loops = []; loop = Nothing)
+    (_finish name params (_bodyOf up r params ps (_lamBody code n)))
+_bodyOf up r params ps body =
+  c0 = (env = []; defs = r.defs; outer = r.env; p = "t"; loops = []; loop = Nothing; up = up)
   args = map (\i -> (name = default "" (_l.at ps i); ent = RVal (_varCE (default TF (_l.at params i)) ("p" + toString i)))) (range 0 (len ps))
   _value (c0 <- (env = _p.reverse args)) body
 _finish name params ce =
@@ -185,7 +203,7 @@ _finish name params ce =
   pdecls = _l.flatMap _needs params
   (glsl = _fnText "glsl" name params t (_typed t (g <- (decls = concat pdecls g.decls))); \
    wgsl = _fnText "wgsl" name params t (_typed t (w <- (decls = concat pdecls w.decls))); \
-   result = t; uniforms = _uniqueBy (\u -> u.name) g.unis)
+   result = t; uniforms = _uniqueBy (\u -> u.id) g.unis)
 
 _lamParams ast n = if (n == 0) [] (if (tag ast == "Lam") (Cons ast.param (_lamParams ast.body (n - 1))) [])
 _lamBody ast n = if (n == 0) ast (if (tag ast == "Lam") (_lamBody ast.body (n - 1)) ast)
@@ -269,26 +287,38 @@ _var c n = _lookup c.env n ->
 _lookup env n = env ->
   [] = Nothing
   [e, ...rest] = if (e.name == n) (Just e.ent) (_lookup rest n)
-_outer c n = if (n == "True") (RVal (_bool 1)) (if (n == "False") (RVal (_bool 0)) \
-  (if (_has1 (getField c.defs n)) (RDef n) (_outerValue n (getField c.outer n))))
+-- (an operator from outside, an extension of it: the GPU's own)
+_outer c n = if (n == "True") (RVal (_bool 1)) (if (n == "False") (RVal (_bool 0)) (if (_isOpName n) (RBuiltin n) \
+  (if (_has1 (getField c.defs n)) (RDef n) (_outerValue c n (getField c.outer n)))))
 _has1 m = m ->
   Just = 1
   _ = 0
-_outerValue n m = m ->
-  Just {val = v} = RVal (_uniformCE n v (_valueTy n v))
+_outerValue c n m = m ->
+  Just {val = v} = RVal (_uniformCE (c.up + safe n) n v (_valueTy n v))
   Nothing = RBuiltin n
-_uniformCE n v t = _ce t (\lang tt -> _out [] (_uniform lang n) [] [(name = n; ty = t; val = _uniformVal v)])
+_uniformCE id n v t = _ce t (\lang tt -> _out [] (_uniform lang id) [] [(name = n; id = id; ty = t; val = _uniformVal v)])
 _valueTy n v = typeOf v ->
   "Float" = TF
   "Int" = TI
-  "Record" = if (_isVecValue v) (TV (len (fieldNames v))) (error ("shader: " + n + ", from outside, is a record that is not a vector: uniforms are numbers and vectors"))
-  _ = error ("shader: " + n + ", from outside, is a " + typeOf v + ": uniforms are numbers and vectors")
+  "Record" = if (_isVecValue v) (TV (len (fieldNames v))) (if (_isMatValue v) (TM (len (fieldNames v))) \
+    (error ("shader: " + n + ", from outside, is a record that is not a vector or matrix: uniforms are numbers, vectors and matrices")))
+  _ = error ("shader: " + n + ", from outside, is a " + typeOf v + ": uniforms are numbers, vectors and matrices")
+_isMatValue v = _matNames (fieldNames v) && _p.all (\f -> _isVecOf (len (fieldNames v)) (getField v f)) (fieldNames v)
+_isVecOf n m = m ->
+  Just {val = x} = typeOf x == "Record" && _isVecValue x && len (fieldNames x) == n
+  _ = 0
+_matNames ns = len ns >= 2 && len ns <= 4 && join "," ns == join "," (_l.take (len ns) ["c0", "c1", "c2", "c3"])
 _isVecValue v = _vecNames (fieldNames v) && _p.all (\f -> _isNum (getField v f)) (fieldNames v)
 _isNum m = m ->
   Just {val = x} = typeOf x == "Float" || typeOf x == "Int"
   _ = 0
 _vecNames ns = len ns >= 2 && len ns <= 4 && (join "," ns == join "," (_l.take (len ns) ["x", "y", "z", "w"]) || join "," ns == join "," (_l.take (len ns) ["r", "g", "b", "a"]))
-_uniformVal v = if (typeOf v == "Record") (map (\f -> default 0.0 (getField v f)) (fieldNames v)) v
+-- (a vector's or matrix's numbers, a column at a time)
+_uniformVal v = if (typeOf v == "Record") (_flatVal v) v
+_flatVal v = if (typeOf v == "Record") (_l.flatMap (\f -> _flatVal (_fieldOr v f)) (fieldNames v)) [v]
+_fieldOr v f = getField v f ->
+  Just {val = x} = x
+  _ = 0.0
 
 -- ── Lets and calls ──────────────────────────────────────────────
 
@@ -355,7 +385,20 @@ _vecN t = t ->
   TV = t.n
   _ = 0
 _arith op a b = if (not (_p.any (\o -> o == op) ["+", "-", "*", "/", "%"])) (error ("shader: the operator " + op + " in shader code")) \
-  (_arithOf op a b (_vecN a.ty) (_vecN b.ty))
+  (if (_matN a.ty > 0 || _matN b.ty > 0) (_matArith op a b (_matN a.ty) (_matN b.ty)) (_arithOf op a b (_vecN a.ty) (_vecN b.ty)))
+_matN t = t ->
+  TM = t.n
+  _ = 0
+-- (matrices: + and - of matrices; * of matrices, a matrix and a vector
+-- (a column), a matrix and a number)
+_matArith op a b ma mb = if (op == "*") (_matMul a b ma mb) \
+  (if ((op == "+" || op == "-") && ma > 0 && ma == mb) (_mm op (TM ma) a b) \
+   (error ("shader: " + op + " of a " + _show a.ty + " and a " + _show b.ty)))
+_matMul a b ma mb = if (ma > 0 && mb > 0) (if (ma == mb) (_mm "*" (TM ma) a b) (error "shader: matrices of different sizes")) \
+  (if (ma > 0) (if (_vecN b.ty == ma) (_mm "*" (TV ma) a b) (if (_isScalar b.ty) (_mm "*" (TM ma) a b) (error ("shader: a mat" + toString ma + " times a " + _show b.ty)))) \
+   (if (_isScalar a.ty) (_mm "*" (TM mb) a b) (error ("shader: a " + _show a.ty + " times a matrix (a matrix times a vector is m * v)"))))
+_mm op t a b = _ce t (\lang tt -> _bin lang op a (_sideM a.ty) b (_sideM b.ty))
+_sideM t = if (_isScalar t) TF t
 _arithOf op a b na nb = if (na == 0 && nb == 0) (_scalarArith op a b (_join a.ty b.ty)) \
   (if (op == "%") (error "shader: % of vectors") \
    (if (na > 0 && nb > 0 && na /= nb) (error "shader: vectors of different sizes") (_vecArith op a b (if (na > 0) na nb))))
@@ -373,8 +416,17 @@ _callOf name outs = _then (_alls outs) (_pure (name + "(" + join ", " (map (\o -
 
 _access ce f = ce.ty ->
   TV = _swizzle ce f ce.ty.n
+  TM = _column ce f ce.ty.n
   TS = _fieldAccess ce f ce.ty
   _ = error ("shader: ." + f + " of a " + _show ce.ty)
+_column ce f n = if (_colOf f < 0 || _colOf f >= n) (error ("shader: a mat" + toString n + " has no " + f + " (its columns are c0 ..)")) \
+  (_ce (TV n) (\lang tt -> _sel (_gen ce lang ce.ty) ("[" + toString (_colOf f) + "]")))
+_colOf f = f ->
+  "c0" = 0
+  "c1" = 1
+  "c2" = 2
+  "c3" = 3
+  _ = 0 - 1
 _swizzle ce f n = if (_comp f < 0 || _comp f >= n) (error ("shader: a vec" + toString n + " has no " + f)) \
   (_ce TF (\lang tt -> _sel (_gen ce lang ce.ty) ("." + f)))
 _comp f = f ->
@@ -399,7 +451,9 @@ _rec c ast = if ((ast.tag == "True" || ast.tag == "False") && len ast.fields == 
   (_recOf ast.tag (map (\i -> _recField c (_nth ast.fields i) i) (range 0 (len ast.fields))))
 _recField c f i = (name = f.name; ce = _value (_sub c ("k" + toString i)) f.val)
 _recOf tg fs = if (tg == "" && _vecNames (map (\f -> f.name) fs) && _p.all (\f -> _isScalar f.ce.ty) fs) (_vecRec fs) \
-  (if (len fs == 0) (error ("shader: the record " + tg + " has no fields: shader code has no empty records")) (_structRec tg fs))
+  (if (tg == "" && _matNames (map (\f -> f.name) fs) && _p.all (\f -> _vecN f.ce.ty == len fs) fs) (_matRec fs) \
+  (if (len fs == 0) (error ("shader: the record " + tg + " has no fields: shader code has no empty records")) (_structRec tg fs)))
+_matRec fs = _ce (TM (len fs)) (\lang tt -> _callOf (typeName lang (TM (len fs))) (map (\f -> _gen f.ce lang f.ce.ty) fs))
 _vecRec fs = _ce (TV (len fs)) (\lang tt -> _callOf (typeName lang (TV (len fs))) (map (\f -> _genF lang f.ce TF) fs))
 _structRec tg fs = _structMade (_structOf tg (map (\f -> field f.name (_default f.ce.ty)) fs)) fs
 _structMade t fs = _ce t (\lang tt -> _typed t (_callOf t.name (map (\f -> _genF lang f.ce (_default f.ce.ty)) fs)))
@@ -459,8 +513,10 @@ _absCE x = _ce x.ty (\lang tt -> _callOf "abs" [_gen x lang tt])
 -- (an extended operator: the primitive for numbers; for the rest, its
 -- extension, inlined: a vector's + is what its extension says)
 _opOr c args = _opOrOf c (_nth args 0).val (_nth args 1) (_arg c args 2) (_arg c args 3)
-_opOrOf c op g a b = if (_isScalar a.ty && _isScalar b.ty) (_opCE op a b) \
+_opOrOf c op g a b = if (_native a.ty && _native b.ty) (_opCE op a b) \
   (_expect (_applyR c (_compile (_sub c "g") g) [RVal a, RVal b] 0))
+
+_native t = _isScalar t || _vecN t > 0 || _matN t > 0
 
 -- ── Matches ─────────────────────────────────────────────────────
 
