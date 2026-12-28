@@ -61,6 +61,16 @@ checkShader name c world =
   check (name + ": GLSL ES 3.00") (glslOk "#version 300 es\nprecision highp float;" c world) world
   check (name + ": GLSL 3.30") (glslOk "#version 330" c world) world
 
+-- (a value given before the buffers: bound between the parameters; and a
+-- loop whose result is named before the block ends)
+summed k i b =
+  me = b.w i
+  go j acc =
+    nx = acc + k * me
+    if (j >= 4) acc (go (j + 1) nx)
+  r = go 0 0.0
+  r
+
 main world =
   k = 0.5 * float (len world.argv)
   a = sh.compile "shade" [surface] stripes
@@ -104,5 +114,7 @@ main world =
   check "buffers: not parameters" (t.ok (has kc.wgsl "fn mg_kernel(p0: i32) -> SposYv3velYv3 {" && has kc.glsl "SposYv3velYv3 mg_kernel(int p0) {")) world
   check "buffers: read" (t.ok (has kc.wgsl "mgb_parts[p0]" && has kc.wgsl "mgb_w[(p0 + 1)]")) world
   check "buffers: their structs" (t.ok (has kc.wgsl "struct Particle { mpos: vec3f, mvel: vec3f, }")) world
+  ks = sh.compileWith (prefix = "k") "mg_sum" [sh.i32, sh.buffers [sh.field "w" sh.f32]] (summed k)
+  check "given between parameters" (t.ok (has ks.wgsl "fn mg_sum(p0: i32) -> f32 {" && has ks.wgsl "loop {")) world
   check "declsOf" (t.eq (sh.declsOf "glsl" particle) "struct Particle { vec3 mpos; vec3 mvel; };") world
   check "safe names" (t.eq (sh.safe "_stmt_1") "_x95xstmt_x95x1") world

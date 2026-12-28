@@ -200,7 +200,7 @@ compile name params f = _compileR "" name params (reflect f)
 compileWith opts name params f = _compileR opts.prefix name params (reflect f)
 _compileR up name params r =
   n = len params
-  code = r.code
+  code = _hoisted r.code
   ps = _lamParams code n
   if (len ps < n) (error ("shader: " + name + " takes " + toString n + " parameters")) \
     (_finish name params (_bodyOf up r params ps (_lamBody code n)))
@@ -218,6 +218,14 @@ _finish name params ce =
    result = t; uniforms = _uniqueBy (\u -> u.id) g.unis)
 
 _paramEnt t i n = if (_isOwn t) (RVal (_varCE t ("p" + toString i))) (RBufs n t.fields)
+-- (values given to a function, bound once around it or between its
+-- parameters (\i -> With [heat = ..] (\b -> ..)): bound inside them all,
+-- so its parameters come first)
+_hoisted ast = tag ast ->
+  "Lam" = Lam (param = ast.param; body = _hoisted ast.body)
+  "With" = _hoistWith ast.bindings (_hoisted ast.body)
+  _ = ast
+_hoistWith bs body = if (tag body == "Lam") (Lam (param = body.param; body = _hoistWith bs body.body)) (With (bindings = bs; body = body))
 _lamParams ast n = if (n == 0) [] (if (tag ast == "Lam") (Cons ast.param (_lamParams ast.body (n - 1))) [])
 _lamBody ast n = if (n == 0) ast (if (tag ast == "Lam") (_lamBody ast.body (n - 1)) ast)
 
@@ -656,10 +664,16 @@ _varInit lang v t o = _typed t (o <- (stmts = concat o.stmts [if (lang == "glsl"
 
 -- (a loop's body: its steps)
 _tail c ast = tag ast ->
-  "With" = _expect (_withT c ast.bindings ast.body 0)
+  "With" = _tailWith c (_lastAsBody ast.bindings ast.body)
   "Case" = _caseWith c ast (\c2 b -> _tail c2 b) 0
   "App" = _tailApp c ast (_spineFn ast) (_spineArgs ast [])
   _ = _leaf c ast
+_tailWith c w = _expect (_withT c w.bindings w.body 0)
+-- (a block's statements: x = ..; .. x, its last value named and given;
+-- that value is the block's, its last step)
+_lastAsBody bs body = if (tag body == "Var" && len bs > 0 && (_nth bs (len bs - 1)).name == body.name \
+    && not (_p.any (\b -> _mentions body.name b.val) bs)) \
+  (bindings = _l.take (len bs - 1) bs; body = (_nth bs (len bs - 1)).val) (bindings = bs; body = body)
 _withT c bs body i = bs ->
   [] = RVal (_tail (_sub c "e") body)
   [b, ...rest] = _letIn (_sub c ("w" + toString i)) b.name (_binding c b i) (\c2 -> _withT (c2 <- (p = c.p)) rest body (i + 1))
