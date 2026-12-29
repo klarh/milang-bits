@@ -1,0 +1,13 @@
+-- Shaped bodies in molecular dynamics: milang-web-demos' shapes, here in a window
+--
+-- The program is the web demo's own, imported as it is: its scene messages
+-- go to the renderer, so only main's world differs. Its panel of settings
+-- is HTML, so here it is keys only: S shape, M model, A attraction, C
+-- colouring, O outlines, B background, up / down (W / X) temperature,
+-- space pause, R restart.
+--
+--   make -C .. demo DEMO=shapes
+scene = import "../scene3d-native.mi"
+shapes = import' "https://raw.githubusercontent.com/klarh/milang-web-demos/491de9e99b4d6716cf6a4aa409b5f4e8aa9e5198/shapes/shapes.mi" (sha256 = "eb9cdba65c6aead46562a9bb2bd884564bc690d78c6678c9db26129a6419d140")
+
+main world = shapes.main (scene.worldWith world (renderer = "../milang-scene3d"))

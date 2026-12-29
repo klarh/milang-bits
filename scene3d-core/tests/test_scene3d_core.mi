@@ -1,0 +1,52 @@
+-- Test scene3d-core: meshes, frames and items, kernels (no GPU: values only)
+scene = import "../scene3d-core.mi"
+sh = import "../../shader/shader.mi"
+{(+); (-); (*); (/)} = scene.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+has label s part world = check label (if (len (split s part) > 1) "has it" "not") "has it" world
+
+part = sh.struct "Part" [sh.field "pos" (sh.vec 3), sh.field "m" sh.f32]
+step k i b =
+  e = b.parts i
+  (pos = e.pos * 2.0; m = e.m + k)
+
+main world =
+  b = scene.box 1.0 2.0 3.0
+  check "box: vertices" (len b.positions / 3) 24 world
+  check "box: triangles" (len b.indices / 3) 12 world
+  check "box: normals" (len b.normals) (len b.positions) world
+  t = scene.torus 1.0 0.25 8 4
+  check "torus: vertices" (len t.positions / 3) 45 world
+  g = scene.grid 2.0 2.0 2 (\x z -> 0.0) (\x y z -> [1.0, 0.0, 0.0])
+  check "grid: colours" (len g.colors) (len g.positions) world
+  it = scene.item "box" |> scene.at 1.0 2.0 3.0 |> scene.colored 0.5 0.5 0.5 |> scene.unlit
+  check "item: pos" it.pos [1.0, 2.0, 3.0] world
+  check "item: colour" it.color [0.5, 0.5, 0.5, 1.0] world
+  fr = scene.frame (scene.camera [0.0, 0.0, 3.0] [0.0, 0.0, 0.0]) [it]
+  check "frame: items" (len fr.items) 1 world
+  check "frame: fov" fr.camera.fov 60.0 world
+  k = scene.kernel [sh.field "parts" part] (step 0.5)
+  has "kernel: wgsl" k.wgsl "fn mg_kernel" world
+  check "kernel: ins" (map (\i -> i.name) k.ins) ["parts"] world
+  check "kernel: out" k.out.k "s" world
+  -- (0.5 is known: folded in, not a uniform)
+  check "kernel: uniforms" (len k.uniforms) 0 world
+  sh1 = scene.item "box" |> scene.shaded (\s -> scene.lit s (r = s.pos.x; g = 0.5; b = 1.0))
+  has "shaded: wgsl" sh1.shade.wgsl "fn mg_shade" world
+  check "shaded: rgb" sh1.shade.n 3 world
+  -- the messages: a page of its own, its send giving back what it is sent
+  w = world <- (page = (send = \m -> m))
+  o = scene.open w (id = "s"; width = 64; height = 32)
+  check "open" [o.kind, o.data.id, o.data.title, toString o.data.width] ["scene.open", "s", "s", "64"] world
+  ms = scene.mesh w "s" "b" b
+  check "mesh" [ms.kind, ms.data.name, toString (len ms.data.indices)] ["scene.mesh", "b", "36"] world
+  d = scene.draw w "s" fr
+  check "draw" [d.kind, toString (len d.data.frame.items)] ["scene.draw", "1"] world
+  bf = scene.buffer w "s" "a" part [(pos = (x = 1.0; y = 2.0; z = 3.0); m = 4.0)]
+  check "buffer: layout" (map (\f -> f.name) bf.data.layout.fields) ["pos", "m"] world

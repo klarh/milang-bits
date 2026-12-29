@@ -1,0 +1,45 @@
+-- Test scene3d-native, offscreen: a box drawn and its pixels read; a buffer
+-- computed by a kernel and read back. (Needs a GPU and the renderer built:
+-- make -C scene3d-native; run from the repository's root.)
+scene = import "../scene3d-native.mi"
+sh = import "../../shader/shader.mi"
+{(+); (-); (*); (/)} = scene.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+part = sh.struct "Part" [sh.field "pos" (sh.vec 3), sh.field "m" sh.f32]
+step k i b =
+  e = b.parts i
+  (pos = e.pos * 2.0; m = e.m + k)
+
+expect w kind = (w.page.recv 20.0) ->
+  Just {val} = if (val.kind == kind) val (expect w kind)
+  _ = (kind = kind; data = (backend = "none"; rgba = "none"; data = []; error = "no " + kind))
+pixel w x y =
+  _ = scene.pixel w "s" x y
+  (expect w "scene.pixel").data.rgba
+
+app io world =
+  _ = scene.open world (id = "s"; width = 64; height = 64)
+  check "ready" (expect world "scene.ready").data.backend "webgpu" io
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  cam = scene.camera [0.0, 0.0, 3.0] [0.0, 0.0, 0.0]
+  _ = scene.draw world "s" (scene.frame cam [scene.item "box" |> scene.colored 1.0 0.5 0.0 |> scene.unlit] <- (clear = [0.0, 0.0, 1.0]))
+  check "the box" (pixel world 32 32) "255,127,0,255" io
+  check "the clear colour" (pixel world 1 1) "0,0,255,255" io
+  -- lit: the light straight on (1.0 + ambient 0.3: 255), half of green
+  _ = scene.draw world "s" (scene.frame cam [scene.item "box" |> scene.colored 1.0 0.5 0.0] <- (light = scene.light [0.0, 0.0, 0.0 - 1.0] [1.0, 1.0, 1.0] 0.3))
+  check "lit" (pixel world 32 32) "255,166,0,255" io
+  _ = scene.buffer world "s" "a" part [(pos = (x = 1.0; y = 2.0; z = 3.0); m = 4.0), (pos = (x = 5.0; y = 6.0; z = 7.0); m = 8.0)]
+  _ = scene.run world "s" (scene.kernel [sh.field "parts" part] (step 0.5)) (from = (parts = "a"); out = "b"; n = 2)
+  _ = scene.read world "s" "b"
+  d = expect world "scene.data"
+  check "read: error" d.data.error "" io
+  check "read: elements" (map (\e -> e.m) d.data.data) [4.5, 8.5] io
+  check "read: vectors" (map (\e -> e.pos.z) d.data.data) [6.0, 14.0] io
+
+main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

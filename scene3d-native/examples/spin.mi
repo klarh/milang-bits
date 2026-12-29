@@ -1,0 +1,37 @@
+-- A striped ring turning over a floor (up / down: its speed; Escape: quit)
+--
+-- Frames through page.serve; the stripes are a milang function run on the
+-- GPU (shaded), its time read from the state.
+--
+--   make -C .. demo DEMO=spin
+scene = import "../scene3d-native.mi"
+m = import "std/math"
+
+stripes t s = scene.lit s (if (m.sin (s.pos.y * 12.0 + t * 3.0) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.6; g = 0.1; b = 0.1))
+
+view st = scene.frame (scene.camera [0.0, 1.5, 4.0] [0.0, 0.0, 0.0]) \
+  [scene.item "ring" |> scene.turned st.angle 0.6 0.0 |> scene.shaded (stripes st.t), \
+   scene.item "floor" |> scene.at 0.0 (0.0 - 1.0) 0.0 |> scene.colored 0.3 0.4 0.5] <- (clear = [0.05, 0.05, 0.1])
+
+step world st msg = msg.kind ->
+  "frame" =
+    next = st <- (t = st.t + msg.data.dt; angle = st.angle + st.speed * msg.data.dt)
+    _ = scene.draw world "s" (view next)
+    next
+  "key" = if (msg.data.type /= "down") st (msg.data.code ->
+    "ArrowUp" = st <- (speed = st.speed + 0.5)
+    "ArrowDown" = st <- (speed = st.speed - 0.5)
+    "Escape" = world.process.exit 0
+    _ = st)
+  "scene.closed" = world.process.exit 0
+  _ = st
+
+app world =
+  _ = scene.open world (id = "s"; width = 800; height = 500; title = "spin")
+  _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.3 64 24)
+  _ = scene.mesh world "s" "floor" (scene.box 6.0 0.1 6.0)
+  _ = world.page.send (kind = "keys.listen"; data = (name = "keys"))
+  _ = scene.frames world "s" "frame"
+  world.page.serve (state = (t = 0.0; angle = 0.0; speed = 1.0); step = step)
+
+main world = app (scene.worldWith world (renderer = "../milang-scene3d"))

@@ -1,0 +1,33 @@
+-- A check: frames for 3 seconds, then the frame rate and two pixels printed
+--
+-- (a green box on red: prints "0,255,0,255" and "255,0,0,255")
+scene = import "../scene3d-native.mi"
+
+view st = scene.frame (scene.camera [0.0, 0.0, 3.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.turned st.t 0.0 0.0 |> scene.colored 0.0 1.0 0.0 |> scene.unlit] <- (clear = [1.0, 0.0, 0.0])
+
+step world st msg = msg.kind ->
+  "frame" = if (st.t > 3.0) (done world st) \
+    (_framed world (st <- (t = st.t + msg.data.dt; n = st.n + 1)))
+  _ = st
+_framed world st =
+  _ = scene.draw world "s" (view st)
+  st
+done world st =
+  _ = scene.stopFrames world "s"
+  _ = world.io.println ("frames a second: " + toString (if (st.n > 150) "over 50" (toString st.n)))
+  _ = scene.pixel world "s" 160 120
+  _ = scene.pixel world "s" 2 2
+  _ = world.io.println (pix world)
+  _ = world.io.println (pix world)
+  world.process.exit 0
+pix world = (world.page.recv 5.0) ->
+  Just {val} = if (val.kind == "scene.pixel") val.data.rgba (pix world)
+  _ = "none"
+
+main world =
+  w = scene.worldWith world (renderer = "../milang-scene3d")
+  _ = scene.open w (id = "s"; width = 320; height = 240)
+  _ = scene.mesh w "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.frames w "s" "frame"
+  w.page.serve (state = (t = 0.0; n = 0); step = step)

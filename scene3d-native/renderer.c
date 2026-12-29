@@ -1,0 +1,1430 @@
+// milang-scene3d: draws scene3d's scenes in windows of their own, with
+// wgpu-native (WebGPU in C: Vulkan, Metal or DX12 underneath) and GLFW.
+//
+// A milang program starts it (scene3d-native's world, through
+// world.process) and talks to it as a page's scene3d-web does: messages
+// in on its standard input, messages out on its standard output.
+//
+// In: a line of JSON, {"kind": K, "data": D}. When D has "bin": n, n
+// bytes follow the line: the numbers of a mesh or a buffer, packed.
+//   scene.open (id; width; height; title)   a window ("scene.ready" back)
+//   scene.mesh (id; name; np; nn; nc; ni)   + f32 positions normals colours, u32 indices
+//   scene.draw (id; frame)    scene.skip (id)
+//   scene.frames (id; name; on)    scene.pointer (id; name)
+//   scene.buffer (id; name; layout; n)    + f64 a number, in layout order, no padding
+//   scene.run (id; kernel; from; out; n)
+//   scene.read (id; name)     ("scene.data" back: id; name; layout; n; error; + f64s)
+//   scene.pixel (id; x; y)    ("scene.pixel" back: id; x; y; rgba "r,g,b,a")
+//   keys.listen (name)   keys.stop
+// Out: a line of JSON for each message: "frame" (name; t; dt),
+// "pointer" (name; type; x; y; buttons; pointerId), "key" (name; type;
+// code; key), "scene.ready" (id; backend; error), "scene.data",
+// "scene.pixel", "scene.closed" (id: its window was closed).
+//
+// MILANG_SCENE3D_DEBUG (set): each message, in and out, on stderr.
+// --offscreen: no windows; each scene is drawn to a texture of its size
+// (for tests: scene.pixel reads it).
+#define _POSIX_C_SOURCE 200809L
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <webgpu/webgpu.h>
+#include <webgpu/wgpu.h>
+
+#include <GLFW/glfw3.h>
+#if defined(_WIN32)
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <windows.h>
+#include <io.h>
+#elif defined(__APPLE__)
+#define GLFW_EXPOSE_NATIVE_COCOA
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <poll.h>
+#include <unistd.h>
+#else
+#define GLFW_EXPOSE_NATIVE_WAYLAND
+#define GLFW_EXPOSE_NATIVE_X11
+#include <poll.h>
+#include <unistd.h>
+#endif
+#include <GLFW/glfw3native.h>
+
+static void die(const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  fprintf(stderr, "milang-scene3d: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+  va_end(ap); exit(1);
+}
+static void warn(const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  fprintf(stderr, "milang-scene3d: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n");
+  va_end(ap);
+}
+static void *xmalloc(size_t n) { void *p = malloc(n ? n : 1); if (!p) die("out of memory"); return p; }
+static void *xcalloc(size_t n, size_t k) { void *p = calloc(n ? n : 1, k ? k : 1); if (!p) die("out of memory"); return p; }
+static void *xrealloc(void *p, size_t n) { p = realloc(p, n ? n : 1); if (!p) die("out of memory"); return p; }
+static char *xstrdup(const char *s) { size_t n = strlen(s); char *d = xmalloc(n + 1); memcpy(d, s, n + 1); return d; }
+
+// ── strings ─────────────────────────────────────────────────────────
+typedef struct { char *s; size_t n, cap; } SB;
+static void sb_addn(SB *b, const char *s, size_t n) {
+  if (b->n + n + 1 > b->cap) { b->cap = (b->n + n + 1) * 2; b->s = xrealloc(b->s, b->cap); }
+  memcpy(b->s + b->n, s, n); b->n += n; b->s[b->n] = 0;
+}
+static void sb_add(SB *b, const char *s) { sb_addn(b, s, strlen(s)); }
+static void sb_addf(SB *b, const char *fmt, ...) {
+  char tmp[512]; va_list ap; va_start(ap, fmt);
+  int n = vsnprintf(tmp, sizeof tmp, fmt, ap); va_end(ap);
+  if (n < (int)sizeof tmp) { sb_addn(b, tmp, (size_t)n); return; }
+  char *big = xmalloc((size_t)n + 1); va_start(ap, fmt); vsnprintf(big, (size_t)n + 1, fmt, ap); va_end(ap);
+  sb_addn(b, big, (size_t)n); free(big);
+}
+static char *sb_take(SB *b) { if (!b->s) return xstrdup(""); char *s = b->s; b->s = NULL; b->n = b->cap = 0; return s; }
+static WGPUStringView SV(const char *s) { WGPUStringView v = { s, s ? strlen(s) : 0 }; return v; }
+
+// ── JSON (what comes in): parsed into an arena, freed whole ─────────
+typedef struct Arena { struct Arena *next; size_t used, cap; char data[]; } Arena;
+static void *arena_alloc(Arena **a, size_t n) {
+  n = (n + 15) & ~(size_t)15;
+  if (!*a || (*a)->used + n > (*a)->cap) {
+    size_t cap = n > 65536 ? n : 65536;
+    Arena *c = xmalloc(sizeof(Arena) + cap); c->next = *a; c->used = 0; c->cap = cap; *a = c;
+  }
+  void *p = (*a)->data + (*a)->used; (*a)->used += n; return p;
+}
+static void arena_free(Arena *a) { while (a) { Arena *n = a->next; free(a); a = n; } }
+
+typedef enum { J_NULL, J_BOOL, J_NUM, J_STR, J_ARR, J_OBJ } JK;
+typedef struct J { JK k; double n; char *s; int len; struct J **items; char **keys; } J;
+typedef struct { const char *p, *end; Arena **a; const char *err; } JP;
+static J J_none = { J_NULL, 0, NULL, 0, NULL, NULL };
+static void jws(JP *p) { while (p->p < p->end && (*p->p == ' ' || *p->p == '\t' || *p->p == '\n' || *p->p == '\r')) p->p++; }
+static J *jnew(JP *p, JK k) { J *j = arena_alloc(p->a, sizeof(J)); memset(j, 0, sizeof *j); j->k = k; return j; }
+static J *jvalue(JP *p);
+static char *jstring(JP *p) {
+  p->p++;  // "
+  SB b = { 0 };
+  while (p->p < p->end && *p->p != '"') {
+    char c = *p->p++;
+    if (c != '\\') { sb_addn(&b, &c, 1); continue; }
+    if (p->p >= p->end) break;
+    char e = *p->p++;
+    switch (e) {
+      case 'n': sb_add(&b, "\n"); break; case 't': sb_add(&b, "\t"); break; case 'r': sb_add(&b, "\r"); break;
+      case 'b': sb_add(&b, "\b"); break; case 'f': sb_add(&b, "\f"); break;
+      case 'u': {
+        unsigned cp = 0;
+        for (int i = 0; i < 4 && p->p < p->end; i++) { char h = *p->p++; cp = cp * 16 + (unsigned)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10); }
+        if (cp >= 0xD800 && cp < 0xDC00 && p->end - p->p >= 6 && p->p[0] == '\\' && p->p[1] == 'u') {
+          unsigned lo = 0; p->p += 2;
+          for (int i = 0; i < 4; i++) { char h = *p->p++; lo = lo * 16 + (unsigned)(h <= '9' ? h - '0' : (h | 32) - 'a' + 10); }
+          cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+        }
+        char u[4]; int n;
+        if (cp < 0x80) { u[0] = (char)cp; n = 1; }
+        else if (cp < 0x800) { u[0] = (char)(0xC0 | cp >> 6); u[1] = (char)(0x80 | (cp & 63)); n = 2; }
+        else if (cp < 0x10000) { u[0] = (char)(0xE0 | cp >> 12); u[1] = (char)(0x80 | (cp >> 6 & 63)); u[2] = (char)(0x80 | (cp & 63)); n = 3; }
+        else { u[0] = (char)(0xF0 | cp >> 18); u[1] = (char)(0x80 | (cp >> 12 & 63)); u[2] = (char)(0x80 | (cp >> 6 & 63)); u[3] = (char)(0x80 | (cp & 63)); n = 4; }
+        sb_addn(&b, u, (size_t)n); break;
+      }
+      default: sb_addn(&b, &e, 1);
+    }
+  }
+  if (p->p >= p->end) { p->err = "an unfinished string"; }
+  else p->p++;
+  size_t n = b.n; char *s = arena_alloc(p->a, n + 1);
+  if (n) memcpy(s, b.s, n);
+  s[n] = 0; free(b.s); return s;
+}
+static J *jvalue(JP *p) {
+  jws(p);
+  if (p->p >= p->end) { p->err = "the end, for a value"; return &J_none; }
+  char c = *p->p;
+  if (c == '{' || c == '[') {
+    int obj = c == '{'; p->p++;
+    J *j = jnew(p, obj ? J_OBJ : J_ARR);
+    int cap = 0;
+    jws(p);
+    if (p->p < p->end && *p->p == (obj ? '}' : ']')) { p->p++; return j; }
+    for (;;) {
+      char *key = NULL;
+      if (obj) {
+        jws(p);
+        if (p->p >= p->end || *p->p != '"') { p->err = "a key"; return j; }
+        key = jstring(p); jws(p);
+        if (p->p >= p->end || *p->p != ':') { p->err = "a ':'"; return j; }
+        p->p++;
+      }
+      J *v = jvalue(p);
+      if (p->err) return j;
+      if (j->len == cap) {
+        int nc = cap ? cap * 2 : 8;
+        J **ni = arena_alloc(p->a, sizeof(J *) * (size_t)nc); if (cap) memcpy(ni, j->items, sizeof(J *) * (size_t)cap); j->items = ni;
+        if (obj) { char **nk = arena_alloc(p->a, sizeof(char *) * (size_t)nc); if (cap) memcpy(nk, j->keys, sizeof(char *) * (size_t)cap); j->keys = nk; }
+        cap = nc;
+      }
+      if (obj) j->keys[j->len] = key;
+      j->items[j->len++] = v;
+      jws(p);
+      if (p->p < p->end && *p->p == ',') { p->p++; continue; }
+      if (p->p < p->end && *p->p == (obj ? '}' : ']')) { p->p++; return j; }
+      p->err = obj ? "a ',' or '}'" : "a ',' or ']'"; return j;
+    }
+  }
+  if (c == '"') { J *j = jnew(p, J_STR); j->s = jstring(p); j->len = (int)strlen(j->s); return j; }
+  if (!strncmp(p->p, "true", 4)) { p->p += 4; J *j = jnew(p, J_BOOL); j->n = 1; return j; }
+  if (!strncmp(p->p, "false", 5)) { p->p += 5; return jnew(p, J_BOOL); }
+  if (!strncmp(p->p, "null", 4)) { p->p += 4; return jnew(p, J_NULL); }
+  char *e; double d = strtod(p->p, &e);
+  if (e == p->p) { p->err = "a value"; return &J_none; }
+  p->p = e; J *j = jnew(p, J_NUM); j->n = d; return j;
+}
+static J *jparse(const char *s, size_t n, Arena **a, const char **err) {
+  JP p = { s, s + n, a, NULL };
+  J *j = jvalue(&p);
+  *err = p.err; return j;
+}
+static J *jget(J *o, const char *k) {
+  if (o && o->k == J_OBJ) for (int i = 0; i < o->len; i++) if (!strcmp(o->keys[i], k)) return o->items[i];
+  return &J_none;
+}
+static int jhas(J *o, const char *k) { return jget(o, k) != &J_none; }
+static double jnum(J *v, double d) { return v->k == J_NUM || v->k == J_BOOL ? v->n : d; }
+static int jtrue(J *v) { return (v->k == J_BOOL || v->k == J_NUM) && v->n != 0; }
+static const char *jstr(J *v) { return v->k == J_STR ? v->s : ""; }
+static J *jat(J *v, int i) { return (v->k == J_ARR || v->k == J_OBJ) && i < v->len ? v->items[i] : &J_none; }
+// (a vector: a list, or a record's fields in order)
+static void jvec(J *v, float *out, int n, float d) { for (int i = 0; i < n; i++) out[i] = (float)jnum(jat(v, i), d); }
+// (all the numbers in v, depth first)
+static void jflat(J *v, float *out, int *n, int max) {
+  if (v->k == J_NUM || v->k == J_BOOL) { if (*n < max) out[(*n)++] = (float)v->n; }
+  else if (v->k == J_ARR || v->k == J_OBJ) for (int i = 0; i < v->len; i++) jflat(v->items[i], out, n, max);
+}
+
+// ── out: messages, one line each ────────────────────────────────────
+static void out_str(SB *b, const char *s) {
+  sb_add(b, "\"");
+  for (; *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    if (c == '"' || c == '\\') { char e[2] = { '\\', (char)c }; sb_addn(b, e, 2); }
+    else if (c < 32) sb_addf(b, "\\u%04x", c);
+    else sb_addn(b, (const char *)&c, 1);
+  }
+  sb_add(b, "\"");
+}
+static void jwrite(SB *b, J *v) {
+  switch (v->k) {
+    case J_NULL: sb_add(b, "null"); break;
+    case J_BOOL: sb_add(b, v->n ? "true" : "false"); break;
+    case J_NUM: sb_addf(b, "%.17g", v->n); break;
+    case J_STR: out_str(b, v->s); break;
+    default:
+      sb_add(b, v->k == J_ARR ? "[" : "{");
+      for (int i = 0; i < v->len; i++) {
+        if (i) sb_add(b, ",");
+        if (v->k == J_OBJ) { out_str(b, v->keys[i]); sb_add(b, ":"); }
+        jwrite(b, v->items[i]);
+      }
+      sb_add(b, v->k == J_ARR ? "]" : "}");
+  }
+}
+static double secs(void);
+static int debug;  // (MILANG_SCENE3D_DEBUG: each message's start, in and out, on stderr)
+static void post_raw(SB *b, const void *bin, size_t n) {
+  if (debug) fprintf(stderr, "milang-scene3d %.3f out: %.*s\n", secs(), (int)(b->n > 160 ? 160 : b->n), b->s);
+  fwrite(b->s, 1, b->n, stdout); fputc('\n', stdout);
+  if (n) fwrite(bin, 1, n, stdout);
+  fflush(stdout); free(b->s); b->s = NULL; b->n = b->cap = 0;
+}
+
+// ── matrices (column-major), as scene3d-web's ───────────────────────
+static void mmul(const float *a, const float *b, float *o) {
+  float t[16];
+  for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) { float s = 0; for (int k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; t[c * 4 + r] = s; }
+  memcpy(o, t, sizeof t);
+}
+static void v3norm(float *a) { float l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); if (l == 0) l = 1; a[0] /= l; a[1] /= l; a[2] /= l; }
+static void v3cross(const float *a, const float *b, float *o) { float t[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] }; memcpy(o, t, sizeof t); }
+static float v3dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static void lookAt(const float *eye, const float *target, const float *up, float *m) {
+  float z[3] = { eye[0] - target[0], eye[1] - target[1], eye[2] - target[2] }, x[3], y[3];
+  v3norm(z); v3cross(up, z, x); v3norm(x); v3cross(z, x, y);
+  float r[16] = { x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -v3dot(x, eye), -v3dot(y, eye), -v3dot(z, eye), 1 };
+  memcpy(m, r, sizeof r);
+}
+static void perspective(float fov, float aspect, float near, float far, float *m) {
+  float f = 1.0f / tanf(fov * 3.14159265358979f / 360.0f), nf = 1.0f / (near - far);
+  float r[16] = { f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, far * nf, -1, 0, 0, far * near * nf, 0 };
+  memcpy(m, r, sizeof r);
+}
+static void modelOf(const float *p, const float *r, const float *s, float *m) {
+  float cy = cosf(r[0]), sy = sinf(r[0]), cx = cosf(r[1]), sx = sinf(r[1]), cz = cosf(r[2]), sz = sinf(r[2]);
+  float Ry[16] = { cy, 0, -sy, 0, 0, 1, 0, 0, sy, 0, cy, 0, 0, 0, 0, 1 };
+  float Rx[16] = { 1, 0, 0, 0, 0, cx, sx, 0, 0, -sx, cx, 0, 0, 0, 0, 1 };
+  float Rz[16] = { cz, sz, 0, 0, -sz, cz, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+  float S[16] = { s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1 };
+  float T[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, p[0], p[1], p[2], 1 };
+  mmul(T, Ry, m); mmul(m, Rx, m); mmul(m, Rz, m); mmul(m, S, m);
+}
+
+// ── buffers' elements: their layout (WGSL's, in storage) ────────────
+typedef struct Lay {
+  char k; int n;                                   // f i v m s; n: of v, m
+  int nf; char **names; struct Lay **fl; int *at;  // s: fields, and where each is
+  int align, size, col;                            // col: of m, a column's stride
+} Lay;
+static int roundUp(int x, int a) { return (x + a - 1) / a * a; }
+static void lay_store(Lay *L) {
+  switch (L->k) {
+    case 'f': case 'i': L->align = 4; L->size = 4; break;
+    case 'v': L->align = L->n == 2 ? 8 : 16; L->size = L->n * 4; break;
+    case 'm': { int ca = L->n == 2 ? 8 : 16; L->col = roundUp(L->n * 4, ca); L->align = ca; L->size = L->col * L->n; break; }
+    default: {
+      int off = 0, align = 4;
+      for (int i = 0; i < L->nf; i++) {
+        Lay *f = L->fl[i];
+        off = roundUp(off, f->align); if (f->align > align) align = f->align;
+        L->at[i] = off; off += f->size;
+      }
+      L->align = align; L->size = roundUp(off, align);
+    }
+  }
+}
+static Lay *lay_of(J *j) {
+  Lay *L = xcalloc(1, sizeof(Lay));
+  const char *k = jstr(jget(j, "k"));
+  L->k = k[0] ? k[0] : 'f'; L->n = (int)jnum(jget(j, "n"), 1);
+  if (L->k == 's') {
+    J *fs = jget(j, "fields");
+    L->nf = fs->len; L->names = xcalloc((size_t)L->nf, sizeof(char *)); L->fl = xcalloc((size_t)L->nf, sizeof(Lay *)); L->at = xcalloc((size_t)L->nf, sizeof(int));
+    for (int i = 0; i < L->nf; i++) { L->names[i] = xstrdup(jstr(jget(fs->items[i], "name"))); L->fl[i] = lay_of(jget(fs->items[i], "l")); }
+  } else if (L->k != 'f' && L->k != 'i' && L->k != 'v' && L->k != 'm') die("a buffer layout of kind %s", k);
+  lay_store(L);
+  return L;
+}
+static void lay_free(Lay *L) {
+  if (!L) return;
+  for (int i = 0; i < L->nf; i++) { free(L->names[i]); lay_free(L->fl[i]); }
+  free(L->names); free(L->fl); free(L->at); free(L);
+}
+static int lay_stride(Lay *L) { return roundUp(L->size, L->align); }
+// (how many numbers an element is, unpadded)
+static int lay_count(Lay *L) {
+  if (L->k == 'f' || L->k == 'i') return 1;
+  if (L->k == 'v') return L->n;
+  if (L->k == 'm') return L->n * L->n;
+  int c = 0; for (int i = 0; i < L->nf; i++) c += lay_count(L->fl[i]); return c;
+}
+// (what two layouts' bytes have in common: their kinds, not their names)
+static void lay_sig(Lay *L, SB *b) {
+  if (L->k != 's') { sb_addf(b, "%c%d", L->k, L->n); return; }
+  sb_add(b, "s(");
+  for (int i = 0; i < L->nf; i++) { if (i) sb_add(b, ","); lay_sig(L->fl[i], b); }
+  sb_add(b, ")");
+}
+// one element: from numbers (*k on), into bytes at at; and back
+static void lay_pack(Lay *L, const double *xs, int *k, uint8_t *out, int at) {
+  switch (L->k) {
+    case 'f': { float f = (float)xs[(*k)++]; memcpy(out + at, &f, 4); break; }
+    case 'i': { int32_t i = (int32_t)xs[(*k)++]; memcpy(out + at, &i, 4); break; }
+    case 'v': for (int c = 0; c < L->n; c++) { float f = (float)xs[(*k)++]; memcpy(out + at + 4 * c, &f, 4); } break;
+    case 'm': for (int c = 0; c < L->n; c++) for (int r = 0; r < L->n; r++) { float f = (float)xs[(*k)++]; memcpy(out + at + c * L->col + 4 * r, &f, 4); } break;
+    default: for (int i = 0; i < L->nf; i++) lay_pack(L->fl[i], xs, k, out, at + L->at[i]);
+  }
+}
+static void lay_unpack(Lay *L, const uint8_t *in, int at, double *xs, int *k) {
+  switch (L->k) {
+    case 'f': { float f; memcpy(&f, in + at, 4); xs[(*k)++] = f; break; }
+    case 'i': { int32_t i; memcpy(&i, in + at, 4); xs[(*k)++] = i; break; }
+    case 'v': for (int c = 0; c < L->n; c++) { float f; memcpy(&f, in + at + 4 * c, 4); xs[(*k)++] = f; } break;
+    case 'm': for (int c = 0; c < L->n; c++) for (int r = 0; r < L->n; r++) { float f; memcpy(&f, in + at + c * L->col + 4 * r, 4); xs[(*k)++] = f; } break;
+    default: for (int i = 0; i < L->nf; i++) lay_unpack(L->fl[i], in, at + L->at[i], xs, k);
+  }
+}
+static void lay_json(Lay *L, SB *b) {
+  if (L->k != 's') { sb_addf(b, "{\"k\":\"%c\",\"n\":%d,\"fields\":[]}", L->k, L->n); return; }
+  sb_add(b, "{\"k\":\"s\",\"n\":0,\"fields\":[");
+  for (int i = 0; i < L->nf; i++) { if (i) sb_add(b, ","); sb_add(b, "{\"name\":"); out_str(b, L->names[i]); sb_add(b, ",\"l\":"); lay_json(L->fl[i], b); sb_add(b, "}"); }
+  sb_add(b, "]}");
+}
+
+// ── an item's own stages' uniforms: their layout (a uniform buffer's) ──
+typedef struct { const char *wgsl; int align, size, n; } UType;
+static int utype(const char *ty, UType *t) {
+  static const struct { const char *ty; UType t; } T[] = {
+    { "float", { "f32", 4, 4, 1 } }, { "int", { "i32", 4, 4, 1 } }, { "vec2", { "vec2f", 8, 8, 2 } },
+    { "vec3", { "vec3f", 16, 12, 3 } }, { "vec4", { "vec4f", 16, 16, 4 } }, { "mat4", { "mat4x4f", 16, 64, 16 } } };
+  for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (!strcmp(T[i].ty, ty)) { *t = T[i].t; return 1; }
+  return 0;
+}
+// (own: a list of (name; ty; val); offs[i] each one's byte offset; the size,
+// or -1 with err)
+static int own_layout(J **own, int n, int *offs, const char **err) {
+  int off = 0;
+  for (int i = 0; i < n; i++) {
+    UType t;
+    if (!utype(jstr(jget(own[i], "ty")), &t)) { *err = "a uniform of a type scene3d does not know"; return -1; }
+    off = roundUp(off, t.align); if (offs) offs[i] = off; off += t.size;
+  }
+  int size = roundUp(off, 16);
+  if (size > 256) { *err = "an item's own uniforms take more than 256 bytes"; return -1; }
+  return size;
+}
+static void own_pack(J **own, int n, uint8_t *out) {
+  int offs[64]; const char *err;
+  if (n > 64 || own_layout(own, n, offs, &err) < 0) return;
+  for (int i = 0; i < n; i++) {
+    UType t = { 0 }; utype(jstr(jget(own[i], "ty")), &t);
+    J *v = jget(own[i], "val");
+    if (!strcmp(t.wgsl, "i32")) { int32_t x = (int32_t)jnum(v, 0); memcpy(out + offs[i], &x, 4); }
+    else { float f[16] = { 0 }; int k = 0; jflat(v, f, &k, t.n); memcpy(out + offs[i], f, 4 * (size_t)t.n); }
+  }
+}
+static void own_wgsl(SB *b, J **own, int n, int group) {
+  int offs[64]; const char *err;
+  if (!n || n > 64 || own_layout(own, n, offs, &err) < 0) return;
+  sb_add(b, "struct MgU {");
+  for (int i = 0; i < n; i++) { UType t = { 0 }; utype(jstr(jget(own[i], "ty")), &t); sb_addf(b, " u_%s: %s,", jstr(jget(own[i], "name")), t.wgsl); }
+  sb_add(b, " }\n");
+  sb_addf(b, "@group(%d) @binding(0) var<uniform> mgu: MgU;\n", group);
+}
+
+// ── an item's stages, in WGSL (as scene3d-web's wgslOf) ─────────────
+typedef struct { J *it, *vert, *shade, *inst; J *own[64]; int nown; } Item;
+static void item_of(J *it, Item *o) {
+  memset(o, 0, sizeof *o);
+  o->it = it; o->vert = jhas(it, "vert") ? jget(it, "vert") : NULL; o->shade = jhas(it, "shade") ? jget(it, "shade") : NULL;
+  o->inst = jhas(it, "inst") ? jget(it, "inst") : NULL;
+  J *srcs[2] = { o->vert ? jget(o->vert, "uniforms") : NULL, o->shade ? jget(o->shade, "uniforms") : NULL };
+  for (int s = 0; s < 2; s++) if (srcs[s]) for (int i = 0; i < srcs[s]->len && o->nown < 64; i++) o->own[o->nown++] = srcs[s]->items[i];
+}
+static char *item_key(Item *it) {
+  SB b = { 0 };
+  if (it->inst) sb_addf(&b, "%s:%s|", jstr(jget(it->inst, "ty")), jstr(jget(it->inst, "pos")));
+  if (it->vert) sb_add(&b, jstr(jget(it->vert, "wgsl")));
+  sb_add(&b, "|");
+  if (it->shade) sb_addf(&b, "%s|%d", jstr(jget(it->shade, "wgsl")), (int)jnum(jget(it->shade, "n"), 3));
+  sb_add(&b, "|");
+  for (int i = 0; i < it->nown; i++) sb_addf(&b, "%s%s:%s", i ? "," : "", jstr(jget(it->own[i], "name")), jstr(jget(it->own[i], "ty")));
+  return sb_take(&b);
+}
+static const char *WGSL_U =
+  "\nstruct U { mvp: mat4x4f, model: mat4x4f, color: vec4f, light: vec4f, lightColor: vec4f, fog: vec4f, fogRange: vec4f, eye: vec4f,\n"
+  "           view: mat4x4f, proj: mat4x4f };\n"
+  "@group(0) @binding(0) var<uniform> u: U;\n";
+static void wgsl_vo(SB *b, J *vert) {
+  sb_add(b, "struct VO { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c: vec4f, @location(2) w: vec3f");
+  if (vert) {
+    J *outs = jget(vert, "outs"); int loc = 3;
+    for (int i = 0; i < outs->len; i++) {
+      J *o = outs->items[i];
+      if (jtrue(jget(o, "std"))) continue;
+      sb_addf(b, ", @location(%d) %sx%s: %s", loc++, jtrue(jget(o, "flat")) ? "@interpolate(flat) " : "", jstr(jget(o, "id")), jstr(jget(o, "wgsl")));
+    }
+  }
+  sb_add(b, " };\n");
+}
+static void wgsl_of(Item *it, char **vs, char **fs) {
+  SB v = { 0 }, f = { 0 };
+  J *vert = it->vert, *shade = it->shade, *inst = it->inst;
+  sb_add(&v, WGSL_U); wgsl_vo(&v, vert);
+  if (inst) {
+    if (!vert) { sb_add(&v, jstr(jget(inst, "decls"))); sb_add(&v, "\n"); }
+    sb_addf(&v, "@group(2) @binding(0) var<storage, read> mgi: array<%s>;\n", jstr(jget(inst, "ty")));
+  }
+  if (vert) { own_wgsl(&v, it->own, it->nown, 1); sb_add(&v, jstr(jget(vert, "wgsl"))); }
+  sb_add(&v,
+    "\n@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @builtin(vertex_index) vi: u32,\n"
+    "              @builtin(instance_index) ii: u32) -> VO {\n"
+    "  var o: VO;\n"
+    "  o.pos = u.mvp * vec4f(p, 1.0);\n"
+    "  o.n = (u.model * vec4f(n, 0.0)).xyz;\n"
+    "  o.c = vec4f(c, 1.0) * u.color;\n"
+    "  o.w = (u.model * vec4f(p, 1.0)).xyz;\n");
+  if (inst && !vert && jstr(jget(inst, "pos"))[0])
+    sb_addf(&v, "  let e = mgi[ii];\n  o.w = o.w + %s;\n  o.pos = u.proj * (u.view * vec4f(o.w, 1.0));\n", jstr(jget(inst, "pos")));
+  if (vert) {
+    sb_addf(&v, "  let r = mg_vertex(Vertex(p, n, o.c, i32(vi), u.model, u.view, u.proj, u.eye.xyz%s));\n", inst ? ", mgi[ii], i32(ii)" : "");
+    if (jtrue(jget(vert, "whole"))) sb_add(&v, "  o.pos = r;\n");
+    else {
+      sb_add(&v, "  o.pos = r.mclip;\n");
+      J *outs = jget(vert, "outs");
+      for (int i = 0; i < outs->len; i++) {
+        J *o = outs->items[i]; const char *name = jstr(jget(o, "name")), *id = jstr(jget(o, "id"));
+        if (jtrue(jget(o, "std"))) sb_addf(&v, "  o.%s = r.m%s;\n", !strcmp(name, "pos") ? "w" : !strcmp(name, "normal") ? "n" : "c", id);
+        else sb_addf(&v, "  o.x%s = r.m%s;\n", id, id);
+      }
+    }
+  }
+  sb_add(&v, "  return o;\n}");
+
+  sb_add(&f, WGSL_U); wgsl_vo(&f, vert);
+  sb_add(&f,
+    "\nfn mg_fog(c: vec3f, w: vec3f) -> vec3f {\n"
+    "  var rgb = c;\n"
+    "  if (u.fog.w > 0.5) {\n"
+    "    let f = clamp((distance(w, u.eye.xyz) - u.fogRange.x) / max(u.fogRange.y - u.fogRange.x, 0.001), 0.0, 1.0);\n"
+    "    rgb = mix(rgb, u.fog.rgb, f);\n"
+    "  }\n"
+    "  return rgb;\n"
+    "}\n");
+  if (shade) {
+    own_wgsl(&f, it->own, it->nown, 1);
+    sb_add(&f, jstr(jget(shade, "wgsl")));
+    sb_add(&f, "\n@fragment fn fs(i: VO) -> @location(0) vec4f {\n"
+               "  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w");
+    J *ex = jget(shade, "extras");
+    for (int i = 0; i < ex->len; i++) sb_addf(&f, ", i.x%s", jstr(ex->items[i]));
+    sb_add(&f, ");\n  let o = mg_shade(s);\n  return ");
+    sb_add(&f, (int)jnum(jget(shade, "n"), 3) == 4 ? "vec4f(mg_fog(o.rgb, i.w), o.a);" : "vec4f(mg_fog(o, i.w), i.c.a);");
+    sb_add(&f, "\n}");
+  } else {
+    sb_add(&f,
+      "\n@fragment fn fs(i: VO) -> @location(0) vec4f {\n"
+      "  var rgb = i.c.rgb;\n"
+      "  if (u.light.w > 0.5) {\n"
+      "    let l = max(dot(normalize(i.n), -normalize(u.light.xyz)), 0.0);\n"
+      "    rgb = rgb * (vec3f(u.lightColor.w) + l * u.lightColor.rgb);\n"
+      "  }\n"
+      "  return vec4f(mg_fog(rgb, i.w), i.c.a);\n"
+      "}");
+  }
+  *vs = sb_take(&v); *fs = sb_take(&f);
+}
+
+// ── the GPU ─────────────────────────────────────────────────────────
+#define SAMPLES 4
+static WGPUInstance instance;
+static WGPUAdapter adapter;
+static WGPUDevice device;
+static WGPUQueue queue;
+static WGPULimits limits;
+static WGPUBindGroupLayout layout0, layout1, layout2, layoutNone;
+static WGPUBindGroup bindNone;
+static int offscreen;
+static const char *gpuError;  // why there is no device
+
+static void onAdapter(WGPURequestAdapterStatus st, WGPUAdapter a, WGPUStringView msg, void *u1, void *u2) {
+  (void)u2; if (st == WGPURequestAdapterStatus_Success) *(WGPUAdapter *)u1 = a;
+  else warn("no adapter: %.*s", (int)msg.length, msg.data ? msg.data : "");
+}
+static void onDevice(WGPURequestDeviceStatus st, WGPUDevice d, WGPUStringView msg, void *u1, void *u2) {
+  (void)u2; if (st == WGPURequestDeviceStatus_Success) *(WGPUDevice *)u1 = d;
+  else warn("no device: %.*s", (int)msg.length, msg.data ? msg.data : "");
+}
+static void onError(WGPUDevice const *d, WGPUErrorType ty, WGPUStringView msg, void *u1, void *u2) {
+  (void)d; (void)u1; (void)u2;
+  fprintf(stderr, "milang-scene3d (webgpu, error %d): %.*s\n", (int)ty, (int)msg.length, msg.data ? msg.data : "");
+}
+static void onLost(WGPUDevice const *d, WGPUDeviceLostReason r, WGPUStringView msg, void *u1, void *u2) {
+  (void)d; (void)u1; (void)u2;
+  if (r != WGPUDeviceLostReason_Destroyed) fprintf(stderr, "milang-scene3d: device lost: %.*s\n", (int)msg.length, msg.data ? msg.data : "");
+}
+static WGPUBindGroupLayout uniformLayout(WGPUShaderStage vis, WGPUBufferBindingType ty, int dyn) {
+  WGPUBindGroupLayoutEntry e = { 0 };
+  e.binding = 0; e.visibility = vis; e.buffer.type = ty; e.buffer.hasDynamicOffset = dyn;
+  WGPUBindGroupLayoutDescriptor d = { 0 }; d.entryCount = 1; d.entries = &e;
+  return wgpuDeviceCreateBindGroupLayout(device, &d);
+}
+// (the device, made with the first scene: on its window's surface)
+static int gpu_init(WGPUSurface surface) {
+  if (device) return 1;
+  if (gpuError) return 0;
+  WGPURequestAdapterOptions ao = { 0 };
+  ao.compatibleSurface = surface; ao.powerPreference = WGPUPowerPreference_HighPerformance;
+  WGPURequestAdapterCallbackInfo ac = { 0 }; ac.mode = WGPUCallbackMode_AllowProcessEvents; ac.callback = onAdapter; ac.userdata1 = &adapter;
+  wgpuInstanceRequestAdapter(instance, &ao, ac);
+  for (int i = 0; i < 1000 && !adapter; i++) wgpuInstanceProcessEvents(instance);
+  if (!adapter) { gpuError = "no WebGPU adapter"; return 0; }
+  WGPULimits al = WGPU_LIMITS_INIT;
+  wgpuAdapterGetLimits(adapter, &al);
+  // (buffers as large as the adapter allows, not the defaults' 128 MB)
+  WGPULimits want = WGPU_LIMITS_INIT;
+  want.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize; want.maxBufferSize = al.maxBufferSize;
+  WGPUDeviceDescriptor dd = { 0 };
+  dd.requiredLimits = &want;
+  dd.uncapturedErrorCallbackInfo.callback = onError;
+  dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowProcessEvents; dd.deviceLostCallbackInfo.callback = onLost;
+  WGPURequestDeviceCallbackInfo dc = { 0 }; dc.mode = WGPUCallbackMode_AllowProcessEvents; dc.callback = onDevice; dc.userdata1 = &device;
+  wgpuAdapterRequestDevice(adapter, &dd, dc);
+  for (int i = 0; i < 1000 && !device; i++) wgpuInstanceProcessEvents(instance);
+  if (!device) { gpuError = "no WebGPU device"; return 0; }
+  queue = wgpuDeviceGetQueue(device);
+  limits = (WGPULimits)WGPU_LIMITS_INIT;
+  wgpuDeviceGetLimits(device, &limits);
+  layout0 = uniformLayout(WGPUShaderStage_Vertex | WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform, 1);
+  layout1 = uniformLayout(WGPUShaderStage_Vertex | WGPUShaderStage_Fragment, WGPUBufferBindingType_Uniform, 1);
+  layout2 = uniformLayout(WGPUShaderStage_Vertex, WGPUBufferBindingType_ReadOnlyStorage, 0);
+  WGPUBindGroupLayoutDescriptor nd = { 0 };
+  layoutNone = wgpuDeviceCreateBindGroupLayout(device, &nd);
+  WGPUBindGroupDescriptor bd = { 0 }; bd.layout = layoutNone;
+  bindNone = wgpuDeviceCreateBindGroup(device, &bd);
+  return 1;
+}
+static WGPUBuffer gpu_buffer(const void *data, size_t n, WGPUBufferUsage usage) {
+  WGPUBufferDescriptor d = { 0 };
+  d.size = (n < 4 ? 4 : (n + 3) & ~(size_t)3); d.usage = usage | WGPUBufferUsage_CopyDst;
+  WGPUBuffer b = wgpuDeviceCreateBuffer(device, &d);
+  if (n) wgpuQueueWriteBuffer(queue, b, 0, data, (n + 3) & ~(size_t)3);
+  return b;
+}
+static void onScope(WGPUPopErrorScopeStatus st, WGPUErrorType ty, WGPUStringView msg, void *u1, void *u2) {
+  (void)u2;
+  if (st == WGPUPopErrorScopeStatus_Success && ty != WGPUErrorType_NoError) {
+    fprintf(stderr, "milang-scene3d (webgpu): a shader: %.*s\n%s\n", (int)msg.length, msg.data ? msg.data : "", (const char *)u1);
+    *(int *)u2 = 1;
+  }
+}
+// (a shader module, its errors with its code)
+static WGPUShaderModule module_of(const char *code, int *bad) {
+  wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+  WGPUShaderSourceWGSL src = { 0 };
+  src.chain.sType = WGPUSType_ShaderSourceWGSL; src.code = SV(code);
+  WGPUShaderModuleDescriptor d = { 0 }; d.nextInChain = &src.chain;
+  WGPUShaderModule m = wgpuDeviceCreateShaderModule(device, &d);
+  WGPUPopErrorScopeCallbackInfo ci = { 0 }; ci.mode = WGPUCallbackMode_AllowProcessEvents; ci.callback = onScope;
+  ci.userdata1 = (void *)code; ci.userdata2 = bad;
+  wgpuDevicePopErrorScope(device, ci);
+  wgpuInstanceProcessEvents(instance);
+  return m;
+}
+
+// ── tables by name ──────────────────────────────────────────────────
+typedef struct { char *name; WGPUBuffer pos, nor, col, idx; uint32_t count; } Mesh;
+typedef struct { char *name; WGPUBuffer buf; Lay *layout; uint32_t n; int stride; uint64_t size; char *sig; WGPUBindGroup inst; } Buf;
+typedef struct { char *key; WGPURenderPipeline pipe; } Pipe;
+typedef struct { char *key; WGPUComputePipeline pipe; } Kern;
+#define TABLE(T, name) static T *name##_find(T *xs, int n, const char *k) { for (int i = 0; i < n; i++) if (!strcmp(xs[i].name, k)) return &xs[i]; return NULL; }
+
+typedef struct Scene {
+  char *id;
+  int w, h;                     // its units (the size it was opened at)
+  GLFWwindow *win;
+  WGPUSurface surface;
+  WGPUTextureFormat format;
+  int fbw, fbh;                 // its surface's pixels
+  WGPUTexture target;           // offscreen: drawn to
+  WGPUTexture msaa, depth; int tw, th; WGPUTextureFormat tfmt;
+  WGPUBuffer ubuf, ubuf1; uint64_t ubufSize; WGPUBindGroup bind, bind1;
+  Mesh *meshes; int nmeshes;
+  Buf *bufs; int nbufs;
+  Pipe *pipes; int npipes;
+  Kern *kerns; int nkerns;
+  Arena *lastArena; J *last;    // the last frame drawn
+  Arena *pendArena; J *pending; // the frame to draw next
+  char *frames; int waiting; double lastT, sentAt;
+  char *pointer; int buttons; double px, py; int moved;
+  int closed;
+} Scene;
+static Scene **scenes; static int nscenes;
+static char *keysName;
+
+static Scene *scene_find(const char *id) { for (int i = 0; i < nscenes; i++) if (!strcmp(scenes[i]->id, id)) return scenes[i]; return NULL; }
+static Mesh *mesh_find(Scene *s, const char *k) { for (int i = 0; i < s->nmeshes; i++) if (!strcmp(s->meshes[i].name, k)) return &s->meshes[i]; return NULL; }
+static Buf *buf_find(Scene *s, const char *k) { for (int i = 0; i < s->nbufs; i++) if (!strcmp(s->bufs[i].name, k)) return &s->bufs[i]; return NULL; }
+
+static void post_ready(const char *id, const char *err) {
+  SB b = { 0 };
+  sb_add(&b, "{\"kind\":\"scene.ready\",\"data\":{\"id\":"); out_str(&b, id);
+  sb_add(&b, ",\"backend\":"); out_str(&b, err ? "none" : "webgpu");
+  sb_add(&b, ",\"error\":"); out_str(&b, err ? err : ""); sb_add(&b, "}}");
+  post_raw(&b, NULL, 0);
+}
+
+// ── windows ─────────────────────────────────────────────────────────
+static int glfwUp;
+static WGPUSurface surface_of(GLFWwindow *win) {
+  WGPUSurfaceDescriptor d = { 0 };
+#if defined(_WIN32)
+  WGPUSurfaceSourceWindowsHWND src = { 0 };
+  src.chain.sType = WGPUSType_SurfaceSourceWindowsHWND; src.hinstance = GetModuleHandle(NULL); src.hwnd = glfwGetWin32Window(win);
+  d.nextInChain = &src.chain;
+#elif defined(__APPLE__)
+  // (a CAMetalLayer for the window's content view)
+  id nswin = glfwGetCocoaWindow(win);
+  id view = ((id(*)(id, SEL))objc_msgSend)(nswin, sel_registerName("contentView"));
+  ((void (*)(id, SEL, BOOL))objc_msgSend)(view, sel_registerName("setWantsLayer:"), YES);
+  id layer = ((id(*)(id, SEL))objc_msgSend)((id)objc_getClass("CAMetalLayer"), sel_registerName("layer"));
+  ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("setLayer:"), layer);
+  WGPUSurfaceSourceMetalLayer src = { 0 };
+  src.chain.sType = WGPUSType_SurfaceSourceMetalLayer; src.layer = layer;
+  d.nextInChain = &src.chain;
+#else
+  WGPUSurfaceSourceWaylandSurface wl = { 0 };
+  WGPUSurfaceSourceXlibWindow x11 = { 0 };
+  if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+    wl.chain.sType = WGPUSType_SurfaceSourceWaylandSurface; wl.display = glfwGetWaylandDisplay(); wl.surface = glfwGetWaylandWindow(win);
+    d.nextInChain = &wl.chain;
+  } else {
+    x11.chain.sType = WGPUSType_SurfaceSourceXlibWindow; x11.display = glfwGetX11Display(); x11.window = (uint64_t)glfwGetX11Window(win);
+    d.nextInChain = &x11.chain;
+  }
+#endif
+  return wgpuInstanceCreateSurface(instance, &d);
+}
+static void configure(Scene *s) {
+  int w, h; glfwGetFramebufferSize(s->win, &w, &h);
+  if (w <= 0 || h <= 0) return;
+  s->fbw = w; s->fbh = h;
+  WGPUSurfaceConfiguration c = { 0 };
+  c.device = device; c.format = s->format; c.usage = WGPUTextureUsage_RenderAttachment;
+  c.width = (uint32_t)w; c.height = (uint32_t)h; c.presentMode = WGPUPresentMode_Fifo; c.alphaMode = WGPUCompositeAlphaMode_Auto;
+  wgpuSurfaceConfigure(s->surface, &c);
+}
+static Scene *scene_of_window(GLFWwindow *w) { return (Scene *)glfwGetWindowUserPointer(w); }
+static void draw_last(Scene *s);
+static void onResize(GLFWwindow *w, int fw, int fh) { (void)fw; (void)fh; Scene *s = scene_of_window(w); configure(s); draw_last(s); }
+
+// the pointer, in the scene's units (the window shows the scene contained:
+// its aspect kept, centred)
+static void viewport(Scene *s, int W, int H, float *vx, float *vy, float *vw, float *vh) {
+  float k = fminf((float)W / (float)s->w, (float)H / (float)s->h);
+  *vw = (float)s->w * k; *vh = (float)s->h * k; *vx = ((float)W - *vw) / 2; *vy = ((float)H - *vh) / 2;
+}
+static void post_pointer(Scene *s, const char *type) {
+  if (!s->pointer) return;
+  int ww, wh; glfwGetWindowSize(s->win, &ww, &wh);
+  float vx, vy, vw, vh; viewport(s, ww, wh, &vx, &vy, &vw, &vh);
+  double x = (s->px - vx) * s->w / (vw > 0 ? vw : 1), y = (s->py - vy) * s->h / (vh > 0 ? vh : 1);
+  SB b = { 0 };
+  sb_add(&b, "{\"kind\":\"pointer\",\"data\":{\"name\":"); out_str(&b, s->pointer);
+  sb_add(&b, ",\"type\":"); out_str(&b, type);
+  sb_addf(&b, ",\"x\":%.17g,\"y\":%.17g,\"buttons\":%d,\"pointerId\":1}}", x, y, s->buttons);
+  post_raw(&b, NULL, 0);
+}
+static void onCursor(GLFWwindow *w, double x, double y) { Scene *s = scene_of_window(w); s->px = x; s->py = y; s->moved = 1; }
+static void onButton(GLFWwindow *w, int button, int action, int mods) {
+  (void)mods; Scene *s = scene_of_window(w);
+  int bit = button == GLFW_MOUSE_BUTTON_LEFT ? 1 : button == GLFW_MOUSE_BUTTON_RIGHT ? 2 : button == GLFW_MOUSE_BUTTON_MIDDLE ? 4 : 0;
+  if (s->moved) { post_pointer(s, "pointermove"); s->moved = 0; }
+  if (action == GLFW_PRESS) s->buttons |= bit; else s->buttons &= ~bit;
+  post_pointer(s, action == GLFW_PRESS ? "pointerdown" : "pointerup");
+}
+
+// (a GLFW key as the page's code: its place on the keyboard; and what it types)
+static const char *codeOf(int key, char *buf) {
+  if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z) { sprintf(buf, "Key%c", 'A' + (key - GLFW_KEY_A)); return buf; }
+  if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9) { sprintf(buf, "Digit%c", '0' + (key - GLFW_KEY_0)); return buf; }
+  if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F25) { sprintf(buf, "F%d", 1 + key - GLFW_KEY_F1); return buf; }
+  if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9) { sprintf(buf, "Numpad%c", '0' + (key - GLFW_KEY_KP_0)); return buf; }
+  switch (key) {
+    case GLFW_KEY_SPACE: return "Space"; case GLFW_KEY_APOSTROPHE: return "Quote"; case GLFW_KEY_COMMA: return "Comma";
+    case GLFW_KEY_MINUS: return "Minus"; case GLFW_KEY_PERIOD: return "Period"; case GLFW_KEY_SLASH: return "Slash";
+    case GLFW_KEY_SEMICOLON: return "Semicolon"; case GLFW_KEY_EQUAL: return "Equal"; case GLFW_KEY_LEFT_BRACKET: return "BracketLeft";
+    case GLFW_KEY_BACKSLASH: return "Backslash"; case GLFW_KEY_RIGHT_BRACKET: return "BracketRight"; case GLFW_KEY_GRAVE_ACCENT: return "Backquote";
+    case GLFW_KEY_ESCAPE: return "Escape"; case GLFW_KEY_ENTER: return "Enter"; case GLFW_KEY_TAB: return "Tab";
+    case GLFW_KEY_BACKSPACE: return "Backspace"; case GLFW_KEY_INSERT: return "Insert"; case GLFW_KEY_DELETE: return "Delete";
+    case GLFW_KEY_RIGHT: return "ArrowRight"; case GLFW_KEY_LEFT: return "ArrowLeft"; case GLFW_KEY_DOWN: return "ArrowDown";
+    case GLFW_KEY_UP: return "ArrowUp"; case GLFW_KEY_PAGE_UP: return "PageUp"; case GLFW_KEY_PAGE_DOWN: return "PageDown";
+    case GLFW_KEY_HOME: return "Home"; case GLFW_KEY_END: return "End"; case GLFW_KEY_CAPS_LOCK: return "CapsLock";
+    case GLFW_KEY_LEFT_SHIFT: return "ShiftLeft"; case GLFW_KEY_RIGHT_SHIFT: return "ShiftRight";
+    case GLFW_KEY_LEFT_CONTROL: return "ControlLeft"; case GLFW_KEY_RIGHT_CONTROL: return "ControlRight";
+    case GLFW_KEY_LEFT_ALT: return "AltLeft"; case GLFW_KEY_RIGHT_ALT: return "AltRight";
+    case GLFW_KEY_LEFT_SUPER: return "MetaLeft"; case GLFW_KEY_RIGHT_SUPER: return "MetaRight";
+    case GLFW_KEY_KP_ENTER: return "NumpadEnter"; case GLFW_KEY_KP_ADD: return "NumpadAdd"; case GLFW_KEY_KP_SUBTRACT: return "NumpadSubtract";
+    case GLFW_KEY_KP_MULTIPLY: return "NumpadMultiply"; case GLFW_KEY_KP_DIVIDE: return "NumpadDivide"; case GLFW_KEY_KP_DECIMAL: return "NumpadDecimal";
+  }
+  return NULL;
+}
+static const char *keyOf(int key, int scancode, const char *code, char *buf) {
+  if (key == GLFW_KEY_SPACE) return " ";
+  const char *n = glfwGetKeyName(key, scancode);
+  if (n) { snprintf(buf, 16, "%s", n); return buf; }
+  if (!strncmp(code, "Arrow", 5) || !strcmp(code, "Enter") || !strcmp(code, "Escape") || !strcmp(code, "Tab") || !strcmp(code, "Backspace")) return code;
+  if (strstr(code, "Shift")) return "Shift";
+  if (strstr(code, "Control")) return "Control";
+  if (strstr(code, "Alt")) return "Alt";
+  if (strstr(code, "Meta")) return "Meta";
+  return code;
+}
+// (held keys: not repeated; all released when the window loses focus)
+static char held[64][24]; static int nheld;
+static void post_key(const char *type, const char *code, const char *key) {
+  SB b = { 0 };
+  sb_add(&b, "{\"kind\":\"key\",\"data\":{\"name\":"); out_str(&b, keysName);
+  sb_add(&b, ",\"type\":"); out_str(&b, type); sb_add(&b, ",\"code\":"); out_str(&b, code);
+  sb_add(&b, ",\"key\":"); out_str(&b, key); sb_add(&b, "}}");
+  post_raw(&b, NULL, 0);
+}
+static void onKey(GLFWwindow *w, int key, int scancode, int action, int mods) {
+  (void)w; (void)mods;
+  if (!keysName || action == GLFW_REPEAT) return;
+  char cb[16], kb[16]; const char *code = codeOf(key, cb);
+  if (!code) return;
+  int at = -1; for (int i = 0; i < nheld; i++) if (!strcmp(held[i], code)) at = i;
+  if (action == GLFW_PRESS) {
+    if (at >= 0 || nheld == 64) return;
+    snprintf(held[nheld++], 24, "%s", code);
+    post_key("down", code, keyOf(key, scancode, code, kb));
+  } else {
+    if (at < 0) return;
+    memmove(held[at], held[at + 1], sizeof held[0] * (size_t)(nheld - at - 1)); nheld--;
+    post_key("up", code, keyOf(key, scancode, code, kb));
+  }
+}
+static void onFocus(GLFWwindow *w, int focused) {
+  (void)w;
+  if (focused || !keysName) return;
+  for (int i = 0; i < nheld; i++) post_key("up", held[i], "");
+  nheld = 0;
+}
+
+static Scene *scene_open(J *d) {
+  const char *id = jstr(jget(d, "id"));
+  Scene *s = scene_find(id);
+  if (s) return s;
+  s = xcalloc(1, sizeof(Scene));
+  s->id = xstrdup(id); s->w = (int)jnum(jget(d, "width"), 640); s->h = (int)jnum(jget(d, "height"), 360);
+  if (s->w < 1) s->w = 1;
+  if (s->h < 1) s->h = 1;
+  scenes = xrealloc(scenes, sizeof(Scene *) * (size_t)(nscenes + 1)); scenes[nscenes++] = s;
+  const char *err = NULL;
+  if (offscreen) {
+    if (!gpu_init(NULL)) err = gpuError;
+    else {
+      s->format = WGPUTextureFormat_RGBA8Unorm; s->fbw = s->w; s->fbh = s->h;
+      WGPUTextureDescriptor td = { 0 };
+      td.size = (WGPUExtent3D){ (uint32_t)s->w, (uint32_t)s->h, 1 }; td.format = s->format; td.mipLevelCount = 1; td.sampleCount = 1;
+      td.dimension = WGPUTextureDimension_2D; td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+      s->target = wgpuDeviceCreateTexture(device, &td);
+    }
+  } else {
+    if (!glfwUp) {
+      if (!glfwInit()) { err = "no windows (GLFW could not start)"; goto done; }
+      glfwUp = 1;
+    }
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    const char *title = jstr(jget(d, "title"));
+    s->win = glfwCreateWindow(s->w, s->h, title[0] ? title : id, NULL, NULL);
+    if (!s->win) { err = "no window"; goto done; }
+    glfwSetWindowUserPointer(s->win, s);
+    s->surface = surface_of(s->win);
+    if (!gpu_init(s->surface)) { err = gpuError; goto done; }
+    WGPUSurfaceCapabilities caps = { 0 };
+    wgpuSurfaceGetCapabilities(s->surface, adapter, &caps);
+    // (an 8-bit format that is not sRGB, as a page's canvas is: the colours
+    // as scene3d-web shows them)
+    s->format = caps.formatCount ? caps.formats[0] : WGPUTextureFormat_BGRA8Unorm;
+    for (size_t i = 0; i < caps.formatCount; i++)
+      if (caps.formats[i] == WGPUTextureFormat_BGRA8Unorm || caps.formats[i] == WGPUTextureFormat_RGBA8Unorm) { s->format = caps.formats[i]; break; }
+    wgpuSurfaceCapabilitiesFreeMembers(caps);
+    configure(s);
+    glfwSetFramebufferSizeCallback(s->win, onResize);
+    glfwSetCursorPosCallback(s->win, onCursor);
+    glfwSetMouseButtonCallback(s->win, onButton);
+    glfwSetKeyCallback(s->win, onKey);
+    glfwSetWindowFocusCallback(s->win, onFocus);
+  }
+done:
+  post_ready(id, err);
+  return s;
+}
+
+// ── drawing ─────────────────────────────────────────────────────────
+static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt) {
+  char *k0 = item_key(it); SB kb = { 0 }; sb_addf(&kb, "%d|%s", (int)fmt, k0); free(k0);
+  char *key = sb_take(&kb);
+  for (int i = 0; i < s->npipes; i++) if (!strcmp(s->pipes[i].key, key)) { free(key); return s->pipes[i].pipe; }
+  char *vs, *fs; wgsl_of(it, &vs, &fs);
+  int bad = 0;
+  WGPUShaderModule mv = module_of(vs, &bad), mf = module_of(fs, &bad);
+  WGPURenderPipeline p = NULL;
+  if (!bad) {
+    WGPUBindGroupLayout groups[3] = { layout0, it->nown ? layout1 : layoutNone, layout2 };
+    WGPUPipelineLayoutDescriptor pld = { 0 };
+    pld.bindGroupLayoutCount = it->inst ? 3 : it->nown ? 2 : 1; pld.bindGroupLayouts = groups;
+    WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(device, &pld);
+    WGPUVertexAttribute attrs[3]; WGPUVertexBufferLayout vbl[3];
+    for (int i = 0; i < 3; i++) {
+      memset(&attrs[i], 0, sizeof attrs[i]); memset(&vbl[i], 0, sizeof vbl[i]);
+      attrs[i].format = WGPUVertexFormat_Float32x3; attrs[i].shaderLocation = (uint32_t)i;
+      vbl[i].arrayStride = 12; vbl[i].stepMode = WGPUVertexStepMode_Vertex; vbl[i].attributeCount = 1; vbl[i].attributes = &attrs[i];
+    }
+    WGPUBlendState blend = { { WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha },
+                             { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha } };
+    WGPUColorTargetState ct = { 0 }; ct.format = fmt; ct.blend = &blend; ct.writeMask = WGPUColorWriteMask_All;
+    WGPUFragmentState fst = { 0 }; fst.module = mf; fst.entryPoint = SV("fs"); fst.targetCount = 1; fst.targets = &ct;
+    WGPUDepthStencilState ds = { 0 };
+    ds.format = WGPUTextureFormat_Depth24Plus; ds.depthWriteEnabled = WGPUOptionalBool_True; ds.depthCompare = WGPUCompareFunction_Less;
+    ds.stencilFront.compare = ds.stencilBack.compare = WGPUCompareFunction_Always;
+    ds.stencilFront.failOp = ds.stencilFront.depthFailOp = ds.stencilFront.passOp = WGPUStencilOperation_Keep;
+    ds.stencilBack = ds.stencilFront; ds.stencilReadMask = ds.stencilWriteMask = 0xFFFFFFFF;
+    WGPURenderPipelineDescriptor rd = { 0 };
+    rd.layout = pl;
+    rd.vertex.module = mv; rd.vertex.entryPoint = SV("vs"); rd.vertex.bufferCount = 3; rd.vertex.buffers = vbl;
+    rd.fragment = &fst;
+    rd.primitive.topology = WGPUPrimitiveTopology_TriangleList; rd.primitive.cullMode = WGPUCullMode_None; rd.primitive.frontFace = WGPUFrontFace_CCW;
+    rd.depthStencil = &ds;
+    rd.multisample.count = SAMPLES; rd.multisample.mask = 0xFFFFFFFF;
+    wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+    p = wgpuDeviceCreateRenderPipeline(device, &rd);
+    int pbad = 0;
+    WGPUPopErrorScopeCallbackInfo ci = { 0 }; ci.mode = WGPUCallbackMode_AllowProcessEvents; ci.callback = onScope;
+    SB both = { 0 }; sb_add(&both, vs); sb_add(&both, "\n"); sb_add(&both, fs);
+    ci.userdata1 = both.s; ci.userdata2 = &pbad;
+    wgpuDevicePopErrorScope(device, ci);
+    wgpuInstanceProcessEvents(instance);
+    free(both.s);
+    if (pbad) { wgpuRenderPipelineRelease(p); p = NULL; }
+    wgpuPipelineLayoutRelease(pl);
+  }
+  wgpuShaderModuleRelease(mv); wgpuShaderModuleRelease(mf);
+  free(vs); free(fs);
+  s->pipes = xrealloc(s->pipes, sizeof(Pipe) * (size_t)(s->npipes + 1));
+  s->pipes[s->npipes++] = (Pipe){ key, p };
+  return p;
+}
+static WGPUBindGroup instBind(Buf *b) {
+  if (!b->inst) {
+    WGPUBindGroupEntry e = { 0 }; e.binding = 0; e.buffer = b->buf; e.size = b->size;
+    WGPUBindGroupDescriptor d = { 0 }; d.layout = layout2; d.entryCount = 1; d.entries = &e;
+    b->inst = wgpuDeviceCreateBindGroup(device, &d);
+  }
+  return b->inst;
+}
+static WGPUTexture texture(int w, int h, WGPUTextureFormat f, uint32_t samples, WGPUTextureUsage usage) {
+  WGPUTextureDescriptor td = { 0 };
+  td.size = (WGPUExtent3D){ (uint32_t)w, (uint32_t)h, 1 }; td.format = f; td.mipLevelCount = 1; td.sampleCount = samples;
+  td.dimension = WGPUTextureDimension_2D; td.usage = usage;
+  return wgpuDeviceCreateTexture(device, &td);
+}
+static WGPUTextureView view_of(WGPUTexture t) { return wgpuTextureCreateView(t, NULL); }
+// (a frame's commands, drawn into view: w x h of format fmt)
+static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUTextureFormat fmt, int w, int h) {
+  if (!s->msaa || s->tw != w || s->th != h || s->tfmt != fmt) {
+    if (s->msaa) { wgpuTextureDestroy(s->msaa); wgpuTextureRelease(s->msaa); wgpuTextureDestroy(s->depth); wgpuTextureRelease(s->depth); }
+    s->msaa = texture(w, h, fmt, SAMPLES, WGPUTextureUsage_RenderAttachment);
+    s->depth = texture(w, h, WGPUTextureFormat_Depth24Plus, SAMPLES, WGPUTextureUsage_RenderAttachment);
+    s->tw = w; s->th = h; s->tfmt = fmt;
+  }
+  J *all = jget(fr, "items");
+  int n = 0;
+  Item *items = xcalloc((size_t)(all->len ? all->len : 1), sizeof(Item));
+  for (int i = 0; i < all->len; i++) {
+    J *it = all->items[i];
+    if (!mesh_find(s, jstr(jget(it, "mesh")))) continue;
+    Item x; item_of(it, &x);
+    if (x.inst && !buf_find(s, jstr(jget(x.inst, "name")))) continue;
+    if (x.nown) { const char *err; if (own_layout(x.own, x.nown, NULL, &err) < 0) { warn("%s", err); continue; } }
+    items[n++] = x;
+  }
+  // (each item's: 512 bytes of the usual, 256 of its own)
+  uint64_t need = (uint64_t)(n ? n : 1) * 512;
+  if (need > s->ubufSize) {
+    if (s->ubuf) { wgpuBufferDestroy(s->ubuf); wgpuBufferRelease(s->ubuf); wgpuBufferDestroy(s->ubuf1); wgpuBufferRelease(s->ubuf1);
+                   wgpuBindGroupRelease(s->bind); wgpuBindGroupRelease(s->bind1); }
+    s->ubufSize = need > s->ubufSize * 2 ? need : s->ubufSize * 2;
+    WGPUBufferDescriptor bd = { 0 }; bd.size = s->ubufSize; bd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
+    s->ubuf = wgpuDeviceCreateBuffer(device, &bd);
+    bd.size = s->ubufSize / 2; s->ubuf1 = wgpuDeviceCreateBuffer(device, &bd);
+    WGPUBindGroupEntry e = { 0 }; e.binding = 0; e.buffer = s->ubuf; e.size = 512;
+    WGPUBindGroupDescriptor d = { 0 }; d.layout = layout0; d.entryCount = 1; d.entries = &e;
+    s->bind = wgpuDeviceCreateBindGroup(device, &d);
+    e.buffer = s->ubuf1; e.size = 256; d.layout = layout1;
+    s->bind1 = wgpuDeviceCreateBindGroup(device, &d);
+  }
+  J *cam = jget(fr, "camera");
+  float eye[3], target[3], up[3], view_m[16], proj[16], vp[16];
+  jvec(jget(cam, "eye"), eye, 3, 0); jvec(jget(cam, "target"), target, 3, 0); jvec(jget(cam, "up"), up, 3, 0);
+  if (!jhas(cam, "up")) { up[0] = 0; up[1] = 1; up[2] = 0; }
+  lookAt(eye, target, up, view_m);
+  perspective((float)jnum(jget(cam, "fov"), 60), (float)s->w / (float)s->h, (float)jnum(jget(cam, "near"), 0.1), (float)jnum(jget(cam, "far"), 1000), proj);
+  mmul(proj, view_m, vp);
+  J *L = jget(fr, "light"), *F = jget(fr, "fog");
+  float *u = xcalloc((size_t)(n ? n : 1) * 128, sizeof(float));
+  uint8_t *own = xcalloc((size_t)(n ? n : 1) * 256, 1);
+  for (int i = 0; i < n; i++) {
+    J *it = items[i].it; float *ui = u + i * 128;
+    float p[3], r[3], sc[3], m[16];
+    jvec(jget(it, "pos"), p, 3, 0); jvec(jget(it, "rot"), r, 3, 0); jvec(jget(it, "scale"), sc, 3, 1);
+    modelOf(p, r, sc, m);
+    mmul(vp, m, ui); memcpy(ui + 16, m, 64); memcpy(ui + 56, view_m, 64); memcpy(ui + 72, proj, 64);
+    J *col = jget(it, "color"); jvec(col, ui + 32, 4, 1); if (col->len == 3) ui[35] = 1;
+    float ld[3]; jvec(jget(L, "dir"), ld, 3, 0); v3norm(ld);
+    ui[36] = ld[0]; ui[37] = ld[1]; ui[38] = ld[2]; ui[39] = jtrue(jget(it, "lit")) || !jhas(it, "lit") ? 1 : 0;
+    jvec(jget(L, "color"), ui + 40, 3, 1); ui[43] = (float)jnum(jget(L, "ambient"), 0.3);
+    float fn = (float)jnum(jget(F, "near"), 0), ff = (float)jnum(jget(F, "far"), 0);
+    jvec(jget(F, "color"), ui + 44, 3, 0); ui[47] = ff > fn ? 1 : 0;
+    ui[48] = fn; ui[49] = ff;
+    memcpy(ui + 52, eye, 12);
+    if (items[i].nown) own_pack(items[i].own, items[i].nown, own + i * 256);
+  }
+  if (n) { wgpuQueueWriteBuffer(queue, s->ubuf, 0, u, (size_t)n * 512); wgpuQueueWriteBuffer(queue, s->ubuf1, 0, own, (size_t)n * 256); }
+  free(u); free(own);
+  WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
+  float c[3]; jvec(jget(fr, "clear"), c, 3, 0);
+  WGPUTextureView mv = view_of(s->msaa), dv = view_of(s->depth);
+  WGPURenderPassColorAttachment ca = { 0 };
+  ca.view = mv; ca.resolveTarget = view; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Discard;
+  ca.clearValue = (WGPUColor){ c[0], c[1], c[2], 1 }; ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  WGPURenderPassDepthStencilAttachment da = { 0 };
+  da.view = dv; da.depthClearValue = 1; da.depthLoadOp = WGPULoadOp_Clear; da.depthStoreOp = WGPUStoreOp_Store;
+  WGPURenderPassDescriptor rp = { 0 }; rp.colorAttachmentCount = 1; rp.colorAttachments = &ca; rp.depthStencilAttachment = &da;
+  WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(enc, &rp);
+  float vx, vy, vw, vh; viewport(s, w, h, &vx, &vy, &vw, &vh);
+  wgpuRenderPassEncoderSetViewport(pass, vx, vy, vw, vh, 0, 1);
+  for (int i = 0; i < n; i++) {
+    Item *it = &items[i];
+    Mesh *m = mesh_find(s, jstr(jget(it->it, "mesh")));
+    WGPURenderPipeline p = pipeline_of(s, it, fmt);
+    if (!p) continue;
+    wgpuRenderPassEncoderSetPipeline(pass, p);
+    uint32_t off = (uint32_t)i * 512, off1 = (uint32_t)i * 256;
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, s->bind, 1, &off);
+    if (it->nown) wgpuRenderPassEncoderSetBindGroup(pass, 1, s->bind1, 1, &off1);
+    else if (it->inst) wgpuRenderPassEncoderSetBindGroup(pass, 1, bindNone, 0, NULL);
+    Buf *ib = it->inst ? buf_find(s, jstr(jget(it->inst, "name"))) : NULL;
+    if (ib) wgpuRenderPassEncoderSetBindGroup(pass, 2, instBind(ib), 0, NULL);
+    wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m->pos, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetVertexBuffer(pass, 1, m->nor, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetVertexBuffer(pass, 2, m->col, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(pass, m->idx, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderDrawIndexed(pass, m->count, ib ? ib->n : 1, 0, 0, 0);
+  }
+  wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+  wgpuTextureViewRelease(mv); wgpuTextureViewRelease(dv);
+  free(items);
+  return enc;
+}
+static void submit(WGPUCommandEncoder enc) {
+  WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
+  wgpuQueueSubmit(queue, 1, &cb);
+  wgpuCommandBufferRelease(cb); wgpuCommandEncoderRelease(enc);
+}
+static void draw(Scene *s, J *fr) {
+  if (!device || s->closed) return;
+  if (offscreen) {
+    WGPUTextureView v = view_of(s->target);
+    submit(render(s, fr, v, s->format, s->w, s->h));
+    wgpuTextureViewRelease(v);
+    return;
+  }
+  if (!s->fbw || !s->fbh) return;
+  WGPUSurfaceTexture st = { 0 };
+  double t0 = secs();
+  wgpuSurfaceGetCurrentTexture(s->surface, &st);
+  double t1 = secs();
+  if (debug && (st.status > WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal || t1 - t0 > 0.02))
+    fprintf(stderr, "milang-scene3d %.3f texture: status %d after %.3f s\n", t1, (int)st.status, t1 - t0);
+  if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || st.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
+    if (st.texture) wgpuTextureRelease(st.texture);
+    configure(s); return;
+  }
+  if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+    if (st.texture) wgpuTextureRelease(st.texture);
+    return;
+  }
+  WGPUTextureView v = view_of(st.texture);
+  submit(render(s, fr, v, s->format, (int)wgpuTextureGetWidth(st.texture), (int)wgpuTextureGetHeight(st.texture)));
+  double t2 = secs();
+  wgpuSurfacePresent(s->surface);
+  double t3 = secs();
+  if (debug && (t2 - t1 > 0.02 || t3 - t2 > 0.02)) fprintf(stderr, "milang-scene3d %.3f drawn in %.3f s, presented in %.3f s\n", t3, t2 - t1, t3 - t2);
+  wgpuTextureViewRelease(v); wgpuTextureRelease(st.texture);
+}
+static void draw_last(Scene *s) { if (s->last) draw(s, s->last); }
+
+// ── reading back: a buffer's bytes ──────────────────────────────────
+static void onMapped(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2) {
+  (void)u2; *(int *)u1 = st == WGPUMapAsyncStatus_Success ? 1 : -1;
+  if (st != WGPUMapAsyncStatus_Success) warn("reading a buffer: %.*s", (int)msg.length, msg.data ? msg.data : "");
+}
+// (the bytes of buffer src from off, n of them: malloc'd, or NULL)
+static uint8_t *read_bytes(WGPUBuffer src, uint64_t off, uint64_t n) {
+  uint64_t size = n < 16 ? 16 : (n + 3) & ~(uint64_t)3;
+  WGPUBufferDescriptor bd = { 0 }; bd.size = size; bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+  WGPUBuffer out = wgpuDeviceCreateBuffer(device, &bd);
+  WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
+  if (n) wgpuCommandEncoderCopyBufferToBuffer(enc, src, off, out, 0, (n + 3) & ~(uint64_t)3);
+  submit(enc);
+  int done = 0;
+  WGPUBufferMapCallbackInfo ci = { 0 }; ci.mode = WGPUCallbackMode_AllowProcessEvents; ci.callback = onMapped; ci.userdata1 = &done;
+  wgpuBufferMapAsync(out, WGPUMapMode_Read, 0, size, ci);
+  while (!done) { wgpuDevicePoll(device, 1, NULL); wgpuInstanceProcessEvents(instance); }
+  uint8_t *r = NULL;
+  if (done > 0) {
+    r = xmalloc(n ? n : 1);
+    const void *p = wgpuBufferGetConstMappedRange(out, 0, size);
+    if (n) memcpy(r, p, n);
+    wgpuBufferUnmap(out);
+  }
+  wgpuBufferDestroy(out); wgpuBufferRelease(out);
+  return r;
+}
+
+// ── compute ─────────────────────────────────────────────────────────
+static const WGPUBufferUsage STORE = WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Vertex;
+// (buffer name: n elements of layout L, its bytes data if any; the old one
+// kept if it is the size; NULL with err if too large)
+static Buf *keep(Scene *s, const char *name, Lay *L, uint32_t n, const void *data, const char **err) {
+  int stride = lay_stride(L);
+  uint64_t size = (uint64_t)n * (uint64_t)stride; if (size < 16) size = 16;
+  uint64_t lim = limits.maxStorageBufferBindingSize < limits.maxBufferSize ? limits.maxStorageBufferBindingSize : limits.maxBufferSize;
+  if (size > lim) {
+    static char msg[256];
+    snprintf(msg, sizeof msg, "scene3d: buffer %s would be %llu bytes, more than this device's %llu", name, (unsigned long long)size, (unsigned long long)lim);
+    *err = msg; lay_free(L); return NULL;
+  }
+  Buf *b = buf_find(s, name);
+  if (b && b->size != size) {
+    wgpuBufferDestroy(b->buf); wgpuBufferRelease(b->buf);
+    if (b->inst) wgpuBindGroupRelease(b->inst);
+    b->buf = NULL; b->inst = NULL;
+  }
+  if (!b) {
+    s->bufs = xrealloc(s->bufs, sizeof(Buf) * (size_t)(s->nbufs + 1)); b = &s->bufs[s->nbufs++];
+    memset(b, 0, sizeof *b); b->name = xstrdup(name);
+  }
+  if (!b->buf) { WGPUBufferDescriptor bd = { 0 }; bd.size = size; bd.usage = STORE; b->buf = wgpuDeviceCreateBuffer(device, &bd); }
+  if (data && n) wgpuQueueWriteBuffer(queue, b->buf, 0, data, (size_t)n * (size_t)stride);
+  lay_free(b->layout); b->layout = L; b->n = n; b->stride = stride; b->size = size;
+  SB sg = { 0 }; lay_sig(L, &sg); free(b->sig); b->sig = sb_take(&sg);
+  return b;
+}
+static char *kernel_wgsl(J *k) {
+  SB b = { 0 };
+  J *ins = jget(k, "ins"), *un = jget(k, "uniforms");
+  for (int j = 0; j < ins->len; j++)
+    sb_addf(&b, "@group(0) @binding(%d) var<storage, read> mgb_%s: array<%s>;\n", j, jstr(jget(ins->items[j], "id")), jstr(jget(ins->items[j], "ty")));
+  sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<%s>;\n", ins->len, jstr(jget(k, "outTy")));
+  if (un->len) {
+    sb_add(&b, "struct MgU {");
+    for (int i = 0; i < un->len; i++) { UType t; if (!utype(jstr(jget(un->items[i], "ty")), &t)) t.wgsl = "f32"; sb_addf(&b, " u_%s: %s,", jstr(jget(un->items[i], "name")), t.wgsl); }
+    sb_addf(&b, " }\n@group(0) @binding(%d) var<uniform> mgu: MgU;\n", ins->len + 1);
+  }
+  sb_add(&b, jstr(jget(k, "wgsl")));
+  sb_add(&b, "\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {\n"
+             "  let i = g.x + g.y * nw.x * 64u;\n"
+             "  if (i >= arrayLength(&mg_out)) { return; }");
+  for (int j = 0; j < ins->len; j++) sb_addf(&b, "\n  _ = arrayLength(&mgb_%s);", jstr(jget(ins->items[j], "id")));
+  sb_add(&b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
+  return sb_take(&b);
+}
+static const char *run(Scene *s, J *d) {
+  static char msg[512];
+  J *k = jget(d, "kernel"), *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *from = jget(d, "from");
+  const char *outName = jstr(jget(d, "out"));
+  WGPUBuffer inb[32]; uint64_t insz[32];
+  if (ins->len > 30) return "scene.run: more than 30 buffers read";
+  for (int j = 0; j < ins->len; j++) {
+    const char *bn = jstr(jget(ins->items[j], "name")), *name = jstr(jget(from, bn));
+    Buf *have = buf_find(s, name);
+    if (!have) { snprintf(msg, sizeof msg, "no buffer %s (for %s)", name, bn); return msg; }
+    Lay *want = lay_of(jget(ins->items[j], "layout")); SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
+    if (strcmp(have->sig, sg.s)) { snprintf(msg, sizeof msg, "buffer %s holds %s, not the %s %s is", name, have->sig, sg.s, bn); free(sg.s); return msg; }
+    free(sg.s);
+    if (!strcmp(name, outName)) { snprintf(msg, sizeof msg, "buffer %s is read and written by one run: run two in turn", name); return msg; }
+    inb[j] = have->buf; insz[j] = have->size;
+  }
+  uint32_t n = (uint32_t)jnum(jget(d, "n"), 0);
+  const char *err = NULL;
+  Buf *out = keep(s, outName, lay_of(jget(k, "out")), n, NULL, &err);
+  if (!out) return err;
+  // (the pipeline, by its code)
+  char *code = kernel_wgsl(k);
+  WGPUComputePipeline pipe = NULL;
+  for (int i = 0; i < s->nkerns; i++) if (!strcmp(s->kerns[i].key, code)) { pipe = s->kerns[i].pipe; free(code); code = NULL; break; }
+  if (code) {
+    int bad = 0;
+    WGPUShaderModule m = module_of(code, &bad);
+    if (!bad) {
+      WGPUComputePipelineDescriptor cd = { 0 }; cd.compute.module = m; cd.compute.entryPoint = SV("main");
+      pipe = wgpuDeviceCreateComputePipeline(device, &cd);
+    }
+    wgpuShaderModuleRelease(m);
+    s->kerns = xrealloc(s->kerns, sizeof(Kern) * (size_t)(s->nkerns + 1));
+    s->kerns[s->nkerns++] = (Kern){ code, pipe };
+  }
+  if (!pipe) return "scene.run: its kernel did not compile";
+  WGPUBindGroupEntry e[34]; memset(e, 0, sizeof e);
+  int ne = 0;
+  for (int j = 0; j < ins->len; j++) { e[ne].binding = (uint32_t)j; e[ne].buffer = inb[j]; e[ne].size = insz[j]; ne++; }
+  e[ne].binding = (uint32_t)ins->len; e[ne].buffer = out->buf; e[ne].size = out->size; ne++;
+  WGPUBuffer ub = NULL;
+  if (un->len) {
+    J *own[64]; int no = un->len < 64 ? un->len : 64;
+    for (int i = 0; i < no; i++) own[i] = un->items[i];
+    const char *uerr; int size = own_layout(own, no, NULL, &uerr);
+    if (size < 0) return uerr;
+    uint8_t bytes[256] = { 0 }; own_pack(own, no, bytes);
+    ub = gpu_buffer(bytes, size < 16 ? 16 : (size_t)size, WGPUBufferUsage_Uniform);
+    e[ne].binding = (uint32_t)ins->len + 1; e[ne].buffer = ub; e[ne].size = (uint64_t)(size < 16 ? 16 : size); ne++;
+  }
+  WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
+  WGPUBindGroupDescriptor bd = { 0 }; bd.layout = bgl; bd.entryCount = (size_t)ne; bd.entries = e;
+  WGPUBindGroup bg = wgpuDeviceCreateBindGroup(device, &bd);
+  WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
+  WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
+  wgpuComputePassEncoderSetPipeline(pass, pipe);
+  wgpuComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
+  // (past maxComputeWorkgroupsPerDimension workgroups, rows of them)
+  uint32_t groups = (n + 63) / 64, maxG = limits.maxComputeWorkgroupsPerDimension;
+  uint32_t gx = groups < maxG ? groups : maxG, gy = gx ? (groups + gx - 1) / gx : 0;
+  if (gy > maxG) { snprintf(msg, sizeof msg, "scene.run: %u elements are more than a dispatch can have", n); err = msg; }
+  else if (groups) wgpuComputePassEncoderDispatchWorkgroups(pass, gx, gy, 1);
+  wgpuComputePassEncoderEnd(pass); wgpuComputePassEncoderRelease(pass);
+  submit(enc);
+  wgpuBindGroupRelease(bg); wgpuBindGroupLayoutRelease(bgl);
+  if (ub) { wgpuBufferDestroy(ub); wgpuBufferRelease(ub); }
+  return err;
+}
+
+// ── messages ────────────────────────────────────────────────────────
+static void post_data(const char *id, const char *name, Buf *b, const char *err) {
+  SB m = { 0 };
+  sb_add(&m, "{\"kind\":\"scene.data\",\"data\":{\"id\":"); out_str(&m, id); sb_add(&m, ",\"name\":"); out_str(&m, name);
+  sb_add(&m, ",\"error\":"); out_str(&m, err ? err : "");
+  double *xs = NULL; size_t nb = 0;
+  if (b && !err) {
+    uint8_t *bytes = read_bytes(b->buf, 0, (uint64_t)b->n * (uint64_t)b->stride);
+    int per = lay_count(b->layout);
+    xs = xmalloc(sizeof(double) * (size_t)b->n * (size_t)per + 8);
+    int k = 0;
+    if (bytes) for (uint32_t i = 0; i < b->n; i++) lay_unpack(b->layout, bytes, (int)(i * (uint32_t)b->stride), xs, &k);
+    free(bytes);
+    nb = sizeof(double) * (size_t)k;
+    sb_addf(&m, ",\"n\":%u,\"layout\":", bytes || !b->n ? b->n : 0); lay_json(b->layout, &m);
+  } else sb_add(&m, ",\"n\":0,\"layout\":{\"k\":\"f\",\"n\":1,\"fields\":[]}");
+  sb_addf(&m, ",\"bin\":%zu}}", nb);
+  post_raw(&m, xs, nb);
+  free(xs);
+}
+static void post_pixel(Scene *s, int x, int y) {
+  char rgba[64] = "";
+  if (device && s->last && x >= 0 && y >= 0 && x < s->w && y < s->h) {
+    WGPUTexture t = texture(s->w, s->h, WGPUTextureFormat_RGBA8Unorm, 1, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
+    WGPUTextureView v = view_of(t);
+    WGPUCommandEncoder enc = render(s, s->last, v, WGPUTextureFormat_RGBA8Unorm, s->w, s->h);
+    WGPUBufferDescriptor bd = { 0 }; bd.size = 256; bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+    WGPUBuffer out = wgpuDeviceCreateBuffer(device, &bd);
+    WGPUTexelCopyTextureInfo src = { 0 }; src.texture = t; src.origin = (WGPUOrigin3D){ (uint32_t)x, (uint32_t)y, 0 }; src.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyBufferInfo dst = { 0 }; dst.buffer = out; dst.layout.bytesPerRow = 256; dst.layout.rowsPerImage = 1;
+    WGPUExtent3D one = { 1, 1, 1 };
+    wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &one);
+    submit(enc);
+    uint8_t *p = read_bytes(out, 0, 4);
+    if (p) snprintf(rgba, sizeof rgba, "%d,%d,%d,%d", p[0], p[1], p[2], p[3]);
+    free(p);
+    wgpuBufferDestroy(out); wgpuBufferRelease(out); wgpuTextureViewRelease(v); wgpuTextureDestroy(t); wgpuTextureRelease(t);
+  }
+  SB m = { 0 };
+  sb_add(&m, "{\"kind\":\"scene.pixel\",\"data\":{\"id\":"); out_str(&m, s->id);
+  sb_addf(&m, ",\"x\":%d,\"y\":%d,\"rgba\":", x, y); out_str(&m, rgba); sb_add(&m, "}}");
+  post_raw(&m, NULL, 0);
+}
+// (n numbers of type T from bin at *at)
+static void *take(const uint8_t *bin, size_t nbin, size_t *at, size_t n, size_t width) {
+  size_t bytes = n * width;
+  if (*at + bytes > nbin) return NULL;
+  void *p = (void *)(bin + *at); *at += bytes; return p;
+}
+static void mesh(Scene *s, J *d, const uint8_t *bin, size_t nbin) {
+  if (!device) return;
+  size_t np = (size_t)jnum(jget(d, "np"), 0), nn = (size_t)jnum(jget(d, "nn"), 0), nc = (size_t)jnum(jget(d, "nc"), 0), ni = (size_t)jnum(jget(d, "ni"), 0);
+  size_t at = 0;
+  float *pos = take(bin, nbin, &at, np, 4), *nor0 = take(bin, nbin, &at, nn, 4), *col0 = take(bin, nbin, &at, nc, 4);
+  uint32_t *idx = take(bin, nbin, &at, ni, 4);
+  if ((np && !pos) || (nn && !nor0) || (nc && !col0) || (ni && !idx)) { warn("scene.mesh %s: fewer bytes than its numbers", jstr(jget(d, "name"))); return; }
+  size_t nv = np / 3;
+  // (no normals: each vertex's faces' normals; no colours: white)
+  float *nor = xcalloc(np ? np : 1, sizeof(float)), *col = xmalloc(sizeof(float) * (np ? np : 1));
+  if (nn == np && np) memcpy(nor, nor0, np * 4);
+  else {
+    for (size_t i = 0; i + 2 < ni; i += 3) {
+      uint32_t a = idx[i], b = idx[i + 1], c = idx[i + 2];
+      if (a >= nv || b >= nv || c >= nv) continue;
+      float e1[3] = { pos[b * 3] - pos[a * 3], pos[b * 3 + 1] - pos[a * 3 + 1], pos[b * 3 + 2] - pos[a * 3 + 2] };
+      float e2[3] = { pos[c * 3] - pos[a * 3], pos[c * 3 + 1] - pos[a * 3 + 1], pos[c * 3 + 2] - pos[a * 3 + 2] }, fn[3];
+      v3cross(e1, e2, fn);
+      for (int k = 0; k < 3; k++) { nor[a * 3 + k] += fn[k]; nor[b * 3 + k] += fn[k]; nor[c * 3 + k] += fn[k]; }
+    }
+    for (size_t v = 0; v < nv; v++) v3norm(nor + v * 3);
+  }
+  if (nc == np && np) memcpy(col, col0, np * 4);
+  else for (size_t i = 0; i < np; i++) col[i] = 1;
+  const char *name = jstr(jget(d, "name"));
+  Mesh *m = mesh_find(s, name);
+  if (m) { WGPUBuffer bs[4] = { m->pos, m->nor, m->col, m->idx }; for (int i = 0; i < 4; i++) { wgpuBufferDestroy(bs[i]); wgpuBufferRelease(bs[i]); } }
+  else { s->meshes = xrealloc(s->meshes, sizeof(Mesh) * (size_t)(s->nmeshes + 1)); m = &s->meshes[s->nmeshes++]; m->name = xstrdup(name); }
+  m->pos = gpu_buffer(pos, np * 4, WGPUBufferUsage_Vertex); m->nor = gpu_buffer(nor, np * 4, WGPUBufferUsage_Vertex);
+  m->col = gpu_buffer(col, np * 4, WGPUBufferUsage_Vertex); m->idx = gpu_buffer(idx, ni * 4, WGPUBufferUsage_Index);
+  m->count = (uint32_t)ni;
+  free(nor); free(col);
+}
+static void buffer(Scene *s, J *d, const uint8_t *bin, size_t nbin) {
+  if (!device) return;
+  Lay *L = lay_of(jget(d, "layout"));
+  uint32_t n = (uint32_t)jnum(jget(d, "n"), 0);
+  int per = lay_count(L), stride = lay_stride(L);
+  if ((size_t)n * (size_t)per * 8 > nbin) { warn("scene.buffer %s: fewer bytes than its elements", jstr(jget(d, "name"))); lay_free(L); return; }
+  uint8_t *bytes = xcalloc((size_t)n * (size_t)stride + 16, 1);
+  const double *xs = (const double *)bin; int k = 0;
+  for (uint32_t i = 0; i < n; i++) lay_pack(L, xs, &k, bytes, (int)(i * (uint32_t)stride));
+  const char *err = NULL;
+  if (!keep(s, jstr(jget(d, "name")), L, n, bytes, &err)) warn("%s", err);
+  free(bytes);
+}
+static double now(void) { return glfwUp ? glfwGetTime() : 0; }
+static double clock0;
+static double secs(void) {
+#if defined(_WIN32)
+  LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return (double)c.QuadPart / (double)f.QuadPart - clock0;
+#else
+  struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9 - clock0;
+#endif
+}
+// (the frame drawn last, if one waits: draws one after another are drawn
+// once, the last of them, and before any other message for the scene)
+static void flush(Scene *s) {
+  if (!s->pending) return;
+  arena_free(s->lastArena); s->lastArena = s->pendArena; s->last = s->pending;
+  s->pendArena = NULL; s->pending = NULL;
+  draw(s, s->last);
+  s->waiting = 0;
+}
+static void handle(J *msg, Arena **arena, const uint8_t *bin, size_t nbin) {
+  const char *kind = jstr(jget(msg, "kind"));
+  J *d = jget(msg, "data");
+  if (debug) fprintf(stderr, "milang-scene3d %.3f in: %s (%s)%s\n", secs(), kind, jstr(jget(d, "id")), nbin ? " + bytes" : "");
+  if (!strcmp(kind, "keys.listen")) { free(keysName); keysName = xstrdup(jstr(jget(d, "name"))); return; }
+  // (loom's: a message posted back, as the page does)
+  if (!strcmp(kind, "loom.post")) {
+    SB b = { 0 };
+    sb_add(&b, "{\"kind\":"); jwrite(&b, jget(d, "kind")); sb_add(&b, ",\"data\":"); jwrite(&b, jget(d, "data")); sb_add(&b, "}");
+    post_raw(&b, NULL, 0); return;
+  }
+  if (!strcmp(kind, "keys.stop")) { free(keysName); keysName = NULL; nheld = 0; return; }
+  if (strncmp(kind, "scene.", 6)) return;  // (for a page: set, and others)
+  const char *what = kind + 6;
+  Scene *s = scene_open(d);
+  if (!strcmp(what, "open")) return;
+  if (strcmp(what, "draw")) flush(s);
+  if (!strcmp(what, "mesh")) mesh(s, d, bin, nbin);
+  else if (!strcmp(what, "draw")) {
+    // (the frame kept: drawn once what came with it is handled)
+    arena_free(s->pendArena); s->pendArena = *arena; *arena = NULL; s->pending = jget(d, "frame");
+  }
+  else if (!strcmp(what, "skip")) s->waiting = 0;
+  else if (!strcmp(what, "buffer")) buffer(s, d, bin, nbin);
+  else if (!strcmp(what, "run")) { if (device) { const char *e = run(s, d); if (e) warn("%s", e); } }
+  else if (!strcmp(what, "read")) {
+    const char *name = jstr(jget(d, "name"));
+    Buf *b = device ? buf_find(s, name) : NULL;
+    char e[256]; snprintf(e, sizeof e, device ? "no buffer %s" : "no backend", name);
+    post_data(s->id, name, b, b ? NULL : e);
+  }
+  else if (!strcmp(what, "pixel")) post_pixel(s, (int)jnum(jget(d, "x"), 0), (int)jnum(jget(d, "y"), 0));
+  else if (!strcmp(what, "frames")) {
+    int on = jtrue(jget(d, "on")), was = s->frames != NULL;
+    free(s->frames); s->frames = on ? xstrdup(jstr(jget(d, "name"))) : NULL;
+    if (on && !was) { s->waiting = 0; s->lastT = 0; }
+  }
+  else if (!strcmp(what, "pointer")) { free(s->pointer); s->pointer = xstrdup(jstr(jget(d, "name"))); }
+  else warn("a message it does not know: %s", kind);
+}
+
+// ── input: lines, and the bytes after them ──────────────────────────
+static char *inbuf; static size_t inlen, incap; static int ineof;
+static int readable(double timeout) {
+#if defined(_WIN32)
+  DWORD avail = 0; HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+  if (PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) { if (avail) return 1; if (timeout > 0) Sleep((DWORD)(timeout * 1000)); return 0; }
+  return 1;  // (not a pipe: read blocks)
+#else
+  struct pollfd p = { 0, POLLIN, 0 };
+  return poll(&p, 1, (int)(timeout * 1000)) > 0;
+#endif
+}
+static void fill(void) {
+  if (inlen + 65536 > incap) { incap = (inlen + 65536) * 2; inbuf = xrealloc(inbuf, incap); }
+#if defined(_WIN32)
+  int n = _read(0, inbuf + inlen, 65536);
+#else
+  ssize_t n = read(0, inbuf + inlen, 65536);
+#endif
+  if (n <= 0) ineof = 1; else inlen += (size_t)n;
+}
+// (handles each whole message in the input; 1 if there were any)
+static int drain(void) {
+  int any = 0; size_t at = 0;
+  for (;;) {
+    char *nl = memchr(inbuf + at, '\n', inlen - at);
+    if (!nl) break;
+    size_t llen = (size_t)(nl - (inbuf + at));
+    Arena *arena = NULL; const char *err;
+    J *msg = jparse(inbuf + at, llen, &arena, &err);
+    size_t nbin = (size_t)jnum(jget(jget(msg, "data"), "bin"), 0);
+    if (at + llen + 1 + nbin > inlen) {
+      arena_free(arena);
+      // (the bytes are still coming: read them)
+      if (incap < at + llen + 1 + nbin) { incap = at + llen + 1 + nbin + 65536; inbuf = xrealloc(inbuf, incap); }
+      break;
+    }
+    if (err) warn("a message that is not JSON (%s): %.*s", err, (int)(llen > 200 ? 200 : llen), inbuf + at);
+    else handle(msg, &arena, (const uint8_t *)nl + 1, nbin);
+    arena_free(arena);
+    at += llen + 1 + nbin; any = 1;
+  }
+  memmove(inbuf, inbuf + at, inlen - at); inlen -= at;
+  return any;
+}
+
+int main(int argc, char **argv) {
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "--offscreen")) offscreen = 1;
+    else if (!strcmp(argv[i], "--version")) { printf("milang-scene3d 0.1 (wgpu-native %x)\n", wgpuGetVersion()); return 0; }
+    else die("usage: milang-scene3d [--offscreen]");
+  }
+#if defined(_WIN32)
+  _setmode(_fileno(stdout), 0x8000); _setmode(0, 0x8000);  // (binary)
+#endif
+  clock0 = secs();
+  debug = getenv("MILANG_SCENE3D_DEBUG") != NULL;
+  WGPUInstanceDescriptor id = { 0 };
+  instance = wgpuCreateInstance(&id);
+  if (!instance) die("no WebGPU instance");
+  for (;;) {
+    // (a frame message to each scene that has drawn the last, at most one
+    // a display refresh; the draw itself waits for the display)
+    double t = secs(), due = 1e9;
+    for (int i = 0; i < nscenes; i++) {
+      Scene *s = scenes[i];
+      if (!s->frames || s->waiting || s->closed) continue;
+      double at = s->sentAt + 1.0 / 120.0;
+      if (t < at) { if (at < due) due = at; continue; }
+      double dt = s->lastT ? t - s->lastT : 0;
+      s->lastT = t; s->sentAt = t; s->waiting = 1;
+      SB b = { 0 };
+      sb_add(&b, "{\"kind\":\"frame\",\"data\":{\"name\":"); out_str(&b, s->frames);
+      sb_addf(&b, ",\"t\":%.17g,\"dt\":%.17g}}", t, dt);
+      post_raw(&b, NULL, 0);
+    }
+    double wait = glfwUp ? 0.004 : 0.05;
+    if (due < 1e9 && due - t < wait) wait = due - t > 0 ? due - t : 0;
+    if (!ineof && readable(wait)) fill();
+    drain();
+    while (!ineof && readable(0)) { fill(); drain(); }
+    if (ineof && inlen == 0) break;
+    if (ineof) { drain(); if (inlen) { warn("the input ended within a message"); break; } }
+    if (glfwUp) glfwPollEvents();
+    for (int i = 0; i < nscenes; i++) {
+      Scene *s = scenes[i];
+      if (s->win && !s->closed && glfwWindowShouldClose(s->win)) {
+        s->closed = 1; glfwHideWindow(s->win);
+        SB b = { 0 }; sb_add(&b, "{\"kind\":\"scene.closed\",\"data\":{\"id\":"); out_str(&b, s->id); sb_add(&b, "}}");
+        post_raw(&b, NULL, 0);
+      }
+      if (s->moved && s->win) { post_pointer(s, "pointermove"); s->moved = 0; }
+      flush(s);
+    }
+    if (device) wgpuDevicePoll(device, 0, NULL);
+  }
+  (void)now;
+  if (glfwUp) glfwTerminate();
+  return 0;
+}

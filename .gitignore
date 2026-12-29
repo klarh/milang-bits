@@ -6,3 +6,4 @@ milang
 *_native.c
 *.o
 /tmp/
+scene3d-native/milang-scene3d

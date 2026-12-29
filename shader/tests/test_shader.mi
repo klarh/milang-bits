@@ -31,6 +31,9 @@ banded s =
   (r = pick.c; g = float pick.k / 3.0; b = if (s.n % 3 == 1) 1.0 0.0)
 -- a value from outside (a uniform), atan2
 glow k s = (x = k * s.pos.x; y = m.atan2 s.pos.y s.pos.x; z = 0.0; w = 1.0)
+-- a field of a record from outside (a program's state): a uniform of its
+-- own (a vector field: one, its parts read on the GPU)
+glowAt st s = (x = st.t * s.pos.x; y = st.at.y; z = 0.0; w = 1.0)
 
 -- matrices: columns, products, a matrix made, one from outside
 vertexIn = sh.struct "Vertex" [sh.field "pos" (sh.vec 3), sh.field "model" (sh.mat 4), sh.field "proj" (sh.mat 4)]
@@ -94,6 +97,11 @@ main world =
   check "uniform: f32" (t.eq (sh.typeName "wgsl" (e.uniforms.head).ty) "f32") world
   check "uniform: value" (t.eq (e.uniforms.head).val k) world
   check "uniform: read" (t.ok (has e.glsl "mgu_k" && has e.wgsl "mgu.u_k")) world
+  st = (t = k; at = (x = k; y = 2.0 * k); name = "state")
+  ea = sh.compile "shade" [surface] (glowAt st)
+  check "uniform: a field" (t.eq (map (\u -> u.name) ea.uniforms) ["st_t", "st_at"]) world
+  check "uniform: a field's value" (t.eq (ea.uniforms.head).val k) world
+  checkShader "uniform: a field" ea world
   check "atan2" (t.ok (has e.glsl "atan(" && has e.wgsl "atan2(")) world
   check "vec4" (t.eq (sh.typeName "glsl" e.result) "vec4") world
   checkShader "uniform" e world

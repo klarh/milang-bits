@@ -8,6 +8,7 @@ Usage:
     python tests/run.py -m ./milang
     python tests/run.py -m ./milang -n 4 -t 60
     python tests/run.py -m ./milang --exclude sdl tk  # skip SDL and Tk tests (need display)
+    python tests/run.py -m ./milang --exclude sdl tk  # with scene3d-native (a GPU, and make -C scene3d-native)
 """
 
 import argparse
@@ -32,7 +33,7 @@ parser.add_argument(
     "--cc", default=None, help="C compiler to pass to milang (e.g. gcc, clang)"
 )
 parser.add_argument(
-    "--exclude", nargs="*", default=["sdl", "tk"], help="Library dirs to exclude (default: sdl, tk: they open windows)"
+    "--exclude", nargs="*", default=["sdl", "tk", "scene3d-native"], help="Library dirs to exclude (default: sdl, tk: they open windows; scene3d-native: it needs a GPU and its renderer built)"
 )
 parser.add_argument(
     "--interpret", action="store_true", help="Run with --interpret flag"

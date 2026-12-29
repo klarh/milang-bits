@@ -282,11 +282,25 @@ _compile c ast = tag ast ->
   "With" = _with c ast.bindings ast.body 0
   "Case" = RVal (_caseWith c ast (\c2 b -> _value c2 b) 1)
   "Rec" = RVal (_rec c ast)
-  "Access" = _accessR (_compile (_sub c "x") ast.expr) ast.field
+  "Access" = (_outerAt c ast) ->
+    Just {val = o} = RVal (_uniformCE (c.up + safe o.name) o.name o.v (_valueTy o.name o.v))
+    _ = _accessR (_compile (_sub c "x") ast.expr) ast.field
   "Builtin" = RBuiltin ast.name
   "List" = error "shader: lists cannot be computed in shader code (a vector is a record: x y z, or r g b)"
   "String" = error "shader: strings cannot be computed in shader code"
   _ = error ("shader: " + tag ast + " cannot be computed in shader code")
+-- (a field of a record from outside that is not a vector or matrix, as
+-- st.t: a uniform of its own, named st_t; Nothing for anything else)
+_outerAt c ast = if (tag ast.expr == "Var") (_outerField c ast.expr.name ast.field) \
+  (if (tag ast.expr == "Access") ((_outerAt c ast.expr) ->
+    Just {val = o} = _fieldIn o.name o.v ast.field
+    _ = Nothing) Nothing)
+_outerField c n f = if (_has1 (_lookup c.env n) || _has1 (getField c.defs n)) Nothing ((getField c.outer n) ->
+  Just {val = v} = _fieldIn n v f
+  _ = Nothing)
+_fieldIn n v f = if (typeOf v /= "Record" || _isVecValue v || _isMatValue v) Nothing ((getField v f) ->
+  Just {val = x} = Just (val = (name = n + "_" + f; v = x))
+  _ = Nothing)
 -- (a field: of a value, or the buffer of that name)
 _accessR r f = r ->
   RBufs = _bufOf r f (_fieldTy r.fields f)
