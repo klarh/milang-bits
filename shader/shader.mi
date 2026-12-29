@@ -17,7 +17,8 @@
 -- GLSL and mgu.u_n in WGSL (n made safe: see safe), for the program
 -- drawing with it to declare and fill.
 --
--- The code is of numbers (f32, i32), bools, vectors, matrices and structs:
+-- The code is of numbers (f32, i32, u32), bools, vectors, matrices and
+-- structs:
 -- - a record of numbers with the fields x y (z (w)), or r g b (a), is a
 --   vector (vec2 .. vec4 of f32): the records of the vector package are
 --   vectors, and .x (or .r) reads one;
@@ -29,6 +30,10 @@
 -- - other records are structs, named by their fields' names and types;
 -- - literals take the type of what they meet (x * 2 is f32 for an f32 x),
 --   and alone are i32 or f32;
+-- - integers: int x (i32) and uint x (u32) of a float (toward zero), as
+--   toInt does; UInt' 32 n and Int' 32 n convert between them (as on the
+--   CPU, wrapping); bitAnd, bitOr and bitXor of integers, and shl x k,
+--   shr x k (x * 2 ** k, x / 2 ** k: << and, of a u32, >>);
 -- - lets, if and matches (of bools, numbers, and a struct's fields),
 --   lambdas and helpers (inlined), std/math, float, and the extended
 --   operators (of vectors: their own operations);
@@ -52,10 +57,11 @@ _s = import "std/string"
 
 -- ── Types ───────────────────────────────────────────────────────
 
-Ty = {TF; TI; TB; TV n; TM n; TS name tag fields; TBufs fields; TLI; TLF; TNone}
+Ty = {TF; TI; TU; TB; TV n; TM n; TS name tag fields; TBufs fields; TLI; TLF; TJ inner; TNone}
 
 f32 = TF
 i32 = TI
+u32 = TU
 bool = TB
 vec n = if (n >= 2 && n <= 4) (TV n) (error "shader: a vector has 2 to 4 components")
 -- | A square matrix, n x n (its columns vec n)
@@ -67,10 +73,23 @@ buffers fields = TBufs fields
 struct name fields = TS name "" fields
 field n t = (name = n; ty = t)
 
+-- | A number as an integer (i32 in shader code), toward zero, as toInt
+-- does (an integer stays as it is)
+int x = default 0 (toInt x)
+-- | A number as a u32, toward zero (0 for a negative one, as WGSL's u32();
+-- of a float below 2 ** 31)
+uint x = UInt' 32 (if (x < 0) 0 (int x))
+-- | x shifted left by k bits, x * 2 ** k: x << k in shader code
+shl x k = x * (2 ** k)
+-- | x shifted right by k bits, x / 2 ** k: of a u32, x >> k in shader
+-- code (of an i32, a division, as on the CPU: toward zero)
+shr x k = x / (2 ** k)
+
 -- | A type's name in "glsl" or "wgsl"
 typeName lang t = t ->
   TF = if (lang == "glsl") "float" "f32"
   TI = if (lang == "glsl") "int" "i32"
+  TU = if (lang == "glsl") "uint" "u32"
   TB = "bool"
   TV = if (lang == "glsl") ("vec" + toString t.n) ("vec" + toString t.n + "f")
   TM = if (lang == "glsl") ("mat" + toString t.n) ("mat" + toString t.n + "x" + toString t.n + "f")
@@ -78,11 +97,13 @@ typeName lang t = t ->
   TBufs = error "shader: buffers are read, b.name i: they are not a value"
   TLI = typeName lang TI
   TLF = typeName lang TF
+  TJ = typeName lang t.inner
   _ = error "shader: a value of no type"
 
 _key t = t ->
   TF = "f"
   TI = "i"
+  TU = "u"
   TB = "b"
   TV = "v" + toString t.n
   TM = "m" + toString t.n
@@ -90,6 +111,7 @@ _key t = t ->
   TBufs = "bufs"
   TLI = "li"
   TLF = "lf"
+  TJ = "j" + _key t.inner
   _ = "none"
 _same a b = _key a == _key b
 _isFlex t = t ->
@@ -100,6 +122,7 @@ _isFlex t = t ->
 _isScalar t = t ->
   TF = 1
   TI = 1
+  TU = 1
   TLI = 1
   TLF = 1
   _ = 0
@@ -128,6 +151,7 @@ _joinLit t lit = t ->
   TLF = TLF
   TF = TF
   TI = TI
+  TU = TU
   TB = TB
   _ = error ("shader: an integer meets a " + _show t)
 _joinLitF t lit = t ->
@@ -138,6 +162,7 @@ _show t = t ->
   TS = "struct (" + join ", " (map (\f -> f.name) t.fields) + ")"
   TLI = "int"
   TLF = "float"
+  TJ = "Maybe"
   _ = typeName "glsl" t
 
 -- ── Names ───────────────────────────────────────────────────────
@@ -317,10 +342,12 @@ _litText tt v = tt ->
   TF = _floatText v
   TLF = _floatText v
   TI = _intText v
+  TU = _uintText v
   TLI = _intText v
   TB = if (v == 0) "false" "true"
   _ = error ("shader: a number where a " + _show tt + " is needed")
 _intText v = if (typeOf v /= "Int") (error "shader: a float where an integer is needed") (if (v < 0) ("(" + toString v + ")") (toString v))
+_uintText v = if (typeOf v /= "Int" || v < 0) (error "shader: a u32 is a whole number, 0 or more") (toString v + "u")
 _floatText v = _floatOf v (toString v)
 _floatOf v s = if (s == "inf" || s == "-inf" || s == "nan") (error "shader: an infinite or NaN number") \
   (_negText v (if (_has s 46 || _has s 101) s (s + ".0")))
@@ -425,7 +452,22 @@ _bufRead b j n = if (n /= 1) (error ("shader: a buffer is read at one index: " +
 
 -- ── Operators ───────────────────────────────────────────────────
 
-_op c op la ra = _opCE op (_value (_sub c "l") la) (_value (_sub c "r") ra)
+_op c op la ra = if ((op == "*" || op == "/") && _isPow2 ra) (_shiftOr c op (_value (_sub c "l") la) ra) \
+  (_opCE op (_value (_sub c "l") la) (_value (_sub c "r") ra))
+-- (2 ** k: x * 2 ** k and x / 2 ** k of an integer x are shifts)
+_isPow2 ast = tag ast == "Op" && ast.op == "**" && tag ast.left == "Int" && ast.left.val == 2
+_isInt t = _same t TI || _same t TU
+_shiftOr c op a ra = _shiftOf c op a (_value (_sub c "k") ra.right) ra
+_shiftOf c op a k ra = if (_isInt a.ty && (_isInt k.ty || _same k.ty TLI)) (_shiftCE op a k) \
+  (_opCE op a (_value (_sub c "r") ra))
+-- (<< of an i32 or u32; >> of a u32 (an i32's x / 2 ** k is toward zero,
+-- as on the CPU, where >> is toward minus infinity): the amount a u32 in
+-- WGSL)
+_shiftCE op a k = if (op == "*") (_shiftText "<<" a k) \
+  (if (_same a.ty TU) (_shiftText ">>" a k) (_ce a.ty (\lang tt -> _binOf "/" (_gen a lang a.ty) (_gen (_shiftText "<<" (_lit a.ty 1) k) lang a.ty))))
+_shiftText sym a k = _ce a.ty (\lang tt -> _binOf sym (_gen a lang a.ty) (_amount lang k))
+_amount lang k = if (lang == "glsl") (_gen k lang (_default k.ty)) \
+  (if (_same k.ty TI) (_fxo (_gen k lang TI) (\a -> "u32(" + a + ")")) (_gen k lang TU))
 _isCmp op = _p.any (\o -> o == op) ["==", "/=", "<", ">", "<=", ">="]
 _isOpName n = _isCmp n || _p.any (\o -> o == n) ["+", "-", "*", "/", "%", "**"]
 _opCE op a b = if (_isCmp op) (_cmpCE op a b) (if (op == "**") (_powCE a b) (_arith op a b))
@@ -462,7 +504,7 @@ _vecArith op a b n = _ce (TV n) (\lang tt -> _bin lang op a (_sideTy a n) b (_si
 _sideTy ce n = if (_vecN ce.ty > 0) (TV n) TF
 _powCE a b = _ce TF (\lang tt -> _callOf "pow" [_genF lang a TF, _genF lang b TF])
 -- (a value at type t: an i32 where an f32 is needed converted)
-_genF lang ce t = if (_same ce.ty TI && _same t TF) (_convF lang (_gen ce lang TI)) (_gen ce lang t)
+_genF lang ce t = if ((_same ce.ty TI || _same ce.ty TU) && _same t TF) (_convF lang (_gen ce lang ce.ty)) (_gen ce lang t)
 _convF lang o = o <- (code = (if (lang == "glsl") "float(" "f32(") + o.code + ")")
 _callOf name outs = _then (_alls outs) (_pure (name + "(" + join ", " (map (\o -> o.code) outs) + ")"))
 
@@ -532,6 +574,12 @@ _builtin c n args = n ->
   "ceil" = _fx "ceil" (_arg c args 0)
   "round" = _fx "round" (_arg c args 0)
   "abs" = _absCE (_arg c args 0)
+  "toInt" = _toIntCE (_arg c args 0)
+  "__sized_uint" = _sizedCE TU (_nth args 0) (_arg c args 1)
+  "__sized_int" = _sizedCE TI (_nth args 0) (_arg c args 1)
+  "bitAnd" = _bitCE "&" (_arg c args 0) (_arg c args 1)
+  "bitOr" = _bitCE "|" (_arg c args 0) (_arg c args 1)
+  "bitXor" = _bitCE "^" (_arg c args 0) (_arg c args 1)
   _ = if (_isOpName n && len args == 2) (_op c n (_nth args 0) (_nth args 1)) (error ("shader: " + n + " cannot be called in shader code"))
 _arg c args i = _value (_sub c ("a" + toString i)) (_nth args i)
 
@@ -563,6 +611,20 @@ _f2text lang name x y = name ->
   _ = "pow(" + x + ", " + y + ")"
 _floatCE x = _ce (_floatTy x.ty) (\lang tt -> _genF lang x (_floatTy x.ty))
 _absCE x = _ce x.ty (\lang tt -> _callOf "abs" [_gen x lang tt])
+-- (toInt x: Just an integer, always (a float toward zero), as TJ, which
+-- matches Just only: its code is the integer's)
+_toIntCE x = if (_isFloaty x.ty) (_ce (TJ TI) (\lang tt -> _conv lang TI x)) \
+  (if (_isScalar x.ty) (_ce (TJ (_default x.ty)) (\lang tt -> _gen x lang (_default x.ty))) \
+   (error ("shader: toInt of a " + _show x.ty)))
+_conv lang t x = _callOf (typeName lang t) [_gen x lang (_default x.ty)]
+-- (UInt' 32 x, Int' 32 x: a u32, an i32; wrapping, as on the CPU)
+_sizedCE t w x = if (tag w /= "Int" || w.val /= 32) (error "shader: integers in shader code are 32 bits: UInt' 32, Int' 32") \
+  (if (_same x.ty TLI) (_ce t (\lang tt -> _gen x lang t)) \
+   (if (_same x.ty t) x (if (_isScalar x.ty) (_ce t (\lang tt -> _conv lang t x)) (error ("shader: a " + _show x.ty + " as an integer")))))
+-- (& | ^ of integers: i32 or u32)
+_bitCE sym a b = _bitOf sym a b (_join a.ty b.ty)
+_bitOf sym a b t = if (not (_isInt t || _same t TLI)) (error ("shader: bit operations are of integers, not a " + _show t)) \
+  (_ce t (\lang tt -> _bin lang sym a tt b tt))
 
 -- (an extended operator: the primitive for numbers; for the rest, its
 -- extension, inlined: a vector's + is what its extension says)
@@ -609,11 +671,13 @@ _matchLit st code v = st ->
   TB = if (tag v == "Int" && v.val == 0) (MOk ["!(" + code + ")"] []) (if (tag v == "Int" && v.val == 1) (MOk [code] []) MNever)
   TF = if (tag v == "Int" || tag v == "Float") (MOk ["(" + code + " == " + _litText TF v.val + ")"] []) MNever
   TI = if (tag v == "Int") (MOk ["(" + code + " == " + _litText TI v.val + ")"] []) MNever
+  TU = if (tag v == "Int" && v.val >= 0) (MOk ["(" + code + " == " + _litText TU v.val + ")"] []) MNever
   _ = MNever
 _matchRec st code pat = st ->
   TB = if (len pat.fields /= 0) MNever (if (pat.tag == "True") (MOk [code] []) (if (pat.tag == "False") (MOk ["!(" + code + ")"] []) MNever))
   TS = if (pat.tag == st.tag || pat.tag == "") (_matchFields st code pat.fields) MNever
   TV = if (pat.tag == "") (_matchComps st code pat.fields) MNever
+  TJ = if (pat.tag == "Just" && len pat.fields == 1) (_match st.inner code (_nth pat.fields 0).pat) MNever
   _ = MNever
 _matchFields st code fs = fs ->
   [] = MOk [] []

@@ -74,8 +74,51 @@ summed k i b =
   r = go 0 0.0
   r
 
+-- integers: a counter-based random number (PCG, of u32), a float's cell
+-- (toward zero), bit operations and shifts
+pcg v =
+  s = v * 747796405 + 2891336453
+  w = bitXor (sh.shr s (sh.shr s 28 + 4)) s * 277803737
+  bitXor (sh.shr w 22) w
+rng i = pcg (UInt' 32 i)
+cell x = sh.int (x * 4.0)
+bits i k = bitAnd (bitOr i 3) (bitXor (sh.shl i k) (sh.shr i k))
+ushift i k = sh.shr (UInt' 32 i) k
+half x = float (sh.uint x) * 0.5
+-- (toInt in a match: Just, always)
+cellOr x = (toInt x) ->
+  Just {val = n} = n + 1
+  Nothing = 0
+
 main world =
   k = 0.5 * float (len world.argv)
+  ia = sh.compile "rng" [sh.i32] rng
+  check "u32: the result" (t.eq (sh.typeName "wgsl" ia.result) "u32") world
+  check "u32: wrapping on the CPU (PCG)" (t.eq [rng 1, rng 2] [2831084092, 2055130248]) world
+  check "u32: literals, conversion" (t.ok (has ia.wgsl "u32(p0) * 747796405u" && has ia.glsl "uint(p0) * 747796405u")) world
+  check "u32: >> of a u32" (t.ok (has ia.wgsl "(vtw0ns >> ((vtw0ns / 268435456u) + 4u))")) world
+  check "bits: ^" (t.ok (has ia.wgsl " ^ vtw0ns")) world
+  checkShader "u32" ia world
+  ib = sh.compile "cell" [sh.f32] cell
+  check "int: toward zero" (t.eq [cell 2.7, cell (0.0 - 2.7)] [10, 0 - 10]) world
+  check "int: i32()" (t.ok (has ib.wgsl "i32((p0 * 4.0))" && has ib.glsl "int((p0 * 4.0))")) world
+  checkShader "int" ib world
+  ic = sh.compile "bits" [sh.i32, sh.i32] bits
+  check "bits: & | << and an i32's / 2 ** k" (t.ok (has ic.wgsl "(p0 | 3) & " && has ic.wgsl "(p0 << u32(p1))" && has ic.wgsl "(p0 / (1 << u32(p1)))" && has ic.glsl "(p0 << p1)")) world
+  check "bits: on the CPU" (t.eq [bits 5 1, bits (0 - 9) 1] [0, 18]) world
+  checkShader "bits" ic world
+  id = sh.compile "ushift" [sh.i32, sh.i32] ushift
+  check "shr: >> of a u32" (t.ok (has id.wgsl "(u32(p0) >> u32(p1))" && has id.glsl "(uint(p0) >> p1)")) world
+  check "shr: on the CPU" (t.eq (ushift (0 - 1) 28) 15) world
+  checkShader "shr" id world
+  ie = sh.compile "halved" [sh.f32] half
+  check "uint: of a float, as a float" (t.eq [half 7.9, half (0.0 - 3.0)] [3.5, 0.0]) world
+  check "uint: u32()" (t.ok (has ie.wgsl "f32(u32(" && has ie.glsl "float(uint(")) world
+  checkShader "uint" ie world
+  ig = sh.compile "cellOr" [sh.f32] cellOr
+  check "toInt: a match" (t.eq (sh.typeName "wgsl" ig.result) "i32") world
+  check "toInt: on the CPU" (t.eq [cellOr 2.5, cellOr (0.0 - 2.5)] [3, 0 - 1]) world
+  checkShader "toInt" ig world
   a = sh.compile "shade" [surface] stripes
   check "if: vec3" (t.eq (sh.typeName "wgsl" a.result) "vec3f") world
   check "if: no uniforms" (t.eq (len a.uniforms) 0) world
