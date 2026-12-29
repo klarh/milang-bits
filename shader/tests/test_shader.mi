@@ -85,6 +85,13 @@ cell x = sh.int (x * 4.0)
 bits i k = bitAnd (bitOr i 3) (bitXor (sh.shl i k) (sh.shr i k))
 ushift i k = sh.shr (UInt' 32 i) k
 half x = float (sh.uint x) * 0.5
+-- (records updated: r <- (f = v), a struct's and a vector's)
+moved x =
+  p = (pos = (x = x; y = 0.0; z = 1.0); n = 1)
+  q = p <- (pos = p.pos * 2.0; n = 2)
+  r = q <- (n = q.n + 1)
+  r.pos <- (y = float r.n; y = float r.n + 0.5)
+
 -- (constants made of UInt' 32 and Int' 32)
 masked i = bitAnd (UInt' 32 i + UInt' 32 4000000000) (UInt' 32 255)
 offset i = i + Int' 32 (0 - 5)
@@ -102,6 +109,11 @@ main world =
   check "u32: >> of a u32" (t.ok (has ia.wgsl "(vtw0ns >> ((vtw0ns / 268435456u) + 4u))")) world
   check "bits: ^" (t.ok (has ia.wgsl " ^ vtw0ns")) world
   checkShader "u32" ia world
+  iu = sh.compile "moved" [sh.f32] moved
+  check "<-: on the CPU" (t.eq (moved 1.5) (x = 3.0; y = 3.5; z = 2.0)) world
+  check "<-: a struct made once" (t.ok (has iu.wgsl "(vtw0np).mpos * 2.0), 2)" || has iu.wgsl "* 2.0), 2)")) world
+  check "<-: a vector, the later of a component" (t.ok (has iu.wgsl "vec3f(" && has iu.wgsl " + 0.5)")) world
+  checkShader "<-" iu world
   im = sh.compile "masked" [sh.i32] masked
   check "u32: constants" (t.ok (has im.wgsl "((u32(p0) + 4000000000u) & 255u)" && has im.glsl "((uint(p0) + 4000000000u) & 255u)")) world
   check "u32: constants on the CPU" (t.eq [masked 1, masked 300] [1, 44]) world

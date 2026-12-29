@@ -28,6 +28,7 @@
 --   them in ops (import "shader/ops.mi"), which compute the same on the
 --   CPU, or any others, are taken to mean that (m * v: v a column);
 -- - other records are structs, named by their fields' names and types;
+--   r <- (f = v) of a struct or a vector is made again with f's value v;
 -- - literals take the type of what they meet (x * 2 is f32 for an f32 x),
 --   and alone are i32 or f32;
 -- - integers: int x (i32) and uint x (u32) of a float (toward zero), as
@@ -557,6 +558,33 @@ _vecRec fs = _ce (TV (len fs)) (\lang tt -> _callOf (typeName lang (TV (len fs))
 _structRec tg fs = _structMade (_structOf tg (map (\f -> field f.name (_default f.ce.ty)) fs)) fs
 _structMade t fs = _ce t (\lang tt -> _typed t (_callOf t.name (map (\f -> _genF lang f.ce (_default f.ce.ty)) fs)))
 
+-- (r <- (f = v; g = w): a struct or vector made again once, f's value v
+-- and g's w, the others read from r. The fields set are named as written;
+-- of a field set twice, the later wins.)
+_setMany c args sets k = if (_isSetField (_nth args 0)) \
+  (_setMany c (_spineArgs (_nth args 0) []) (Cons (_setOf c args k) sets) (k + 1)) \
+  (_setFields (_value (_sub c "r") (_nth args 0)) (Cons (_setOf c args k) sets))
+_isSetField ast = tag ast == "App" && tag (_spineFn ast) == "Builtin" && (_spineFn ast).name == "setField" && len (_spineArgs ast []) == 3
+_setOf c args k = if (tag (_nth args 1) /= "String") (error "shader: a field set in shader code is named as written: r <- (f = v)") \
+  (name = (_nth args 1).val; ce = _value (_sub c ("s" + toString k)) (_nth args 2))
+-- (the value set last for a field, or a vector's component i)
+_setTo sets f = fold (\acc st -> if (st.name == f) (Just st.ce) acc) Nothing sets
+_setAt sets i = fold (\acc st -> if (_comp st.name == i) (Just st.ce) acc) Nothing sets
+_checkSets sets ok t x = (filter (\st -> not (ok st.name)) sets) ->
+  [] = x
+  [st, ...rest] = error ("shader: a " + _show t + " has no " + st.name)
+_setFields r sets = r.ty ->
+  TS = _checkSets sets (\f -> _has1 (_fieldTy r.ty.fields f)) r.ty \
+    (_ce r.ty (\lang tt -> _typed r.ty (_callOf r.ty.name (map (\fl -> _setField1 lang r fl (_setTo sets fl.name)) r.ty.fields))))
+  TV = _checkSets sets (\f -> _comp f >= 0 && _comp f < r.ty.n) r.ty \
+    (_vecRec (map (\i -> _setComp r i (_setAt sets i)) (range 0 r.ty.n)))
+  _ = error ("shader: r <- (..) of a " + _show r.ty + ": of a struct or a vector")
+_setField1 lang r fl m = m ->
+  Just {val = v} = _genF lang v fl.ty
+  _ = _gen (_fieldAccess r fl.name r.ty) lang fl.ty
+_setComp r i m = _setComp2 r (_nth ["x", "y", "z", "w"] i) m
+_setComp2 r nm m = (name = nm; ce = default (_swizzle r nm r.ty.n) m)
+
 -- ── Builtins ────────────────────────────────────────────────────
 
 -- (a prelude function's copy, _S<n>_float, is float)
@@ -578,6 +606,7 @@ _builtin c n args = n ->
   "round" = _fx "round" (_arg c args 0)
   "abs" = _absCE (_arg c args 0)
   "toInt" = _toIntCE (_arg c args 0)
+  "setField" = _setMany c args [] 0
   "__sized_uint" = _sizedCE TU (_nth args 0) (_arg c args 1)
   "__sized_int" = _sizedCE TI (_nth args 0) (_arg c args 1)
   "bitAnd" = _bitCE "&" (_arg c args 0) (_arg c args 1)
