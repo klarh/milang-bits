@@ -300,6 +300,9 @@ _expect r = r ->
 _compile c ast = tag ast ->
   "Int" = RVal (_lit TLI ast.val)
   "Float" = RVal (_lit TLF ast.val)
+  -- (a constant made of UInt' 32 or Int' 32)
+  "SizedInt" = if (ast.width /= 32) (error "shader: integers in shader code are 32 bits: Int' 32 n or UInt' 32 n") \
+    (RVal (_lit (if ast.signed TI TU) ast.val))
   "Var" = _var c ast.name
   "Op" = RVal (_op c ast.op ast.left ast.right)
   "App" = _app c (_spineFn ast) (_spineArgs ast [])
