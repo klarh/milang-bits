@@ -2,4 +2,4 @@
 collatz n acc = if (n < 2) acc (collatz (if (n % 2 == 0) (n / 2) (3 * n + 1)) (acc + 1))
 
 main world = world.io.println (toString result)
-  result = fold (\acc i -> acc + collatz i 0) 0 (range 1 100001)
+  result = fold (\acc i -> acc + collatz i 0) 0 (range 1 (runtime 100001))

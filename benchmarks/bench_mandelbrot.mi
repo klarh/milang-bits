@@ -5,4 +5,4 @@ go zr zi i maxi cx cy = if (i >= maxi) maxi (if (zr * zr + zi * zi > 4.0) i (go 
 
 scan cx cy total px py rows cols maxi dx dy = if (py >= rows) total (if (px >= cols) (scan (0.0 - 2.0) (cy + dy) total 0 (py + 1) rows cols maxi dx dy) (scan (cx + dx) cy (total + go 0.0 0.0 0 maxi cx cy) (px + 1) py rows cols maxi dx dy))
 
-main world = world.io.println (toString (scan (0.0 - 2.0) (0.0 - 1.5) 0 0 0 200 200 100 0.015 0.015))
+main world = world.io.println (toString (scan (0.0 - 2.0) (0.0 - 1.5) 0 0 0 (runtime 200) (runtime 200) (runtime 100) 0.015 0.015))

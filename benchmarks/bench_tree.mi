@@ -22,4 +22,4 @@ buildTree n s t = if (n <= 0) t \
   (buildTree (n - 1) (treeRng s) (bstInsert t (s % 100000)))
 
 main world = world.io.println (toString \
-  (sumTree (buildTree 10000 42 Nothing)))
+  (sumTree (buildTree (runtime 10000) 42 Nothing)))

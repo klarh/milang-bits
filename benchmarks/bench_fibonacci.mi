@@ -3,6 +3,6 @@
 
 fib n = if (n < 2) n (fib (n - 1) + fib (n - 2))
 
--- world.argv prevents the compiler from evaluating fib at compile time
+-- (runtime: the program computes fib 35 when it runs, not the compiler)
 main world = world.io.println (toString \
-  (fib (35 + fold (\a x -> a) 0 world.argv)))
+  (fib (runtime 35)))

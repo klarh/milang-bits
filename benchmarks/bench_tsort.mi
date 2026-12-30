@@ -27,4 +27,4 @@ flatten t acc = if (t.tag == "L") acc \
 tsort xs = flatten (build xs) []
 
 main world = world.io.println (toString \
-  (fold (\a x -> a + x) 0 (tsort (genData 5000 42 []))))
+  (fold (\a x -> a + x) 0 (tsort (genData (runtime 5000) 42 []))))

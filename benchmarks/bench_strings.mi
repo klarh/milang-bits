@@ -9,6 +9,6 @@ buildStr n acc = if (n <= 0) acc \
 strReverse s = join "" (reverse (map (\i -> slice s i (i + 1)) (range 0 (len s))))
 
 main world =
-  str = buildStr 1000 ""
+  str = buildStr (runtime 1000) ""
   rev = strReverse str
   world.io.println (toString (len str + len rev + occurrences "a" str + occurrences "a" rev))

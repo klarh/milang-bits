@@ -40,4 +40,4 @@ msort xs = if (empty xs) xs \
 msortSplit p = merge (msort p.fst) (msort p.snd)
 
 main world = world.io.println (toString \
-  (fold (\a x -> a + x) 0 (msort (genData 5000 42 []))))
+  (fold (\a x -> a + x) 0 (msort (genData (runtime 5000) 42 []))))

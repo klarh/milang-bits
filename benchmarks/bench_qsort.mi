@@ -22,4 +22,4 @@ qsortParts p parts = \
   concat (qsort parts.lo) (concat [p] (qsort parts.hi))
 
 main world = world.io.println (toString \
-  (fold (\a x -> a + x) 0 (qsort (genData 5000 42 []))))
+  (fold (\a x -> a + x) 0 (qsort (genData (runtime 5000) 42 []))))

@@ -5,4 +5,4 @@ check n d = if (d * d > n) 1 (if (n % d == 0) 0 (check n (d + 1)))
 
 countPrimes n = fold (\acc i -> acc + isPrime i) 0 (range 2 (n + 1))
 
-main world = world.io.println (toString (countPrimes 100000))
+main world = world.io.println (toString (countPrimes (runtime 100000)))
