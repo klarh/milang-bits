@@ -32,14 +32,14 @@ inp = sh.struct "In" [sh.field "a" (sh.vec 3), sh.field "b" (sh.vec 3), sh.field
 
 shading p =
   n = sh.normalize p.a
-  k = sh.clamp (sh.dot n p.b) 0.0 1.0
+  k = sh.clamp 0.0 1.0 (sh.dot n p.b)
   c = sh.mix p.a p.b (sh.smoothstep 0.0 1.0 p.s)
   e = sh.cross p.a p.b + sh.reflected p.a n + sh.refract p.a n 0.5 + sh.faceForward n p.a p.b
   w = sh.min (sh.max c 0.25) (sh.fract (sh.step 0.5 p.b))
   q = sh.fma p.s 2.0 (sh.inverseSqrt (sh.length p.a + sh.distance p.a p.b))
   d = sh.determinant (sh.transpose p.m) + sh.saturate (float (sh.sign p.i))
   sel = sh.select (p.s > 0.5) w (e * k)
-  (x = sel.x + q + d; y = sh.select (p.i > 2) 1.0 0.0; z = float (sh.clamp p.i 0 4) + float (sh.min p.u (UInt' 32 3)))
+  (x = sel.x + q + d; y = sh.select (p.i > 2) 1.0 0.0; z = float (sh.clamp 0 4 p.i) + float (sh.min p.u (UInt' 32 3)))
 bits p =
   a = sh.countOneBits p.u + sh.reverseBits p.u + sh.firstLeadingBit p.u + sh.firstTrailingBit p.u
   b = sh.countOneBits p.i + sh.reverseBits p.i + sh.firstLeadingBit p.i + sh.firstTrailingBit p.i
@@ -67,7 +67,7 @@ looked q = sh.table dirs (q.i % 3) * sh.table weights (q.i % 4) + (x = sh.table 
 
 main world =
   -- on the CPU
-  check "min/max/clamp of vectors and numbers" (t.eq [sh.min (v3 1.0 5.0 2.0) 3.0, sh.clamp (v3 (0.0 - 1.0) 0.5 2.0) 0.0 1.0] [v3 1.0 3.0 2.0, v3 0.0 0.5 1.0]) world
+  check "min/max/clamp of vectors and numbers" (t.eq [sh.min (v3 1.0 5.0 2.0) 3.0, sh.clamp 0.0 1.0 (v3 (0.0 - 1.0) 0.5 2.0)] [v3 1.0 3.0 2.0, v3 0.0 0.5 1.0]) world
   check "min of integers" (t.eq (sh.min 3 2) 2) world
   check "mix, step, smoothstep, fract, sign" (t.eq [sh.mix 1.0 3.0 0.25, sh.step 0.5 0.7, sh.smoothstep 0.0 2.0 1.0, sh.fract (0.0 - 0.25), sh.sign (0.0 - 2.0)] [1.5, 1.0, 0.5, 0.75, 0.0 - 1.0]) world
   check "dot, cross, length, normalize, reflect" (t.eq [sh.dot (v3 1.0 2.0 3.0) (v3 1.0 1.0 1.0), sh.length (v3 3.0 4.0 0.0)] [6.0, 5.0]) world

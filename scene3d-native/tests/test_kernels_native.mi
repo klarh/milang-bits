@@ -53,7 +53,7 @@ app io world =
   _ = scene.buffer world "s" "top" sh.u32 [0]
   _ = scene.run world "s" (scene.accumulate "max" [] biggest) (from = (); out = "top"; n = 500)
   check "accumulate max of u32s" (readBack world "top") [100] io
-  _ = scene.run world "s" (scene.bin [] binned 4) (from = (); out = "slots"; counts = "counts"; n = 10; cells = 3)
+  _ = scene.run world "s" (scene.bin 4 [] binned) (from = (); out = "slots"; counts = "counts"; n = 10; cells = 3)
   check "bin: counts" (readBack world "counts") [3 + 1, 3, 3] io
   sl = readBack world "slots"
   check "bin: slots" [_l.sort (_l.take 4 sl), _l.sort (_l.take 3 (_l.drop 4 sl)), _l.sort (_l.take 3 (_l.drop 8 sl))] [[0, 3, 6, 9], [1, 4, 7], [2, 5, 8]] io

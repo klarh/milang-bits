@@ -39,7 +39,7 @@ _smooth lo hi x =
 
 mgGpu_min = runtime (\a b -> _map2 _min a b)
 mgGpu_max = runtime (\a b -> _map2 _max a b)
-mgGpu_clamp = runtime (\x lo hi -> _map3 _clamp x lo hi)
+mgGpu_clamp = runtime (\lo hi x -> _map3 _clamp x lo hi)
 mgGpu_saturate = runtime (\x -> _map1 (\v -> _clamp (_fl v) 0.0 1.0) x)
 mgGpu_sign = runtime (\x -> _map1 _sign x)
 mgGpu_fract = runtime (\x -> _map1 _fract x)

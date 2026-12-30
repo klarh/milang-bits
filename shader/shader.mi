@@ -54,8 +54,8 @@ ops = import "ops.mi"
 
 -- | The GPU's built-in functions (gpu.mi): in shader code its own, on the
 -- CPU the same computed. Of numbers and vectors (a number given with
--- vectors: a vector of it), component by component: min max clamp
--- saturate sign fract step (edge x) smoothstep (lo hi x) mix (a b t) fma
+-- vectors: a vector of it), component by component: min max clamp (lo
+-- hi x: its bounds first, so clamp 0.0 1.0 is a function) saturate sign fract step (edge x) smoothstep (lo hi x) mix (a b t) fma
 -- inverseSqrt; select c a b (a if c, else b: without a branch); of
 -- vectors: dot cross length distance normalize reflected (reflect) refract
 -- faceForward; of matrices: transpose determinant; of integers (i32,
@@ -799,7 +799,7 @@ _gpuArgs c name args = if (len args /= _gpuArity name) \
 _gpuCall p name xs = name ->
   "min" = _cw xs 0 (\lang -> _fn "min")
   "max" = _cw xs 0 (\lang -> _fn "max")
-  "clamp" = _cw xs 0 (\lang -> _fn "clamp")
+  "clamp" = _cw [_nth xs 2, _nth xs 0, _nth xs 1] 0 (\lang -> _fn "clamp")
   "toIvec" = _toVec "i" (_nth xs 0)
   "toUvec" = _toVec "u" (_nth xs 0)
   "toVecf" = _toVec "f" (_nth xs 0)

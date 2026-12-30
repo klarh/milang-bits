@@ -374,7 +374,7 @@ _reduceWith ins c cn cc = if (shader.typeName "wgsl" cn.result /= "i32") (error 
 --                             "min", "max", "and", "or" or "xor"), out a
 --                             buffer of i32s or u32s made beforehand
 --                             (scene.clear zeroes one)
---   scene.bin ins key cap     elements in bins (cells): key i b is
+--   scene.bin cap ins key     elements in bins (cells): key i b is
 --                             element i's bin (an i32; outside the bins:
 --                             none). Run with (from; out; counts; n;
 --                             cells): counts (i32s, one a bin) how many
@@ -417,9 +417,9 @@ _firstOf xs = xs ->
 _atWith kind op ins c at val = if (shader.typeName "wgsl" at /= "i32") (error "scene: a scatter's at is an i32") \
   (if (kind == "accumulate" && not (any (\n -> n == shader.typeName "wgsl" val) ["i32", "u32"])) (error "scene.accumulate: its val is an i32 or u32") \
    ((_kernelOf ins c) <- (kind = kind; op = op; out = _layout val; outTy = shader.typeName "wgsl" val)))
--- | A kernel putting elements in bins: key i b, element i's (an i32), cap
--- a bin
-bin ins key cap = _binOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key) cap
+-- | A kernel putting elements in bins: cap a bin, key i b element i's (an
+-- i32)
+bin cap ins key = _binOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key) cap
 _binOf ins c cap = if (shader.typeName "wgsl" c.result /= "i32") (error "scene.bin: its key is an i32 (a bin)") \
   ((_kernelOf ins c) <- (kind = "bin"; cap = cap; out = _layout shader.i32; outTy = "i32"))
 -- | A kernel of sums so far: out[i] the sum of f k b for k below i
