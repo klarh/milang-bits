@@ -104,7 +104,7 @@ _extrasOf it = getField it "vert" ->
 _shadeOf extras c = if (tag c.result /= "TV" || c.result.n < 3) (error "scene: a shaded item's function gives a colour: r g b, or r g b a") \
   (wgsl = c.wgsl; glsl = c.glsl; n = c.result.n; extras = map (\e -> e.id) extras; uniforms = _uniformsOf c)
 _uniformsOf c = map (\u -> (name = u.id; ty = _uniformTy u.ty; val = u.val)) c.uniforms
-_uniformTy t = if (tag t == "TM" && t.n /= 4) (error "scene: a matrix from outside is a mat4") (shader.typeName "glsl" t)
+_uniformTy t = shader.typeName "glsl" t
 
 -- | A colour (r g b) lit at s as an unshaded item is: the ambient light,
 -- and the light where the surface faces it
@@ -177,8 +177,10 @@ _stdOut f = if (_stdTyOk f) (name = f.name; id = shader.safe f.name; std = 1; t 
   (error ("scene: a vertex function's " + f.name + " is " + (if (f.name == "color") "r g b a" "x y z")))
 _stdTyOk f = tag f.ty == "TV" && f.ty.n == (if (f.name == "color") 4 3)
 _extraOut f = if (any (\n -> n == f.name) ["eye", "lightDir", "lightColor", "ambient"]) (error ("scene: a vertex function cannot give " + f.name + ": the surface has it")) \
-  (if (not (any (\t -> t == tag f.ty) ["TF", "TI", "TV"])) (error ("scene: a vertex function's " + f.name + " is a number or a vector")) \
-   (name = f.name; id = shader.safe f.name; std = 0; t = f.ty; wgsl = shader.typeName "wgsl" f.ty; glsl = shader.typeName "glsl" f.ty; flat = tag f.ty == "TI"))
+  (if (not (any (\t -> t == tag f.ty) ["TF", "TI", "TU", "TV"])) (error ("scene: a vertex function's " + f.name + " is a number or a vector")) \
+   (name = f.name; id = shader.safe f.name; std = 0; t = f.ty; wgsl = shader.typeName "wgsl" f.ty; glsl = shader.typeName "glsl" f.ty; flat = _isIntTy f.ty))
+-- (integers, and vectors of them, are not interpolated: the first vertex's)
+_isIntTy t = tag t == "TI" || tag t == "TU" || (tag t == "TV" && default "f" (getField t "e") /= "f")
 
 -- ── Instances ───────────────────────────────────────────────────
 
@@ -334,9 +336,11 @@ _reduceMain outTy ins = "var<workgroup> mg_part: array<" + outTy + ", 64>;\n" \
 _layout t = t ->
   TF = (k = "f"; n = 1; fields = [])
   TI = (k = "i"; n = 1; fields = [])
-  TV = (k = "v"; n = t.n; fields = [])
+  TU = (k = "u"; n = 1; fields = [])
+  TV = (k = "v"; n = t.n; e = default "f" (getField t "e"); fields = [])
   TM = (k = "m"; n = t.n; fields = [])
   TS = (k = "s"; n = 0; fields = map (\f -> (name = f.name; l = _layout f.ty)) t.fields)
+  TB = error "scene: a buffer cannot hold bools (WGSL's storage has none): an i32 or u32, 0 or 1"
   _ = error "scene: a buffer holds numbers, vectors, matrices and records of them"
 
 -- ── Drawing ─────────────────────────────────────────────────────

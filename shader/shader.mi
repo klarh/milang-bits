@@ -103,6 +103,13 @@ unpack4x8snorm = _g.mgGpu_unpack4x8snorm
 unpack2x16unorm = _g.mgGpu_unpack2x16unorm
 unpack2x16snorm = _g.mgGpu_unpack2x16snorm
 unpack2x16float = _g.mgGpu_unpack2x16float
+-- | A vector as one of i32s, u32s or floats (toward zero, wrapping)
+toIvec = _g.mgGpu_toIvec
+toUvec = _g.mgGpu_toUvec
+toVecf = _g.mgGpu_toVecf
+-- | Element i of the list xs (known when compiling: numbers or vectors):
+-- in shader code a constant array, read at i (an integer)
+table = _g.mgGpu_table
 
 _p = import "prelude"
 _l = import "std/list"
@@ -117,6 +124,19 @@ i32 = TI
 u32 = TU
 bool = TB
 vec n = if (n >= 2 && n <= 4) (TV n) (error "shader: a vector has 2 to 4 components")
+-- | A vector of i32s (ivec n), of u32s (uvec n): made with toIvec,
+-- toUvec, or read (buffers, a function's parameters)
+ivec n = _vecE (vec n).n "i"
+uvec n = _vecE (vec n).n "u"
+-- (a vector of n: of floats (e "f"), i32s ("i") or u32s ("u"))
+_vecE n e = if (e == "f") (TV n) ((TV n) <- (e = e))
+_elemOf t = default "f" (getField t "e")
+_elemTy t = t ->
+  TV = _elemTyOf (_elemOf t)
+  _ = t
+_elemTyOf e = if (e == "i") TI (if (e == "u") TU TF)
+_elemKey t = if (_same t TI) "i" (if (_same t TU) "u" "f")
+_isFloatVec t = _vecN t > 0 && _elemOf t == "f"
 -- | A square matrix, n x n (its columns vec n)
 mat n = if (n >= 2 && n <= 4) (TM n) (error "shader: a matrix has 2 to 4 columns")
 -- | Buffers a kernel reads, by name, each of elements of a type: fields
@@ -144,7 +164,7 @@ typeName lang t = t ->
   TI = if (lang == "glsl") "int" "i32"
   TU = if (lang == "glsl") "uint" "u32"
   TB = "bool"
-  TV = if (lang == "glsl") ("vec" + toString t.n) ("vec" + toString t.n + "f")
+  TV = if (lang == "glsl") (_glslPre (_elemOf t) + "vec" + toString t.n) ("vec" + toString t.n + _elemOf t)
   TM = if (lang == "glsl") ("mat" + toString t.n) ("mat" + toString t.n + "x" + toString t.n + "f")
   TS = t.name
   TBufs = error "shader: buffers are read, b.name i: they are not a value"
@@ -153,12 +173,13 @@ typeName lang t = t ->
   TJ = typeName lang t.inner
   _ = error "shader: a value of no type"
 
+_glslPre e = if (e == "f") "" e
 _key t = t ->
   TF = "f"
   TI = "i"
   TU = "u"
   TB = "b"
-  TV = "v" + toString t.n
+  TV = "v" + toString t.n + (if (_elemOf t == "f") "" (_elemOf t))
   TM = "m" + toString t.n
   TS = t.name
   TBufs = "bufs"
@@ -316,7 +337,8 @@ _fnText lang name params t o =
     (typeName lang t + " " + name + "(" + join ", " (map (\q -> typeName lang q.ty + " p" + toString q.i) ps) + ") {\n") \
     ("fn " + name + "(" + join ", " (map (\q -> "p" + toString q.i + ": " + typeName lang q.ty) ps) + ") -> " + typeName lang t + " {\n")
   sdecls + (if (sdecls == "") "" "\n") + head + body + "  return " + o.code + ";\n}\n"
-_structText lang s = if (lang == "glsl") \
+_structText lang s = if (tag s /= "TS") (s.text lang) (_structTextOf lang s)
+_structTextOf lang s = if (lang == "glsl") \
   ("struct " + s.name + " { " + join " " (map (\f -> typeName lang (_default f.ty) + " " + _member f.name + ";") s.fields) + " };") \
   ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + typeName lang (_default f.ty) + ",") s.fields) + " }")
 
@@ -548,27 +570,38 @@ _matArith op a b ma mb = if (op == "*") (_matMul a b ma mb) \
   (if ((op == "+" || op == "-") && ma > 0 && ma == mb) (_mm op (TM ma) a b) \
    (error ("shader: " + op + " of a " + _show a.ty + " and a " + _show b.ty)))
 _matMul a b ma mb = if (ma > 0 && mb > 0) (if (ma == mb) (_mm "*" (TM ma) a b) (error "shader: matrices of different sizes")) \
-  (if (ma > 0) (if (_vecN b.ty == ma) (_mm "*" (TV ma) a b) (if (_isScalar b.ty) (_mm "*" (TM ma) a b) (error ("shader: a mat" + toString ma + " times a " + _show b.ty)))) \
+  (if (ma > 0) (if (_vecN b.ty == ma && _isFloatVec b.ty) (_mm "*" (TV ma) a b) (if (_isScalar b.ty) (_mm "*" (TM ma) a b) (error ("shader: a mat" + toString ma + " times a " + _show b.ty)))) \
    (if (_isScalar a.ty) (_mm "*" (TM mb) a b) (error ("shader: a " + _show a.ty + " times a matrix (a matrix times a vector is m * v)"))))
 _mm op t a b = _ce t (\lang tt -> _bin lang op a (_sideM a.ty) b (_sideM b.ty))
 _sideM t = if (_isScalar t) TF t
 _arithOf op a b na nb = if (na == 0 && nb == 0) (_scalarArith op a b (_join a.ty b.ty)) \
-  (if (op == "%") (error "shader: % of vectors") \
-   (if (na > 0 && nb > 0 && na /= nb) (error "shader: vectors of different sizes") (_vecArith op a b (if (na > 0) na nb))))
+  (if (na > 0 && nb > 0 && na /= nb) (error "shader: vectors of different sizes") (_vecArith op a b (if (na > 0) na nb)))
 _scalarArith op a b t = if (not (_isScalar t)) (error ("shader: " + op + " of a " + _show t)) \
   (if (op == "%" && _isFloaty t) (error "shader: % of floats") (_ce t (\lang tt -> _bin lang op a tt b tt)))
-_vecArith op a b n = _ce (TV n) (\lang tt -> _bin lang op a (_sideTy a n) b (_sideTy b n))
-_sideTy ce n = if (_vecN ce.ty > 0) (TV n) TF
+_vecArith op a b n = _vecArithE op a b n (_vecElem [a, b])
+_vecArithE op a b n e = if (op == "%" && e == "f") (error "shader: % of vectors of floats") \
+  (_ce (_vecE n e) (\lang tt -> _bin lang op a (_sideTy a n e) b (_sideTy b n e)))
+_sideTy ce n e = if (_vecN ce.ty > 0) (_vecE n e) (_elemTyOf e)
+-- (the kind of the vectors' elements: of their vectors', all one; a
+-- number with integer vectors an integer of theirs)
+_vecElem xs = _vecElemOf (_uniq0 (map (\x -> _elemOf x.ty) (filter (\x -> _vecN x.ty > 0) xs))) xs
+_uniq0 es = fold (\acc e -> if (_p.any (\k -> k == e) acc) acc (concat acc [e])) [] es
+_vecElemOf es xs = if (len es > 1) (error "shader: vectors of floats, i32s and u32s meet (toIvec, toUvec, toVecf convert)") \
+  (_vecElemChk (default "f" (_l.at es 0)) xs)
+_vecElemChk e xs = if (e /= "f" && _p.any (\x -> _vecN x.ty == 0 && not (_same (_join x.ty (_elemTyOf e)) (_elemTyOf e))) xs) \
+  (error ("shader: a vector of " + (if (e == "i") "i32s" "u32s") + " meets a number of another type")) e
 _powCE a b = _ce TF (\lang tt -> _callOf "pow" [_genF lang a TF, _genF lang b TF])
 -- (a value at type t: an i32 where an f32 is needed converted)
-_genF lang ce t = if ((_same ce.ty TI || _same ce.ty TU) && _same t TF) (_convF lang (_gen ce lang ce.ty)) (_gen ce lang t)
+_genF lang ce t = if ((_same ce.ty TI || _same ce.ty TU) && _same t TF) (_convF lang (_gen ce lang ce.ty)) \
+  (if (_vecN ce.ty > 0 && _vecN t == _vecN ce.ty && not (_same ce.ty t)) (_vecConv lang t (_gen ce lang ce.ty)) (_gen ce lang t))
+_vecConv lang t o = o <- (code = typeName lang t + "(" + o.code + ")")
 _convF lang o = o <- (code = (if (lang == "glsl") "float(" "f32(") + o.code + ")")
 _callOf name outs = _then (_alls outs) (_pure (name + "(" + join ", " (map (\o -> o.code) outs) + ")"))
 
 -- ── Records ─────────────────────────────────────────────────────
 
 _access ce f = ce.ty ->
-  TV = _swizzle ce f ce.ty.n
+  TV = _swizzle ce f ce.ty.n (_elemTy ce.ty)
   TM = _column ce f ce.ty.n
   TS = _fieldAccess ce f ce.ty
   _ = error ("shader: ." + f + " of a " + _show ce.ty)
@@ -580,8 +613,8 @@ _colOf f = f ->
   "c2" = 2
   "c3" = 3
   _ = 0 - 1
-_swizzle ce f n = if (_comp f < 0 || _comp f >= n) (error ("shader: a vec" + toString n + " has no " + f)) \
-  (_ce TF (\lang tt -> _sel (_gen ce lang ce.ty) ("." + f)))
+_swizzle ce f n et = if (_comp f < 0 || _comp f >= n) (error ("shader: a vec" + toString n + " has no " + f)) \
+  (_ce et (\lang tt -> _sel (_gen ce lang ce.ty) ("." + f)))
 _comp f = f ->
   "x" = 0
   "y" = 1
@@ -630,13 +663,14 @@ _setFields r sets = r.ty ->
   TS = _checkSets sets (\f -> _has1 (_fieldTy r.ty.fields f)) r.ty \
     (_ce r.ty (\lang tt -> _typed r.ty (_callOf r.ty.name (map (\fl -> _setField1 lang r fl (_setTo sets fl.name)) r.ty.fields))))
   TV = _checkSets sets (\f -> _comp f >= 0 && _comp f < r.ty.n) r.ty \
-    (_vecRec (map (\i -> _setComp r i (_setAt sets i)) (range 0 r.ty.n)))
+    (_vecMade r.ty (map (\i -> _setComp r i (_setAt sets i)) (range 0 r.ty.n)))
   _ = error ("shader: r <- (..) of a " + _show r.ty + ": of a struct or a vector")
 _setField1 lang r fl m = m ->
   Just {val = v} = _genF lang v fl.ty
   _ = _gen (_fieldAccess r fl.name r.ty) lang fl.ty
 _setComp r i m = _setComp2 r (_nth ["x", "y", "z", "w"] i) m
-_setComp2 r nm m = (name = nm; ce = default (_swizzle r nm r.ty.n) m)
+_setComp2 r nm m = (name = nm; ce = default (_swizzle r nm r.ty.n (_elemTy r.ty)) m)
+_vecMade t fs = _ce t (\lang tt -> _callOf (typeName lang t) (map (\f -> _genF lang f.ce (_elemTy t)) fs))
 
 -- ── Builtins ────────────────────────────────────────────────────
 
@@ -685,7 +719,7 @@ _m1 name x = name ->
 _fx name x = _fxWith x (\a -> name + "(" + a + ")")
 _fxWith x f = _ce (_floatTy x.ty) (\lang tt -> _fxo (_genF lang x (_floatTy x.ty)) f)
 _fxo o f = o <- (code = f o.code)
-_floatTy t = if (_vecN t > 0) t TF
+_floatTy t = if (_vecN t > 0) (TV t.n) TF
 _math2 i a b = _m2 (default "?" (_l.at ["atan2", "hypot", "fmod2", "fpow"] i)) a b
 _m2 name a b = if (name == "?") (error "shader: a math function not known in shader code") \
   (_ce TF (\lang tt -> _f2 lang name (_genF lang a TF) (_genF lang b TF)))
@@ -733,7 +767,7 @@ _gpuNames = ["min", "max", "clamp", "saturate", "sign", "fract", "step", "smooth
   , "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
   , "countOneBits", "reverseBits", "firstLeadingBit", "firstTrailingBit", "bitcastU32", "bitcastI32", "bitcastF32" \
   , "pack4x8unorm", "pack4x8snorm", "pack2x16unorm", "pack2x16snorm", "pack2x16float" \
-  , "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
+  , "table", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
 
 _gpuArity name = name ->
   "min" = 2
@@ -750,8 +784,10 @@ _gpuArity name = name ->
   "reflected" = 2
   "refract" = 3
   "faceForward" = 3
+  "table" = 2
   _ = 1
-_gpu c name args = if (len args /= _gpuArity name) \
+_gpu c name args = if (name == "table") (_tableCE c args) (_gpuArgs c name args)
+_gpuArgs c name args = if (len args /= _gpuArity name) \
   (error ("shader: " + name + " takes " + toString (_gpuArity name) + " values (all of them, where it is called)")) \
   (_gpuCall ("g" + c.p) name (map (\i -> _arg c args i) (range 0 (len args))))
 
@@ -759,6 +795,9 @@ _gpuCall p name xs = name ->
   "min" = _cw xs 0 (\lang -> _fn "min")
   "max" = _cw xs 0 (\lang -> _fn "max")
   "clamp" = _cw xs 0 (\lang -> _fn "clamp")
+  "toIvec" = _toVec "i" (_nth xs 0)
+  "toUvec" = _toVec "u" (_nth xs 0)
+  "toVecf" = _toVec "f" (_nth xs 0)
   "sign" = if (_same (_default (_nth xs 0).ty) TU) (error "shader: sign of a u32") (_cw xs 0 (\lang -> _fn "sign"))
   "saturate" = _cw xs 1 (\lang -> if (lang == "glsl") (\cs -> "clamp(" + _nth cs 0 + ", 0.0, 1.0)") (_fn "saturate"))
   "fract" = _cw xs 1 (\lang -> _fn "fract")
@@ -797,6 +836,55 @@ _gpuCall p name xs = name ->
   "unpack2x16float" = _unpack p name 2 (_nth xs 0)
   _ = error ("shader: (internal) no built-in " + name)
 
+-- (a vector as one of floats, i32s or u32s: toward zero, wrapping)
+_toVec e x = if (_vecN x.ty == 0) (error "shader: toIvec, toUvec and toVecf convert vectors (int, uint and float, numbers)") \
+  (_ce (_vecE x.ty.n e) (\lang tt -> _vecConv lang (_vecE x.ty.n e) (_gen x lang x.ty)))
+
+-- (table xs i: xs a list known when compiling, a constant array (in
+-- WGSL a private one) declared once, read at i)
+_tableCE c args = if (len args /= 2) (error "shader: table takes a list and an index") \
+  (_tableOf ("mgt" + safe c.up + "g" + c.p) (_tableItems c (_nth args 0)) (_arg c args 1))
+_tableItems c ast = if (tag ast == "List") (map (\it -> _constItem c it) ast.items) \
+  (if (_isConsAst ast) (map (\it -> _constItem c it) (_consItems ast)) (_tableOuter c ast))
+-- (a list known when compiling, as the reducer leaves it: Cons and Nil)
+_isConsAst a = tag a == "Rec" && (a.tag == "Cons" || a.tag == "Nil")
+_consItems a = if (a.tag == "Nil") [] (Cons (_recVal a "head") (_consItems (_recVal a "tail")))
+_recVal a n = (filter (\f -> f.name == n) a.fields) ->
+  [f, ...rest] = f.val
+  _ = error "shader: (internal) a list's cell without its parts"
+_tableOuter c ast = (_outerList c ast) ->
+  Just {val = xs} = if (typeOf xs /= "List") (error "shader: table reads a list") (map _valueCE xs)
+  _ = error "shader: table's list is known when compiling: a list written, or one from outside"
+_outerList c ast = if (tag ast == "Var") (if (_has1 (_lookup c.env ast.name)) Nothing (getField c.outer ast.name)) \
+  (if (tag ast == "Access") ((_outerAt c ast) ->
+    Just {val = o} = Just o.v
+    _ = Nothing) Nothing)
+_constItem c it = if (_isConstAst it) (_value c it) (error "shader: table's elements are numbers or vectors known when compiling")
+_isConstAst a = tag a ->
+  "Int" = 1
+  "Float" = 1
+  "SizedInt" = 1
+  "Rec" = _p.all (\f -> _isConstAst f.val) a.fields
+  "Op" = _isConstAst a.left && _isConstAst a.right
+  _ = 0
+-- (a value from outside as code: a number, or a vector of them)
+_valueCE v = typeOf v ->
+  "Float" = _lit TLF v
+  "Int" = _lit TLI v
+  "Record" = if (_isVecValue v) (_vecRec (map (\f -> (name = f; ce = _valueCE (_fieldOr v f))) (fieldNames v))) \
+    (error "shader: table's elements are numbers or vectors")
+  _ = error ("shader: table's elements are numbers or vectors, not a " + typeOf v)
+_tableOf name items i = if (len items == 0) (error "shader: table of an empty list") \
+  (if (not (_isInt (_default i.ty)) && not (_same i.ty TLI)) (error ("shader: table's index is an integer, not a " + _show i.ty)) \
+   (_tableAt name (_default (fold (\acc x -> _join acc x.ty) TNone items)) items i))
+_tableAt name t items i = _ce t (\lang tt -> _then (_gen i lang (_default i.ty)) \
+  (_out [] (name + "[" + (_gen i lang (_default i.ty)).code + "]") [(name = name; text = \l -> _tableText l name t items)] []))
+_tableText lang name t items =
+  n = toString (len items)
+  vals = join ", " (map (\x -> (_genF lang x t).code) items)
+  if (lang == "glsl") ("const " + typeName lang t + " " + name + "[" + n + "] = " + typeName lang t + "[" + n + "](" + vals + ");") \
+    ("var<private> " + name + ": array<" + typeName lang t + ", " + n + "> = array<" + typeName lang t + ", " + n + ">(" + vals + ");")
+
 -- (a call's text, of its arguments' code)
 _fn name = \cs -> name + "(" + join ", " cs + ")"
 _textOf f outs = _then (_alls outs) (_pure (f (map (\o -> o.code) outs)))
@@ -807,11 +895,11 @@ _vwJoin a b = if (b == 0) a (if (a == 0 || a == b) b (error "shader: vectors of 
 -- (component by component: a vector if any is (floats), else the numbers'
 -- type (a float, fl: of floats only))
 _cw xs fl text = _cwOf xs (_cwTy xs fl) text
-_cwTy xs fl = if (_vw xs > 0) (TV (_vw xs)) (if fl TF (_default (fold (\acc x -> _join acc (_scalarArg x).ty) TNone xs)))
+_cwTy xs fl = if (_vw xs > 0) (_vecE (_vw xs) (if fl "f" (_vecElem xs))) (if fl TF (_default (fold (\acc x -> _join acc (_scalarArg x).ty) TNone xs)))
 _cwOf xs t text = _ce t (\lang tt -> _textOf (text lang) (map (\x -> _cwArg lang t x) xs))
 _scalarArg x = if (_isScalar x.ty) x (error ("shader: a number or a vector where a " + _show x.ty + " is given"))
 -- (a value at type t: a number given where a vector is, the vector of it)
-_cwArg lang t x = if (_vecN t > 0 && _vecN x.ty == 0) (_splat lang t (_genF lang (_scalarArg x) TF)) (_genF lang x t)
+_cwArg lang t x = if (_vecN t > 0 && _vecN x.ty == 0) (_splat lang t (_genF lang (_scalarArg x) (_elemTy t))) (_genF lang x t)
 _splat lang t o = o <- (code = typeName lang t + "(" + o.code + ")")
 
 -- (select: without a branch, of numbers or vectors; of bools too)
@@ -821,7 +909,7 @@ _selectOf c a b t = _ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") ("(" 
 _selArg lang t x = if (_same t TB) (_gen x lang TB) (_cwArg lang t x)
 
 -- (of vectors, all of one size)
-_vecArgs xs = if (_p.all (\x -> _vecN x.ty > 0) xs) xs (error "shader: a function of vectors given a number")
+_vecArgs xs = if (_p.all (\x -> _isFloatVec x.ty) xs) xs (error "shader: a function of vectors (of floats) given a number or a vector of integers (toVecf converts)")
 _vfn name xs t = _vfnL (\lang -> name) xs t
 _vfnL name xs t = _ce t (\lang tt -> _textOf (_fn (name lang)) (map (\x -> _gen x lang x.ty) (_vecArgs xs)))
 -- (length, distance: of vectors or numbers, a float)
@@ -954,7 +1042,7 @@ _matchField st code f rest ft = ft ->
   Nothing = MNever
 _matchComps st code fs = fs ->
   [] = MOk [] []
-  [f, ...rest] = if (_comp f.name < 0 || _comp f.name >= st.n) MNever (_both (_match TF ("(" + code + ")." + f.name) f.pat) (_matchComps st code rest))
+  [f, ...rest] = if (_comp f.name < 0 || _comp f.name >= st.n) MNever (_both (_match (_elemTy st) ("(" + code + ")." + f.name) f.pat) (_matchComps st code rest))
 _both a b = a ->
   MOk = _both2 a b
   _ = MNever

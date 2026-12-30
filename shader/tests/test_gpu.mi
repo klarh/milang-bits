@@ -51,6 +51,20 @@ packs p =
   b = sh.unpack2x16unorm p.u + sh.unpack2x16snorm p.i + sh.unpack2x16float p.u
   a + (x = b.x; y = b.y; z = 0.0; w = 0.0)
 
+-- (vectors of integers)
+ivIn = sh.struct "IV" [sh.field "c" (sh.ivec 3), sh.field "u" (sh.uvec 2), sh.field "p" (sh.vec 3)]
+cells q =
+  k = q.c * 2 + sh.toIvec q.p
+  w = sh.max (k % 4) 1
+  s = q.u + UInt' 32 1
+  r = w <- (y = 7)
+  (x = float (r.x + r.y); y = float s.y; z = (sh.toVecf k).z + sh.dot (sh.toVecf r) q.p)
+
+-- (tables: a list written, and one from outside)
+weights = [0.5, 0.25, 0.125, 2.0]
+dirs = [(x = 1.0; y = 0.0; z = 0.0), (x = 0.0; y = 1.0; z = 0.0), (x = 0.0; y = 0.0; z = 0.0 - 1.0)]
+looked q = sh.table dirs (q.i % 3) * sh.table weights (q.i % 4) + (x = sh.table [1.0, 3.0] 1; y = 0.0; z = 0.0)
+
 main world =
   -- on the CPU
   check "min/max/clamp of vectors and numbers" (t.eq [sh.min (v3 1.0 5.0 2.0) 3.0, sh.clamp (v3 (0.0 - 1.0) 0.5 2.0) 0.0 1.0] [v3 1.0 3.0 2.0, v3 0.0 0.5 1.0]) world
@@ -62,8 +76,9 @@ main world =
   m3 = (c0 = v3 2.0 0.0 1.0; c1 = v3 0.0 3.0 0.0; c2 = v3 4.0 0.0 5.0)
   check "determinant, transpose" (t.eq [sh.determinant m3, (sh.transpose m3).c0.z] [18.0, 4.0]) world
   check "select" (t.eq [sh.select 1 2.0 3.0, sh.select 0 2.0 3.0] [2.0, 3.0]) world
-  check "bits of a u32" (t.eq [sh.countOneBits 255, sh.reverseBits 1, sh.firstLeadingBit 256, sh.firstTrailingBit 12, sh.firstTrailingBit 0] [8, 2147483648, 8, 2, 4294967295]) world
-  check "bits of an i32" (t.eq [sh.countOneBits (0 - 1), sh.firstLeadingBit (0 - 1), sh.firstLeadingBit (0 - 256)] [32, 0 - 1, 7]) world
+  u x = UInt' 32 x
+  check "bits of a u32" (t.eq [sh.countOneBits (u 255), sh.reverseBits (u 1), sh.firstLeadingBit (u 256), sh.firstTrailingBit (u 12), sh.firstTrailingBit (u 0), sh.firstLeadingBit (u 0)] [8, 2147483648, 8, 2, 4294967295, 4294967295]) world
+  check "bits of an i32" (t.eq [sh.countOneBits (0 - 1), sh.firstLeadingBit (0 - 1), sh.firstLeadingBit (0 - 256), sh.reverseBits 1, sh.firstLeadingBit 0, sh.firstTrailingBit 0] [32, 0 - 1, 7, 0 - 2147483648, 0 - 1, 0 - 1]) world
   check "f32 bits" (t.eq [sh.bitcastU32 1.0, sh.bitcastU32 (0.0 - 2.0), sh.bitcastU32 0.1, sh.bitcastU32 1.0e-40] [1065353216, 3221225472, 1036831949, 71362]) world
   check "f32 bits back" (t.ok (sh.bitcastF32 1065353216 == 1.0 && near (sh.bitcastF32 1036831949) 0.1 && sh.bitcastF32 (sh.bitcastU32 0.375) == 0.375)) world
   check "pack" (t.eq [sh.pack4x8unorm (x = 1.0; y = 0.0; z = 0.5; w = 1.0), sh.pack2x16float (x = 1.0; y = 0.0 - 2.0), sh.pack4x8snorm (x = 0.0 - 1.0; y = 1.0; z = 0.0; w = 0.0)] [4286578943, 3221240832, 32641]) world
@@ -82,3 +97,12 @@ main world =
   cp = sh.compile "packs" [inp] packs
   check "packing" (t.ok (has cp.wgsl "pack4x8snorm(" && has cp.wgsl "unpack2x16float(" && has cp.glsl "packHalf2x16(")) world
   ok "packing" cp world
+  check "vectors of integers on the CPU" (t.eq (sh.toIvec (x = 1.7; y = 0.0 - 2.5)) (x = 1; y = 0 - 2)) world
+  ci = sh.compile "cells" [ivIn] cells
+  check "vectors of integers" (t.ok (has ci.wgsl "vec3i(" && has ci.wgsl "% vec3i(4)" || has ci.wgsl "% 4")) world
+  check "vectors of integers: kept, converted" (t.ok (has ci.wgsl "max(" && has ci.wgsl "vec3f(" && has ci.glsl "ivec3(" && has ci.glsl "uvec2")) world
+  ok "vectors of integers" ci world
+  check "table on the CPU" (t.eq (looked (i = 4)) (x = 3.0; y = 0.5; z = 0.0)) world
+  ct = sh.compile "looked" [inp] looked
+  check "table: constant arrays" (t.ok (has ct.wgsl "var<private> mgt" && has ct.wgsl "array<vec3f, 3>" && has ct.glsl "const float mgt" && has ct.glsl "float[4](")) world
+  ok "table" ct world
