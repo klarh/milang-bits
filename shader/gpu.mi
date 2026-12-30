@@ -56,6 +56,9 @@ mgGpu_dpdx = runtime (\x -> _map1 (\v -> 0.0 * v) x)
 mgGpu_dpdy = runtime (\x -> _map1 (\v -> 0.0 * v) x)
 mgGpu_fwidth = runtime (\x -> _map1 (\v -> 0.0 * v) x)
 mgGpu_table = runtime (\xs i -> _at xs i)
+mgGpu_sample = runtime (\name uv -> (x = 0.0; y = 0.0; z = 0.0; w = 0.0))
+mgGpu_load = runtime (\name ij -> (x = 0.0; y = 0.0; z = 0.0; w = 0.0))
+mgGpu_texSize = runtime (\name -> (x = 0.0; y = 0.0))
 mgGpu_select = runtime (\cond a b -> if cond a b)
 
 -- ── Vectors and matrices ─────────────────────────────────────────

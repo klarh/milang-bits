@@ -115,6 +115,15 @@ table = _g.mgGpu_table
 dpdx = _g.mgGpu_dpdx
 dpdy = _g.mgGpu_dpdy
 fwidth = _g.mgGpu_fwidth
+-- | Textures (scene3d's, by name: a name written, or one from outside):
+-- sample name uv its colour at uv (a vec2: 0 0 its top left, 1 1 its
+-- bottom right; filtered, its edges clamped), a vec4; load name ij its
+-- texel ij (an ivec2, from its top left), a vec4; texSize name its width
+-- and height (in pixels, a vec2 of floats: uv = (x = s.frag.x; y = s.frag.y) / size). On the
+-- CPU: zeros
+sample = _g.mgGpu_sample
+load = _g.mgGpu_load
+texSize = _g.mgGpu_texSize
 
 _p = import "prelude"
 _l = import "std/list"
@@ -319,7 +328,7 @@ _finish name params ce =
   pdecls = _l.flatMap _needs params
   (glsl = _fnText "glsl" name params t (_typed t (g <- (decls = concat pdecls g.decls))); \
    wgsl = _fnText "wgsl" name params t (_typed t (w <- (decls = concat pdecls w.decls))); \
-   result = t; uniforms = _uniqueBy (\u -> u.id) g.unis)
+   result = t; uniforms = _uniqueBy (\u -> u.id) g.unis; textures = _texNames w.decls)
 
 _paramEnt t i n = if (_isOwn t) (RVal (_varCE t ("p" + toString i))) (RBufs n t.fields)
 -- (values given to a function, bound once around it or between its
@@ -335,7 +344,7 @@ _lamBody ast n = if (n == 0) ast (if (tag ast == "Lam") (_lamBody ast.body (n - 
 
 _fnText lang name params t o =
   decls = _uniqueBy (\d -> d.name) o.decls
-  sdecls = join "\n" (map (\d -> _structText lang d) decls)
+  sdecls = join "\n" (filter (\x -> x /= "") (map (\d -> _structText lang d) decls))
   ps = filter (\q -> _isOwn q.ty) (map (\i -> (i = i; ty = default TF (_l.at params i))) (range 0 (len params)))
   body = join "" (map (\s -> "  " + s + "\n") o.stmts)
   head = if (lang == "glsl") \
@@ -772,7 +781,7 @@ _gpuNames = ["min", "max", "clamp", "saturate", "sign", "fract", "step", "smooth
   , "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
   , "countOneBits", "reverseBits", "firstLeadingBit", "firstTrailingBit", "bitcastU32", "bitcastI32", "bitcastF32" \
   , "pack4x8unorm", "pack4x8snorm", "pack2x16unorm", "pack2x16snorm", "pack2x16float" \
-  , "dpdx", "dpdy", "fwidth", "table", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
+  , "dpdx", "dpdy", "fwidth", "table", "sample", "load", "texSize", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
 
 _gpuArity name = name ->
   "min" = 2
@@ -790,8 +799,38 @@ _gpuArity name = name ->
   "refract" = 3
   "faceForward" = 3
   "table" = 2
+  "sample" = 2
+  "load" = 2
   _ = 1
-_gpu c name args = if (name == "table") (_tableCE c args) (_gpuArgs c name args)
+_gpu c name args = if (name == "table") (_tableCE c args) \
+  (if (name == "sample" || name == "load" || name == "texSize") (_texArity c name args) (_gpuArgs c name args))
+-- (textures: by a name known when compiling; each a declaration naming it,
+-- its own declared by whoever puts the program together (WGSL: a binding,
+-- GLSL: a uniform sampler2D, mgtex_<name>, and WGSL's sampler mgsamp))
+_texArity c name args = if (len args /= _gpuArity name) (error ("shader: " + name + " takes " + toString (_gpuArity name) + " values")) \
+  (_texCE c name (_texName c (_nth args 0)) args)
+_texName c ast = if (tag ast == "String") ast.val ((_outerStr c ast) ->
+  Just {val} = val
+  _ = error "shader: a texture is named by a string known when compiling")
+_outerStr c ast = if (tag ast == "Var" && not (_has1 (_lookup c.env ast.name))) ((getField c.outer ast.name) ->
+    Just {val} = if (typeOf val == "Str") (Just val) Nothing
+    _ = Nothing) Nothing
+_texCE c name n args =
+  id = "mgtex_" + safe n
+  decl = (name = id; text = \l -> ""; texture = n)
+  name ->
+    "texSize" = _ce (vec 2) (\lang tt -> _out [] (if (lang == "glsl") ("vec2(textureSize(" + id + ", 0))") ("vec2f(textureDimensions(" + id + "))")) [decl] [])
+    "sample" = _texAt (_arg c args 1) "f" decl (\lang u -> if (lang == "glsl") ("textureLod(" + id + ", " + u + ", 0.0)") ("textureSampleLevel(" + id + ", mgsamp, " + u + ", 0.0)"))
+    _ = _texAt (_arg c args 1) "i" decl (\lang u -> if (lang == "glsl") ("texelFetch(" + id + ", " + u + ", 0)") ("textureLoad(" + id + ", " + u + ", 0)"))
+-- (at, converted to a vector of 2 of e: of its own size, checked)
+_texAt at e decl text = _texAtTy at (_vecE (_vecN (_default at.ty)) e) decl text
+_texAtTy at t decl text = if (_vecN (_default at.ty) /= 2) (error ("shader: a texture is read at a vector of 2, not a " + _show at.ty)) \
+  (_ce (vec 4) (\lang tt -> _texRead lang (_genF lang at t) text decl))
+_texRead lang o text decl = _then o (_out [] (text lang o.code) [decl] [])
+_texNames ds = _uniqueBy (\x -> x) (_l.flatMap _texOfDecl ds)
+_texOfDecl d = if (tag d == "TS") [] ((getField d "texture") ->
+  Just {val} = [val]
+  _ = [])
 _gpuArgs c name args = if (len args /= _gpuArity name) \
   (error ("shader: " + name + " takes " + toString (_gpuArity name) + " values (all of them, where it is called)")) \
   (_gpuCall ("g" + c.p) name (map (\i -> _arg c args i) (range 0 (len args))))

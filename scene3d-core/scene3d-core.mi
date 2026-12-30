@@ -44,6 +44,14 @@ _l = import "std/list"
 -- | What to draw: items seen by camera, with the default light, no fog,
 -- on black
 frame camera items = (camera = camera; light = defaultLight; fog = noFog; clear = [0.0, 0.0, 0.0]; items = items)
+-- | A frame drawn into a texture (see Textures) rather than on screen
+into name fr = fr <- (target = [name])
+-- | A frame drawn into textures, names, at once: a shading function's
+-- color into the first, its color1, color2 and color3 into the others
+intoAll names fr = if (len names < 1 || len names > 4) (error "scene.intoAll: one to four textures") (fr <- (target = names))
+-- | A frame with frames drawn before it, frs, in turn, each into its
+-- textures (into): drawn and redrawn together
+passes frs fr = fr <- (passes = frs)
 -- | A camera at eye looking at target (up y; 60 degrees; 0.1 to 1000)
 camera eye target = (eye = eye; target = target; up = [0.0, 1.0, 0.0]; fov = 60.0; near = 0.1; far = 1000.0)
 -- | A light from a direction (it shines along dir), its colour, and the
@@ -89,6 +97,12 @@ unlit it = it <- (lit = False)
 --               clip position's z / w): for shapes drawn on stand-ins,
 --               spheres on squares, say
 --   discard     a bool: when true the point is not drawn at all
+--   color1, color2, color3: colours for a frame's other textures (intoAll)
+--
+-- sh.sample "name" uv reads a texture (see Textures) at uv (0 0 its top
+-- left, 1 1 its bottom right), sh.load "name" ij a texel of it, and
+-- sh.texSize "name" its size, in shading functions and vertex functions
+-- alike.
 --
 -- sh.dpdx, sh.dpdy and sh.fwidth give how a value changes from pixel to
 -- pixel (on the CPU: 0); call them before any if.
@@ -119,18 +133,24 @@ _extrasOf it = getField it "vert" ->
   _ = []
 _shadeOf extras c = _shadeWith extras c (_shadeOut c.result)
 _shadeWith extras c o = (wgsl = c.wgsl; glsl = c.glsl; rty = shader.typeName "glsl" c.result; n = o.n; whole = o.whole; depth = o.depth; discard = o.discard \
-  ; extras = map (\e -> e.id) extras; uniforms = _uniformsOf c)
+  ; more = o.more; extras = map (\e -> e.id) extras; uniforms = _uniformsOf c; textures = _texturesOf c)
+-- (the textures a stage reads: each name, and what it is called in it)
+_texturesOf c = map (\n -> (name = n; id = "mgtex_" + shader.safe n)) (default [] (getField c "textures"))
 -- (what a shading function gives: a colour, or a record of one and more)
-_shadeOut t = if (tag t == "TV") (_colorOk t (n = t.n; whole = 1; depth = 0; discard = 0)) \
+_shadeOut t = if (tag t == "TV") (_colorOk t (n = t.n; whole = 1; depth = 0; discard = 0; more = [])) \
   (if (tag t /= "TS" || not (any (\f -> f.name == "color") t.fields)) (error "scene: a shaded item's function gives a colour: r g b, or r g b a (or a record of one, color, and of depth or discard)") \
    (_shadeFields t.fields))
 _colorOk t o = if (tag t /= "TV" || t.n < 3 || default "f" (getField t "e") /= "f") (error "scene: a shaded item's colour is r g b, or r g b a") o
-_shadeFields fs = fold _shadeField (n = 0; whole = 0; depth = 0; discard = 0) fs
+_shadeFields fs = fold _shadeField (n = 0; whole = 0; depth = 0; discard = 0; more = []) fs
 _shadeField acc f = f.name ->
   "color" = _colorOk f.ty (acc <- (n = f.ty.n))
   "depth" = if (tag f.ty /= "TF") (error "scene: a shaded item's depth is a number (0 near, 1 far)") (acc <- (depth = 1))
   "discard" = if (tag f.ty /= "TB") (error "scene: a shaded item's discard is a bool") (acc <- (discard = 1))
-  _ = error ("scene: a shaded item's function gives color, and depth and discard, not " + f.name)
+  "color1" = _more acc f 1
+  "color2" = _more acc f 2
+  "color3" = _more acc f 3
+  _ = error ("scene: a shaded item's function gives color, and depth, discard, color1, color2 and color3, not " + f.name)
+_more acc f k = _colorOk f.ty (acc <- (more = concat acc.more [(k = k; n = f.ty.n; id = shader.safe f.name)]))
 _uniformsOf c = map (\u -> (name = u.id; ty = _uniformTy u.ty; val = u.val)) c.uniforms
 _uniformTy t = shader.typeName "glsl" t
 
@@ -195,7 +215,7 @@ _has r n = getField r n ->
   Just = 1
   _ = 0
 _vertOf c = _vertWith c (_vertOuts c.result)
-_vertWith c outs = (wgsl = c.wgsl; glsl = c.glsl; rty = shader.typeName "glsl" c.result; whole = tag c.result == "TV"; outs = outs; uniforms = _uniformsOf c)
+_vertWith c outs = (wgsl = c.wgsl; glsl = c.glsl; rty = shader.typeName "glsl" c.result; whole = tag c.result == "TV"; outs = outs; uniforms = _uniformsOf c; textures = _texturesOf c)
 _vertOuts t = if (tag t == "TV" && t.n == 4) [] \
   (if (tag t /= "TS" || not (any (\f -> f.name == "clip") t.fields)) (error "scene: a vertex function gives a clip position (x y z w), or a record of one, clip, and more") \
    (if (_clipOk t) (map _vertOut (filter (\f -> f.name /= "clip") t.fields)) []))
@@ -210,6 +230,37 @@ _extraOut f = if (any (\n -> n == f.name) ["eye", "lightDir", "lightColor", "amb
    (name = f.name; id = shader.safe f.name; std = 0; t = f.ty; wgsl = shader.typeName "wgsl" f.ty; glsl = shader.typeName "glsl" f.ty; flat = _isIntTy f.ty))
 -- (integers, and vectors of them, are not interpolated: the first vertex's)
 _isIntTy t = tag t == "TI" || tag t == "TU" || (tag t == "TV" && default "f" (getField t "e") /= "f")
+
+-- ── Textures ────────────────────────────────────────────────────
+
+-- A texture is an image on the GPU, by name: drawn into by frames (into,
+-- intoAll), read by items' shading and vertex functions (sh.sample,
+-- sh.load, sh.texSize), so a scene can be drawn in passes: positions and
+-- normals into textures, say, and then a pass over the whole screen
+-- (post) shading each pixel from them.
+--
+--   _ = scene.texture world "s" "lit" (width = 0; height = 0; format = "rgba16f")
+--   glow s = sh.sample "lit" s.uv * 1.5
+--   scene.draw world "s" (scene.frame cam [scene.post glow] |> scene.passes [scene.frame cam items |> scene.into "lit"])
+--
+-- format: "rgba8" (0 to 1, 8 bits each) or "rgba16f" (16-bit floats);
+-- width and height 0: the canvas's, in pixels, following it as it
+-- changes. A texture's uv is 0 0 at its top left, as on screen.
+
+-- | A texture, name: (width; height; format), as above
+texture world id name o = world.page.send (kind = "scene.texture"; data = _texData id name o [])
+-- | A texture of an image: width by height pixels, each r g b a (0 to 1,
+-- a list of 4 numbers or a record), its top row first
+image world id name width height pixels = if (len pixels /= width * height) (error "scene.image: width x height pixels") \
+  (world.page.send (kind = "scene.texture"; data = _texData id name (width = width; height = height; format = "rgba8") (_l.flatMap _rgba pixels)))
+_rgba p = if (typeOf p == "Record" && tag p /= "Cons") (map (\f -> float (_fieldOf p f)) (fieldNames p)) (map float p)
+_texData id name o data = if (not (any (\f -> f == default "rgba8" (getField o "format")) ["rgba8", "rgba16f"])) (error "scene.texture: its format is rgba8 or rgba16f") \
+  (id = id; name = name; width = default 0 (getField o "width"); height = default 0 (getField o "height"); format = default "rgba8" (getField o "format"); data = data)
+-- | An item over all of what a frame draws into: f shades each pixel (as
+-- shaded's f, the colour), s.uv where it is (0 0 the top left, 1 1 the
+-- bottom right)
+post f = item "mg_full" |> unlit |> vertex _full |> shaded f
+_full v = (clip = (x = v.pos.x; y = v.pos.y; z = 0.0; w = 1.0); uv = (x = (v.pos.x + 1.0) * 0.5; y = (1.0 - v.pos.y) * 0.5))
 
 -- ── Instances ───────────────────────────────────────────────────
 
