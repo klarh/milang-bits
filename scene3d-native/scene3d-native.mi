@@ -32,7 +32,8 @@
 -- function that draws uses what it is given, as world.page does on a page.
 {shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
-; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; read; isData; isReady; isFrame; isPointer} \
+; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; read; isData; isReady; isFrame; isPointer \
+; sized; scatter; accumulate; bin; scan; order; tiled; clear; topology; attribute; attributes; culled} \
   = import "../scene3d-core/scene3d-core.mi"
 json = import "../json/json.mi"
 compat = import "../compat/compat.mi"
@@ -78,9 +79,11 @@ _send pr p m = m.kind ->
   "scene.buffer" = _sendBuffer pr p m.data
   _ = pr.write p (_json m + "\n")
 _sendMesh pr p d =
-  bytes = pack "f32" d.positions + pack "f32" d.normals + pack "f32" d.colors + pack "u32" d.indices
+  attrs = default [] (getField d "attrs")
+  bytes = pack "f32" d.positions + pack "f32" d.normals + pack "f32" d.colors + pack "u32" d.indices + join "" (map (\a -> pack "f32" a.data) attrs)
   pr.write p (_json (kind = "scene.mesh"; data = (id = d.id; name = d.name; np = len d.positions; nn = len d.normals \
-    ; nc = len d.colors; ni = len d.indices; bin = len bytes)) + "\n" + bytes)
+    ; nc = len d.colors; ni = len d.indices; topology = default "triangles" (getField d "topology") \
+    ; attrs = map (\a -> (name = a.name; n = len a.data)) attrs; bin = len bytes)) + "\n" + bytes)
 -- (a buffer's elements: each one's numbers in its layout's order, as f64s)
 _sendBuffer pr p d =
   bytes = pack "f64" (_l.flatMap (\v -> _flat d.layout v) d.data)
@@ -88,6 +91,7 @@ _sendBuffer pr p d =
 _flat l v = l.k ->
   "f" = [v]
   "i" = [v]
+  "u" = [v]
   "v" = _l.take l.n (_parts v)
   "m" = _l.flatMap (\c -> _l.take l.n (_parts (_get v ("c" + toString c)))) (range 0 l.n)
   _ = _l.flatMap (\f -> _flat f.l (_get v f.name)) l.fields
@@ -132,14 +136,17 @@ _bytes pr p n acc = if (len acc >= n) acc ((pr.read p (n - len acc)) ->
 _count l = l.k ->
   "f" = 1
   "i" = 1
+  "u" = 1
   "v" = l.n
   "m" = l.n * l.n
   _ = fold (\s f -> s + _count f.l) 0 l.fields
-_chunks k xs = if (k < 1 || len xs == 0) [] (Cons (_l.take k xs) (_chunks k (_l.drop k xs)))
+_chunks k xs = reverse (_chunksAcc k xs [])
+_chunksAcc k xs acc = if (k < 1 || len xs == 0) acc (_chunksAcc k (_l.drop k xs) (Cons (_l.take k xs) acc))
 _build l xs = l.k ->
   "f" = default 0.0 (head xs)
-  "i" = toInt (default 0.0 (head xs))
-  "v" = _vec xs
+  "i" = default 0 (toInt (default 0.0 (head xs)))
+  "u" = default 0 (toInt (default 0.0 (head xs)))
+  "v" = if (default "f" (getField l "e") == "f") (_vec xs) (_vec (map (\x -> default 0 (toInt x)) xs))
   "m" = _cols l.n 0 xs (())
   _ = _fields l.fields xs (())
 _vec xs = _setAll (()) (_l.take (len xs) ["x", "y", "z", "w"]) xs

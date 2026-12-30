@@ -1,0 +1,77 @@
+-- Test scene3d-native's drawing beyond colours and light, offscreen:
+-- fragments' own (discard by the pixel, front, depth written,
+-- derivatives); meshes of strips and lines; culling; meshes' own
+-- attributes read by a vertex function; blending by adding. (Needs a GPU
+-- and the renderer built: make -C scene3d-native; run from the
+-- repository's root.)
+scene = import "../scene3d-native.mi"
+sh = import "../../shader/shader.mi"
+{(+); (-); (*); (/)} = scene.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+expect w kind = (w.page.recv 20.0) ->
+  Just {val} = if (val.kind == kind) val (expect w kind)
+  _ = (kind = kind; data = (backend = "none"; rgba = "none"; error = "no " + kind))
+pixel w x y =
+  _ = scene.pixel w "s" x y
+  (expect w "scene.pixel").data.rgba
+
+-- (as scene3d-web's test: red where kept, none left of x 100 or above y
+-- 40; blue at the front, drawn behind)
+cut s = (color = (r = 1.0; g = sh.fwidth s.pos.x * 0.0; b = if s.front 0.0 1.0); discard = s.frag.x < 100.0 || s.frag.y < 40.0)
+near s = (color = (r = 0.0; g = 0.0; b = 1.0 + sh.dpdx s.pos.y * 0.0); depth = 0.0)
+cam = scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]
+fragments = scene.frame cam \
+  [scene.item "box" |> scene.scaled 2.0 |> scene.shaded cut \
+  , scene.item "box" |> scene.at 0.0 0.0 (0.0 - 2.0) |> scene.scaled 3.0 |> scene.colored 0.0 1.0 0.0 |> scene.unlit \
+  , scene.item "box" |> scene.at 1.5 0.0 (0.0 - 3.0) |> scene.shaded near] \
+  <- (clear = [0.0, 0.0, 0.0])
+
+-- (red facing the camera, blue facing away)
+sides s = (r = 1.0; g = 0.0; b = if s.front 0.0 1.0)
+h p = (x = p.x; y = p.y; z = p.z; w = 1.0)
+warm v = (clip = v.proj * (v.view * (v.model * h v.pos)); color = (r = v.heat; g = v.tint.y; b = 0.0; a = 1.0))
+square = [0.0 - 0.8, 0.0 - 0.8, 0.0, 0.8, 0.0 - 0.8, 0.0, 0.0 - 0.8, 0.8, 0.0, 0.8, 0.8, 0.0]
+strip = scene.meshOf square [] [] [0, 1, 2, 3] |> scene.topology "triangle-strip"
+line = scene.meshOf [0.0 - 6.0, 1.5, 0.0, 6.0, 1.5, 0.0] [] [] [0, 1] |> scene.topology "lines"
+quad = scene.meshOf square [] [] [0, 1, 2, 2, 1, 3] |> scene.attribute "heat" [1.0, 1.0, 1.0, 1.0] \
+  |> scene.attribute "tint" (map (\i -> (x = 0.0; y = 1.0; z = 0.0)) (range 0 4))
+meshes = scene.frame cam \
+  [scene.item "strip" |> scene.at (0.0 - 3.0) 0.0 0.0 |> scene.colored 0.0 1.0 1.0 |> scene.unlit \
+  , scene.item "line" |> scene.unlit \
+  , scene.item "box" |> scene.culled "front" |> scene.shaded sides \
+  , scene.item "quad" |> scene.at 3.0 0.0 0.0 |> scene.unlit |> scene.attributes [sh.field "heat" sh.f32, sh.field "tint" (sh.vec 3)] |> scene.vertex warm] \
+  <- (clear = [0.0, 0.0, 0.0])
+-- (two squares, red and green, one over the other: added, yellow)
+added = scene.frame cam \
+  [scene.item "quad0" |> scene.colored 1.0 0.0 0.0 |> scene.unlit, scene.item "quad0" |> scene.at 0.0 0.0 0.5 |> scene.colored 0.0 1.0 0.0 |> scene.unlit] \
+  <- (clear = [0.0, 0.0, 0.0]; blend = "add")
+
+app io world =
+  _ = scene.open world (id = "s"; width = 200; height = 100)
+  check "ready" (expect world "scene.ready").data.backend "webgpu" io
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.draw world "s" fragments
+  check "fragments: kept" (pixel world 105 50) "255,0,0,255" io
+  check "fragments: discarded left" (pixel world 90 50) "0,255,0,255" io
+  check "fragments: discarded above" (pixel world 110 35) "0,255,0,255" io
+  check "fragments: depth written" (pixel world 117 50) "0,0,255,255" io
+  _ = scene.mesh world "s" "strip" strip
+  _ = scene.mesh world "s" "line" line
+  _ = scene.mesh world "s" "quad" quad
+  _ = scene.mesh world "s" "quad0" (scene.meshOf square [] [] [0, 1, 2, 2, 1, 3])
+  _ = scene.draw world "s" meshes
+  check "a triangle strip" (pixel world 46 50) "0,255,255,255" io
+  -- (a line a pixel wide, between rows: grey in two, multisampled)
+  check "lines" (len (filter (\y -> pixel world 100 y /= "0,0,0,255") (range 15 32)) > 0) 1 io
+  check "culled: its back faces" (pixel world 100 50) "255,0,255,255" io
+  check "attributes" (pixel world 154 50) "255,255,0,255" io
+  _ = scene.draw world "s" added
+  check "added" (pixel world 100 50) "255,255,0,255" io
+
+main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

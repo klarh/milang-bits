@@ -274,14 +274,15 @@ static void modelOf(const float *p, const float *r, const float *s, float *m) {
 
 // ── buffers' elements: their layout (WGSL's, in storage) ────────────
 typedef struct Lay {
-  char k; int n;                                   // f i v m s; n: of v, m
+  char k; int n;                                   // f i u v m s; n: of v, m
+  char e;                                          // v: its elements' kind, f i u
   int nf; char **names; struct Lay **fl; int *at;  // s: fields, and where each is
   int align, size, col;                            // col: of m, a column's stride
 } Lay;
 static int roundUp(int x, int a) { return (x + a - 1) / a * a; }
 static void lay_store(Lay *L) {
   switch (L->k) {
-    case 'f': case 'i': L->align = 4; L->size = 4; break;
+    case 'f': case 'i': case 'u': L->align = 4; L->size = 4; break;
     case 'v': L->align = L->n == 2 ? 8 : 16; L->size = L->n * 4; break;
     case 'm': { int ca = L->n == 2 ? 8 : 16; L->col = roundUp(L->n * 4, ca); L->align = ca; L->size = L->col * L->n; break; }
     default: {
@@ -299,11 +300,12 @@ static Lay *lay_of(J *j) {
   Lay *L = xcalloc(1, sizeof(Lay));
   const char *k = jstr(jget(j, "k"));
   L->k = k[0] ? k[0] : 'f'; L->n = (int)jnum(jget(j, "n"), 1);
+  const char *e = jstr(jget(j, "e")); L->e = e[0] ? e[0] : 'f';
   if (L->k == 's') {
     J *fs = jget(j, "fields");
     L->nf = fs->len; L->names = xcalloc((size_t)L->nf, sizeof(char *)); L->fl = xcalloc((size_t)L->nf, sizeof(Lay *)); L->at = xcalloc((size_t)L->nf, sizeof(int));
     for (int i = 0; i < L->nf; i++) { L->names[i] = xstrdup(jstr(jget(fs->items[i], "name"))); L->fl[i] = lay_of(jget(fs->items[i], "l")); }
-  } else if (L->k != 'f' && L->k != 'i' && L->k != 'v' && L->k != 'm') die("a buffer layout of kind %s", k);
+  } else if (L->k != 'f' && L->k != 'i' && L->k != 'u' && L->k != 'v' && L->k != 'm') die("a buffer layout of kind %s", k);
   lay_store(L);
   return L;
 }
@@ -315,14 +317,14 @@ static void lay_free(Lay *L) {
 static int lay_stride(Lay *L) { return roundUp(L->size, L->align); }
 // (how many numbers an element is, unpadded)
 static int lay_count(Lay *L) {
-  if (L->k == 'f' || L->k == 'i') return 1;
+  if (L->k == 'f' || L->k == 'i' || L->k == 'u') return 1;
   if (L->k == 'v') return L->n;
   if (L->k == 'm') return L->n * L->n;
   int c = 0; for (int i = 0; i < L->nf; i++) c += lay_count(L->fl[i]); return c;
 }
 // (what two layouts' bytes have in common: their kinds, not their names)
 static void lay_sig(Lay *L, SB *b) {
-  if (L->k != 's') { sb_addf(b, "%c%d", L->k, L->n); return; }
+  if (L->k != 's') { sb_addf(b, "%c%d", L->k, L->n); if (L->k == 'v' && L->e != 'f') sb_addf(b, "%c", L->e); return; }
   sb_add(b, "s(");
   for (int i = 0; i < L->nf; i++) { if (i) sb_add(b, ","); lay_sig(L->fl[i], b); }
   sb_add(b, ")");
@@ -332,7 +334,11 @@ static void lay_pack(Lay *L, const double *xs, int *k, uint8_t *out, int at) {
   switch (L->k) {
     case 'f': { float f = (float)xs[(*k)++]; memcpy(out + at, &f, 4); break; }
     case 'i': { int32_t i = (int32_t)xs[(*k)++]; memcpy(out + at, &i, 4); break; }
-    case 'v': for (int c = 0; c < L->n; c++) { float f = (float)xs[(*k)++]; memcpy(out + at + 4 * c, &f, 4); } break;
+    case 'u': { uint32_t u = (uint32_t)(int64_t)xs[(*k)++]; memcpy(out + at, &u, 4); break; }
+    case 'v': for (int c = 0; c < L->n; c++) {
+      if (L->e == 'f') { float f = (float)xs[(*k)++]; memcpy(out + at + 4 * c, &f, 4); }
+      else { uint32_t u = (uint32_t)(int64_t)xs[(*k)++]; memcpy(out + at + 4 * c, &u, 4); }
+    } break;
     case 'm': for (int c = 0; c < L->n; c++) for (int r = 0; r < L->n; r++) { float f = (float)xs[(*k)++]; memcpy(out + at + c * L->col + 4 * r, &f, 4); } break;
     default: for (int i = 0; i < L->nf; i++) lay_pack(L->fl[i], xs, k, out, at + L->at[i]);
   }
@@ -341,13 +347,18 @@ static void lay_unpack(Lay *L, const uint8_t *in, int at, double *xs, int *k) {
   switch (L->k) {
     case 'f': { float f; memcpy(&f, in + at, 4); xs[(*k)++] = f; break; }
     case 'i': { int32_t i; memcpy(&i, in + at, 4); xs[(*k)++] = i; break; }
-    case 'v': for (int c = 0; c < L->n; c++) { float f; memcpy(&f, in + at + 4 * c, 4); xs[(*k)++] = f; } break;
+    case 'u': { uint32_t u; memcpy(&u, in + at, 4); xs[(*k)++] = u; break; }
+    case 'v': for (int c = 0; c < L->n; c++) {
+      if (L->e == 'i') { int32_t i; memcpy(&i, in + at + 4 * c, 4); xs[(*k)++] = i; }
+      else if (L->e == 'u') { uint32_t u; memcpy(&u, in + at + 4 * c, 4); xs[(*k)++] = u; }
+      else { float f; memcpy(&f, in + at + 4 * c, 4); xs[(*k)++] = f; }
+    } break;
     case 'm': for (int c = 0; c < L->n; c++) for (int r = 0; r < L->n; r++) { float f; memcpy(&f, in + at + c * L->col + 4 * r, 4); xs[(*k)++] = f; } break;
     default: for (int i = 0; i < L->nf; i++) lay_unpack(L->fl[i], in, at + L->at[i], xs, k);
   }
 }
 static void lay_json(Lay *L, SB *b) {
-  if (L->k != 's') { sb_addf(b, "{\"k\":\"%c\",\"n\":%d,\"fields\":[]}", L->k, L->n); return; }
+  if (L->k != 's') { sb_addf(b, "{\"k\":\"%c\",\"n\":%d,\"e\":\"%c\",\"fields\":[]}", L->k, L->n, L->e); return; }
   sb_add(b, "{\"k\":\"s\",\"n\":0,\"fields\":[");
   for (int i = 0; i < L->nf; i++) { if (i) sb_add(b, ","); sb_add(b, "{\"name\":"); out_str(b, L->names[i]); sb_add(b, ",\"l\":"); lay_json(L->fl[i], b); sb_add(b, "}"); }
   sb_add(b, "]}");
@@ -358,7 +369,8 @@ typedef struct { const char *wgsl; int align, size, n; } UType;
 static int utype(const char *ty, UType *t) {
   static const struct { const char *ty; UType t; } T[] = {
     { "float", { "f32", 4, 4, 1 } }, { "int", { "i32", 4, 4, 1 } }, { "vec2", { "vec2f", 8, 8, 2 } },
-    { "vec3", { "vec3f", 16, 12, 3 } }, { "vec4", { "vec4f", 16, 16, 4 } }, { "mat4", { "mat4x4f", 16, 64, 16 } } };
+    { "vec3", { "vec3f", 16, 12, 3 } }, { "vec4", { "vec4f", 16, 16, 4 } }, { "mat2", { "mat2x2f", 8, 16, 4 } },
+    { "mat3", { "mat3x3f", 16, 48, 12 } }, { "mat4", { "mat4x4f", 16, 64, 16 } } };
   for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) if (!strcmp(T[i].ty, ty)) { *t = T[i].t; return 1; }
   return 0;
 }
@@ -382,6 +394,7 @@ static void own_pack(J **own, int n, uint8_t *out) {
     UType t = { 0 }; utype(jstr(jget(own[i], "ty")), &t);
     J *v = jget(own[i], "val");
     if (!strcmp(t.wgsl, "i32")) { int32_t x = (int32_t)jnum(v, 0); memcpy(out + offs[i], &x, 4); }
+    else if (t.n == 12) { float f[16] = { 0 }; int k = 0; jflat(v, f, &k, 9); for (int c = 0; c < 3; c++) memcpy(out + offs[i] + 16 * c, f + 3 * c, 12); }
     else { float f[16] = { 0 }; int k = 0; jflat(v, f, &k, t.n); memcpy(out + offs[i], f, 4 * (size_t)t.n); }
   }
 }
@@ -395,20 +408,26 @@ static void own_wgsl(SB *b, J **own, int n, int group) {
 }
 
 // ── an item's stages, in WGSL (as scene3d-web's wgslOf) ─────────────
-typedef struct { J *it, *vert, *shade, *inst; J *own[64]; int nown; } Item;
+typedef struct { J *it, *vert, *shade, *inst, *attrs; J *own[64]; int nown; const char *cull; } Item;
 static void item_of(J *it, Item *o) {
   memset(o, 0, sizeof *o);
   o->it = it; o->vert = jhas(it, "vert") ? jget(it, "vert") : NULL; o->shade = jhas(it, "shade") ? jget(it, "shade") : NULL;
   o->inst = jhas(it, "inst") ? jget(it, "inst") : NULL;
+  o->attrs = o->vert && jhas(it, "attrs") ? jget(it, "attrs") : NULL;
+  o->cull = jstr(jget(it, "cull"))[0] ? jstr(jget(it, "cull")) : "none";
   J *srcs[2] = { o->vert ? jget(o->vert, "uniforms") : NULL, o->shade ? jget(o->shade, "uniforms") : NULL };
   for (int s = 0; s < 2; s++) if (srcs[s]) for (int i = 0; i < srcs[s]->len && o->nown < 64; i++) o->own[o->nown++] = srcs[s]->items[i];
 }
 static char *item_key(Item *it) {
   SB b = { 0 };
+  sb_addf(&b, "%s|", it->cull);
+  if (it->attrs) for (int i = 0; i < it->attrs->len; i++) sb_addf(&b, "%s%d,", jstr(jget(it->attrs->items[i], "id")), (int)jnum(jget(it->attrs->items[i], "k"), 1));
+  sb_add(&b, "|");
   if (it->inst) sb_addf(&b, "%s:%s|", jstr(jget(it->inst, "ty")), jstr(jget(it->inst, "pos")));
   if (it->vert) sb_add(&b, jstr(jget(it->vert, "wgsl")));
   sb_add(&b, "|");
-  if (it->shade) sb_addf(&b, "%s|%d", jstr(jget(it->shade, "wgsl")), (int)jnum(jget(it->shade, "n"), 3));
+  if (it->shade) sb_addf(&b, "%s|%d|%d%d%d", jstr(jget(it->shade, "wgsl")), (int)jnum(jget(it->shade, "n"), 3),
+                         (int)jnum(jget(it->shade, "whole"), 1), jtrue(jget(it->shade, "depth")), jtrue(jget(it->shade, "discard")));
   sb_add(&b, "|");
   for (int i = 0; i < it->nown; i++) sb_addf(&b, "%s%s:%s", i ? "," : "", jstr(jget(it->own[i], "name")), jstr(jget(it->own[i], "ty")));
   return sb_take(&b);
@@ -440,7 +459,13 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
   if (vert) { own_wgsl(&v, it->own, it->nown, 1); sb_add(&v, jstr(jget(vert, "wgsl"))); }
   sb_add(&v,
     "\n@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @builtin(vertex_index) vi: u32,\n"
-    "              @builtin(instance_index) ii: u32) -> VO {\n"
+    "              @builtin(instance_index) ii: u32");
+  if (it->attrs) for (int i = 0; i < it->attrs->len; i++) {
+    int k = (int)jnum(jget(it->attrs->items[i], "k"), 1);
+    if (k == 1) sb_addf(&v, ", @location(%d) a%s: f32", 3 + i, jstr(jget(it->attrs->items[i], "id")));
+    else sb_addf(&v, ", @location(%d) a%s: vec%df", 3 + i, jstr(jget(it->attrs->items[i], "id")), k);
+  }
+  sb_add(&v, ") -> VO {\n"
     "  var o: VO;\n"
     "  o.pos = u.mvp * vec4f(p, 1.0);\n"
     "  o.n = (u.model * vec4f(n, 0.0)).xyz;\n"
@@ -449,7 +474,9 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
   if (inst && !vert && jstr(jget(inst, "pos"))[0])
     sb_addf(&v, "  let e = mgi[ii];\n  o.w = o.w + %s;\n  o.pos = u.proj * (u.view * vec4f(o.w, 1.0));\n", jstr(jget(inst, "pos")));
   if (vert) {
-    sb_addf(&v, "  let r = mg_vertex(Vertex(p, n, o.c, i32(vi), u.model, u.view, u.proj, u.eye.xyz%s));\n", inst ? ", mgi[ii], i32(ii)" : "");
+    sb_addf(&v, "  let r = mg_vertex(Vertex(p, n, o.c, i32(vi), u.model, u.view, u.proj, u.eye.xyz%s", inst ? ", mgi[ii], i32(ii)" : "");
+    if (it->attrs) for (int i = 0; i < it->attrs->len; i++) sb_addf(&v, ", a%s", jstr(jget(it->attrs->items[i], "id")));
+    sb_add(&v, "));\n");
     if (jtrue(jget(vert, "whole"))) sb_add(&v, "  o.pos = r;\n");
     else {
       sb_add(&v, "  o.pos = r.mclip;\n");
@@ -475,14 +502,22 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
     "}\n");
   if (shade) {
     own_wgsl(&f, it->own, it->nown, 1);
+    // (a shading function's colour: of its result, or the record's color;
+    // and its depth, and whether it is discarded)
+    int depth = jtrue(jget(shade, "depth")), discard = jtrue(jget(shade, "discard"));
+    const char *col = jhas(shade, "whole") && jnum(jget(shade, "whole"), 1) == 0 ? "r.mcolor" : "r";
     sb_add(&f, jstr(jget(shade, "wgsl")));
-    sb_add(&f, "\n@fragment fn fs(i: VO) -> @location(0) vec4f {\n"
-               "  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w");
+    if (depth) sb_add(&f, "\nstruct FO { @location(0) c: vec4f, @builtin(frag_depth) d: f32 }");
+    sb_addf(&f, "\n@fragment fn fs(i: VO, @builtin(front_facing) ff: bool) -> %s {\n"
+               "  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w, ff, i.pos.xyz, u.view, u.proj",
+               depth ? "FO" : "@location(0) vec4f");
     J *ex = jget(shade, "extras");
     for (int i = 0; i < ex->len; i++) sb_addf(&f, ", i.x%s", jstr(ex->items[i]));
-    sb_add(&f, ");\n  let o = mg_shade(s);\n  return ");
-    sb_add(&f, (int)jnum(jget(shade, "n"), 3) == 4 ? "vec4f(mg_fog(o.rgb, i.w), o.a);" : "vec4f(mg_fog(o, i.w), i.c.a);");
-    sb_add(&f, "\n}");
+    sb_add(&f, ");\n  let r = mg_shade(s);");
+    if (discard) sb_add(&f, "\n  if (r.mdiscard) { discard; }");
+    if ((int)jnum(jget(shade, "n"), 3) == 4) sb_addf(&f, "\n  let c = vec4f(mg_fog(%s.rgb, i.w), %s.a);", col, col);
+    else sb_addf(&f, "\n  let c = vec4f(mg_fog(%s, i.w), i.c.a);", col);
+    sb_add(&f, depth ? "\n  return FO(c, r.mdepth);\n}" : "\n  return c;\n}");
   } else {
     sb_add(&f,
       "\n@fragment fn fs(i: VO) -> @location(0) vec4f {\n"
@@ -595,7 +630,8 @@ static WGPUShaderModule module_of(const char *code, int *bad) {
 }
 
 // ── tables by name ──────────────────────────────────────────────────
-typedef struct { char *name; WGPUBuffer pos, nor, col, idx; uint32_t count; } Mesh;
+typedef struct { char *name; int k; WGPUBuffer buf; } Attr;
+typedef struct { char *name; WGPUBuffer pos, nor, col, idx; uint32_t count; char *topology; Attr *attrs; int nattrs; } Mesh;
 typedef struct { char *name; WGPUBuffer buf; Lay *layout; uint32_t n; int stride; uint64_t size; char *sig; WGPUBindGroup inst; } Buf;
 typedef struct { char *key; WGPURenderPipeline pipe; } Pipe;
 typedef struct { char *key; WGPUComputePipeline pipe; } Kern;
@@ -826,8 +862,14 @@ done:
 }
 
 // ── drawing ─────────────────────────────────────────────────────────
-static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt) {
-  char *k0 = item_key(it); SB kb = { 0 }; sb_addf(&kb, "%d|%s", (int)fmt, k0); free(k0);
+static WGPUPrimitiveTopology topo_of(const char *t) {
+  return !strcmp(t, "lines") ? WGPUPrimitiveTopology_LineList : !strcmp(t, "points") ? WGPUPrimitiveTopology_PointList
+       : !strcmp(t, "line-strip") ? WGPUPrimitiveTopology_LineStrip : !strcmp(t, "triangle-strip") ? WGPUPrimitiveTopology_TriangleStrip
+       : WGPUPrimitiveTopology_TriangleList;
+}
+static const WGPUVertexFormat FMT[5] = { WGPUVertexFormat_Float32, WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x4 };
+static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt, const char *blendMode, const char *topo) {
+  char *k0 = item_key(it); SB kb = { 0 }; sb_addf(&kb, "%d|%s|%s|%s", (int)fmt, blendMode, topo, k0); free(k0);
   char *key = sb_take(&kb);
   for (int i = 0; i < s->npipes; i++) if (!strcmp(s->pipes[i].key, key)) { free(key); return s->pipes[i].pipe; }
   char *vs, *fs; wgsl_of(it, &vs, &fs);
@@ -839,26 +881,34 @@ static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt)
     WGPUPipelineLayoutDescriptor pld = { 0 };
     pld.bindGroupLayoutCount = it->inst ? 3 : it->nown ? 2 : 1; pld.bindGroupLayouts = groups;
     WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(device, &pld);
-    WGPUVertexAttribute attrs[3]; WGPUVertexBufferLayout vbl[3];
-    for (int i = 0; i < 3; i++) {
+    int na = it->attrs ? it->attrs->len : 0; if (na > 8) na = 8;
+    WGPUVertexAttribute attrs[11]; WGPUVertexBufferLayout vbl[11];
+    for (int i = 0; i < 3 + na; i++) {
+      int k = i < 3 ? 3 : (int)jnum(jget(it->attrs->items[i - 3], "k"), 1); if (k < 1 || k > 4) k = 1;
       memset(&attrs[i], 0, sizeof attrs[i]); memset(&vbl[i], 0, sizeof vbl[i]);
-      attrs[i].format = WGPUVertexFormat_Float32x3; attrs[i].shaderLocation = (uint32_t)i;
-      vbl[i].arrayStride = 12; vbl[i].stepMode = WGPUVertexStepMode_Vertex; vbl[i].attributeCount = 1; vbl[i].attributes = &attrs[i];
+      attrs[i].format = FMT[k]; attrs[i].shaderLocation = (uint32_t)i;
+      vbl[i].arrayStride = 4 * (uint64_t)k; vbl[i].stepMode = WGPUVertexStepMode_Vertex; vbl[i].attributeCount = 1; vbl[i].attributes = &attrs[i];
     }
+    // (blending: over (alpha), or adding or taking away)
+    int over = !strcmp(blendMode, "add") || !strcmp(blendMode, "subtract");
+    WGPUBlendOperation op = !strcmp(blendMode, "subtract") ? WGPUBlendOperation_ReverseSubtract : WGPUBlendOperation_Add;
     WGPUBlendState blend = { { WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha },
                              { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha } };
+    if (over) { blend.color = (WGPUBlendComponent){ op, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_One }; blend.alpha = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_One }; }
     WGPUColorTargetState ct = { 0 }; ct.format = fmt; ct.blend = &blend; ct.writeMask = WGPUColorWriteMask_All;
     WGPUFragmentState fst = { 0 }; fst.module = mf; fst.entryPoint = SV("fs"); fst.targetCount = 1; fst.targets = &ct;
     WGPUDepthStencilState ds = { 0 };
-    ds.format = WGPUTextureFormat_Depth24Plus; ds.depthWriteEnabled = WGPUOptionalBool_True; ds.depthCompare = WGPUCompareFunction_Less;
+    ds.format = WGPUTextureFormat_Depth24Plus; ds.depthWriteEnabled = over ? WGPUOptionalBool_False : WGPUOptionalBool_True; ds.depthCompare = over ? WGPUCompareFunction_Always : WGPUCompareFunction_Less;
     ds.stencilFront.compare = ds.stencilBack.compare = WGPUCompareFunction_Always;
     ds.stencilFront.failOp = ds.stencilFront.depthFailOp = ds.stencilFront.passOp = WGPUStencilOperation_Keep;
     ds.stencilBack = ds.stencilFront; ds.stencilReadMask = ds.stencilWriteMask = 0xFFFFFFFF;
     WGPURenderPipelineDescriptor rd = { 0 };
     rd.layout = pl;
-    rd.vertex.module = mv; rd.vertex.entryPoint = SV("vs"); rd.vertex.bufferCount = 3; rd.vertex.buffers = vbl;
+    rd.vertex.module = mv; rd.vertex.entryPoint = SV("vs"); rd.vertex.bufferCount = (size_t)(3 + na); rd.vertex.buffers = vbl;
     rd.fragment = &fst;
-    rd.primitive.topology = WGPUPrimitiveTopology_TriangleList; rd.primitive.cullMode = WGPUCullMode_None; rd.primitive.frontFace = WGPUFrontFace_CCW;
+    rd.primitive.topology = topo_of(topo); rd.primitive.frontFace = WGPUFrontFace_CCW;
+    rd.primitive.cullMode = !strcmp(it->cull, "back") ? WGPUCullMode_Back : !strcmp(it->cull, "front") ? WGPUCullMode_Front : WGPUCullMode_None;
+    if (strstr(topo, "strip")) rd.primitive.stripIndexFormat = WGPUIndexFormat_Uint32;
     rd.depthStencil = &ds;
     rd.multisample.count = SAMPLES; rd.multisample.mask = 0xFFFFFFFF;
     wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
@@ -971,8 +1021,15 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
   for (int i = 0; i < n; i++) {
     Item *it = &items[i];
     Mesh *m = mesh_find(s, jstr(jget(it->it, "mesh")));
-    WGPURenderPipeline p = pipeline_of(s, it, fmt);
+    WGPURenderPipeline p = pipeline_of(s, it, fmt, jstr(jget(fr, "blend"))[0] ? jstr(jget(fr, "blend")) : "alpha", m->topology);
     if (!p) continue;
+    int missing = 0;
+    if (it->attrs) for (int a = 0; a < it->attrs->len && a < 8; a++) {
+      const char *an = jstr(jget(it->attrs->items[a], "name")); int k = (int)jnum(jget(it->attrs->items[a], "k"), 1), found = 0;
+      for (int q = 0; q < m->nattrs; q++) if (!strcmp(m->attrs[q].name, an) && m->attrs[q].k == k) found = 1;
+      if (!found) { warn("scene: mesh %s has no attribute %s of %d numbers a vertex", m->name, an, k); missing = 1; }
+    }
+    if (missing) continue;
     wgpuRenderPassEncoderSetPipeline(pass, p);
     uint32_t off = (uint32_t)i * 512, off1 = (uint32_t)i * 256;
     wgpuRenderPassEncoderSetBindGroup(pass, 0, s->bind, 1, &off);
@@ -983,6 +1040,10 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
     wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m->pos, 0, WGPU_WHOLE_SIZE);
     wgpuRenderPassEncoderSetVertexBuffer(pass, 1, m->nor, 0, WGPU_WHOLE_SIZE);
     wgpuRenderPassEncoderSetVertexBuffer(pass, 2, m->col, 0, WGPU_WHOLE_SIZE);
+    if (it->attrs) for (int a = 0; a < it->attrs->len && a < 8; a++) {
+      const char *an = jstr(jget(it->attrs->items[a], "name"));
+      for (int q = 0; q < m->nattrs; q++) if (!strcmp(m->attrs[q].name, an)) wgpuRenderPassEncoderSetVertexBuffer(pass, (uint32_t)(3 + a), m->attrs[q].buf, 0, WGPU_WHOLE_SIZE);
+    }
     wgpuRenderPassEncoderSetIndexBuffer(pass, m->idx, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
     wgpuRenderPassEncoderDrawIndexed(pass, m->count, ib ? ib->n : 1, 0, 0, 0);
   }
@@ -1086,34 +1147,187 @@ static Buf *keep(Scene *s, const char *name, Lay *L, uint32_t n, const void *dat
   SB sg = { 0 }; lay_sig(L, &sg); free(b->sig); b->sig = sb_take(&sg);
   return b;
 }
+// (a kernel's WGSL, as scene3d-web's kernelWgsl: its ins, its out
+// (atomics for accumulate's, pairs of u32s for order's), its uniforms,
+// mg_n where its entry reads it, a bin's counts, its functions, its entry)
+static const char *opName(const char *op) {
+  return !strcmp(op, "min") ? "atomicMin" : !strcmp(op, "max") ? "atomicMax" : !strcmp(op, "and") ? "atomicAnd"
+       : !strcmp(op, "or") ? "atomicOr" : !strcmp(op, "xor") ? "atomicXor" : "atomicAdd";
+}
+static const char *keyTo(const char *t) {
+  return !strcmp(t, "i32") ? "bitcast<u32>(k) ^ 0x80000000u"
+       : !strcmp(t, "f32") ? "select(bitcast<u32>(k) | 0x80000000u, ~bitcast<u32>(k), (bitcast<u32>(k) & 0x80000000u) != 0u)" : "k";
+}
+static const char *keyFrom(const char *t) {
+  return !strcmp(t, "i32") ? "bitcast<i32>(x ^ 0x80000000u)"
+       : !strcmp(t, "f32") ? "bitcast<f32>(select(~x, x ^ 0x80000000u, (x & 0x80000000u) != 0u))" : "x";
+}
+static void touch(SB *b, J *ins) { for (int j = 0; j < ins->len; j++) sb_addf(b, "\n  _ = arrayLength(&mgb_%s);", jstr(jget(ins->items[j], "id"))); }
+static void entry_of(SB *b, J *k, int S) {
+  const char *kind = jstr(jget(k, "kind")); J *ins = jget(k, "ins");
+  int tiled = !strcmp(kind, "tiled");
+  if (tiled) sb_addf(b, "\nvar<workgroup> mg_tile: array<%s, %d>;", jstr(jget(k, "srcTy")), S);
+  sb_addf(b, "\n@compute @workgroup_size(%d) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u%s) {\n"
+             "  let i = g.x + g.y * nw.x * %du;", S, tiled ? ", @builtin(local_invocation_index) l: u32" : "", S);
+  if (!strcmp(kind, "scatter") || !strcmp(kind, "accumulate")) {
+    sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
+    sb_add(b, "\n  let r = mg_kernel(i32(i));\n  if (r.mat >= 0 && u32(r.mat) < arrayLength(&mg_out)) { ");
+    if (!strcmp(kind, "scatter")) sb_add(b, "mg_out[r.mat] = r.mval;"); else sb_addf(b, "_ = %s(&mg_out[r.mat], r.mval);", opName(jstr(jget(k, "op"))));
+    sb_add(b, " }\n}");
+  } else if (!strcmp(kind, "bin")) {
+    int cap = (int)jnum(jget(k, "cap"), 1);
+    sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
+    sb_addf(b, "\n  _ = arrayLength(&mg_out);\n  let c = mg_kernel(i32(i));\n  if (c >= 0 && u32(c) < arrayLength(&mg_counts)) {\n"
+               "    let s = atomicAdd(&mg_counts[c], 1);\n    if (s < %d) { mg_out[c * %d + s] = i32(i); }\n  }\n}", cap, cap);
+  } else if (!strcmp(kind, "scan")) {
+    sb_add(b, "\n  if (i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
+    sb_addf(b, "\n  if (i < mg_n.x) { mg_out[i] = mg_kernel(i32(i)); } else { mg_out[i] = %s(0); }\n}", jstr(jget(k, "key")));
+  } else if (!strcmp(kind, "order")) {
+    sb_add(b, "\n  if (i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
+    sb_addf(b, "\n  if (i < mg_n.x) { let k = mg_kernel(i32(i)); mg_out[i] = vec2u(%s, i); } else { mg_out[i] = vec2u(0xffffffffu, 0xffffffffu); }\n}", keyTo(jstr(jget(k, "key"))));
+  } else if (tiled) {
+    const char *src = jstr(jget(k, "src"));
+    sb_addf(b, "\n  let live = i < arrayLength(&mg_out);\n  let m = arrayLength(&mgb_%s);", src); touch(b, ins);
+    sb_addf(b, "\n  var acc: %s;\n  for (var t = 0u; t < m; t += %du) {\n    if (t + l < m) { mg_tile[l] = mgb_%s[t + l]; }\n    workgroupBarrier();\n"
+               "    if (live) {\n      let e = min(%du, m - t);\n      for (var q = 0u; q < e; q++) { acc = mg_combine(acc, mg_kernel(i32(i), i32(t + q), mg_tile[q])); }\n    }\n"
+               "    workgroupBarrier();\n  }\n  if (live) { mg_out[i] = acc; }\n}", jstr(jget(k, "outTy")), S, src, S);
+  } else {
+    sb_add(b, "\n  if (i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
+    sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
+  }
+}
 static char *kernel_wgsl(J *k) {
   SB b = { 0 };
   J *ins = jget(k, "ins"), *un = jget(k, "uniforms");
+  const char *kind = jstr(jget(k, "kind"));
+  int S = (int)jnum(jget(k, "size"), 64);
   for (int j = 0; j < ins->len; j++)
     sb_addf(&b, "@group(0) @binding(%d) var<storage, read> mgb_%s: array<%s>;\n", j, jstr(jget(ins->items[j], "id")), jstr(jget(ins->items[j], "ty")));
-  sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<%s>;\n", ins->len, jstr(jget(k, "outTy")));
+  if (!strcmp(kind, "accumulate")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<atomic<%s>>;\n", ins->len, jstr(jget(k, "outTy")));
+  else if (!strcmp(kind, "order")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<vec2u>;\n", ins->len);
+  else sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<%s>;\n", ins->len, jstr(jget(k, "outTy")));
   if (un->len) {
     sb_add(&b, "struct MgU {");
     for (int i = 0; i < un->len; i++) { UType t; if (!utype(jstr(jget(un->items[i], "ty")), &t)) t.wgsl = "f32"; sb_addf(&b, " u_%s: %s,", jstr(jget(un->items[i], "name")), t.wgsl); }
     sb_addf(&b, " }\n@group(0) @binding(%d) var<uniform> mgu: MgU;\n", ins->len + 1);
   }
-  sb_add(&b, jstr(jget(k, "wgsl")));
-  // (a reducing kernel's own entry: see scene3d-core's reduce)
+  SB main = { 0 };
   J *mn = jget(k, "main");
-  if (jstr(mn)[0]) { sb_add(&b, "\n"); sb_add(&b, jstr(mn)); return sb_take(&b); }
-  sb_add(&b, "\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {\n"
-             "  let i = g.x + g.y * nw.x * 64u;\n"
-             "  if (i >= arrayLength(&mg_out)) { return; }");
-  for (int j = 0; j < ins->len; j++) sb_addf(&b, "\n  _ = arrayLength(&mgb_%s);", jstr(jget(ins->items[j], "id")));
-  sb_add(&b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
+  if (jstr(mn)[0]) sb_add(&main, jstr(mn)); else entry_of(&main, k, S);
+  char *mt = sb_take(&main);
+  if (strstr(mt, "mg_n")) sb_addf(&b, "@group(0) @binding(%d) var<uniform> mg_n: vec4u;\n", ins->len + 2);
+  if (!strcmp(kind, "bin")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_counts: array<atomic<i32>>;\n", ins->len + 3);
+  sb_add(&b, jstr(jget(k, "wgsl")));
+  sb_add(&b, "\n"); sb_add(&b, mt); free(mt);
   return sb_take(&b);
+}
+// (a compute pipeline, by its code: kept)
+static WGPUComputePipeline pipe_of(Scene *s, char *code) {
+  for (int i = 0; i < s->nkerns; i++) if (!strcmp(s->kerns[i].key, code)) { free(code); return s->kerns[i].pipe; }
+  int bad = 0; WGPUComputePipeline pipe = NULL;
+  WGPUShaderModule m = module_of(code, &bad);
+  if (!bad) { WGPUComputePipelineDescriptor cd = { 0 }; cd.compute.module = m; cd.compute.entryPoint = SV("main"); pipe = wgpuDeviceCreateComputePipeline(device, &cd); }
+  wgpuShaderModuleRelease(m);
+  s->kerns = xrealloc(s->kerns, sizeof(Kern) * (size_t)(s->nkerns + 1));
+  s->kerns[s->nkerns++] = (Kern){ code, pipe };
+  return pipe;
+}
+// (a run's temporary buffers: gone once it is submitted)
+static WGPUBuffer temps[256]; static int ntemps;
+static WGPUBuffer temp_of(uint64_t size, WGPUBufferUsage usage) {
+  WGPUBufferDescriptor bd = { 0 }; bd.size = size < 16 ? 16 : size; bd.usage = usage;
+  WGPUBuffer b = wgpuDeviceCreateBuffer(device, &bd);
+  if (ntemps < 256) temps[ntemps++] = b;
+  return b;
+}
+static WGPUBuffer meta(uint32_t a, uint32_t b) {
+  uint32_t v[4] = { a, b, 0, 0 };
+  WGPUBuffer u = gpu_buffer(v, 16, WGPUBufferUsage_Uniform);
+  if (ntemps < 256) temps[ntemps++] = u;
+  return u;
+}
+static WGPUBindGroupEntry ent(uint32_t binding, WGPUBuffer b, uint64_t size) { WGPUBindGroupEntry e = { 0 }; e.binding = binding; e.buffer = b; e.size = size; return e; }
+static const char *dispatch(WGPUCommandEncoder enc, WGPUComputePipeline pipe, WGPUBindGroupEntry *e, int ne, uint32_t groups) {
+  static char msg[256];
+  if (!pipe) return "scene.run: its kernel did not compile";
+  uint32_t maxG = limits.maxComputeWorkgroupsPerDimension, gx = groups < maxG ? groups : maxG, gy = gx ? (groups + gx - 1) / gx : 0;
+  if (gy > maxG) { snprintf(msg, sizeof msg, "scene.run: %u workgroups are more than a dispatch can have", groups); return msg; }
+  WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
+  WGPUBindGroupDescriptor bd = { 0 }; bd.layout = bgl; bd.entryCount = (size_t)ne; bd.entries = e;
+  WGPUBindGroup bg = wgpuDeviceCreateBindGroup(device, &bd);
+  WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
+  wgpuComputePassEncoderSetPipeline(pass, pipe);
+  wgpuComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
+  if (groups) wgpuComputePassEncoderDispatchWorkgroups(pass, gx, gy, 1);
+  wgpuComputePassEncoderEnd(pass); wgpuComputePassEncoderRelease(pass);
+  wgpuBindGroupRelease(bg); wgpuBindGroupLayoutRelease(bgl);
+  return NULL;
+}
+// (sums so far, in place, as scene3d-web's scanIn)
+static char *scan_code(const char *t, int add) {
+  SB b = { 0 };
+  if (add) sb_addf(&b, "@group(0) @binding(0) var<storage, read_write> d: array<%s>;\n@group(0) @binding(1) var<storage, read> sums: array<%s>;\n"
+    "@compute @workgroup_size(256) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {\n"
+    "  let b = wg.x + wg.y * nw.x;\n  let i = b * 256u + l;\n  if (i < arrayLength(&d)) { d[i] = d[i] + sums[b]; }\n}", t, t);
+  else sb_addf(&b, "@group(0) @binding(0) var<storage, read_write> d: array<%s>;\n@group(0) @binding(1) var<storage, read_write> sums: array<%s>;\n"
+    "var<workgroup> sh: array<%s, 512>;\n"
+    "@compute @workgroup_size(256) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {\n"
+    "  let b = wg.x + wg.y * nw.x;\n  let i = b * 256u + l;\n  let n = arrayLength(&d);\n  var v: %s;\n  if (i < n) { v = d[i]; }\n  sh[l] = v;\n  workgroupBarrier();\n"
+    "  var src = 0u;\n  for (var o = 1u; o < 256u; o = o * 2u) {\n    var s = sh[src + l];\n    if (l >= o) { s = s + sh[src + l - o]; }\n"
+    "    sh[256u - src + l] = s;\n    workgroupBarrier();\n    src = 256u - src;\n  }\n"
+    "  if (i < n) { if (l == 0u) { d[i] = %s(0); } else { d[i] = sh[src + l - 1u]; } }\n"
+    "  if (l == 255u && b < arrayLength(&sums)) { sums[b] = sh[src + 255u]; }\n}", t, t, t, t, t);
+  return sb_take(&b);
+}
+static const char *scan_in(Scene *s, WGPUCommandEncoder enc, WGPUBuffer buf, uint32_t count, const char *t) {
+  uint32_t blocks = (count + 255) / 256;
+  WGPUBuffer sums = temp_of((uint64_t)blocks * 4, STORE);
+  WGPUBindGroupEntry e[2] = { ent(0, buf, (uint64_t)count * 4), ent(1, sums, (uint64_t)blocks * 4) };
+  const char *err = dispatch(enc, pipe_of(s, scan_code(t, 0)), e, 2, blocks);
+  if (err || blocks <= 1) return err;
+  if ((err = scan_in(s, enc, sums, blocks, t))) return err;
+  return dispatch(enc, pipe_of(s, scan_code(t, 1)), e, 2, blocks);
+}
+// (a bitonic sort of count pairs of u32s, as scene3d-web's bitonic)
+#define MG_LESS "fn mg_less(a: vec2u, b: vec2u) -> bool { return a.x < b.x || (a.x == b.x && a.y < b.y); }\n"
+static char *local_code(int full) {
+  SB b = { 0 };
+  sb_add(&b, MG_LESS "@group(0) @binding(0) var<storage, read_write> p: array<vec2u>;\n@group(0) @binding(1) var<uniform> kj: vec4u;\n"
+    "var<workgroup> sh: array<vec2u, 256>;\n"
+    "@compute @workgroup_size(256) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {\n"
+    "  let base = (wg.x + wg.y * nw.x) * 256u;\n  sh[l] = p[base + l];\n  _ = kj.x;\n  workgroupBarrier();\n");
+  sb_addf(&b, "  for (var k = %s; k <= %s; k = k * 2u) {\n    for (var j = %s; j > 0u; j = j / 2u) {\n", full ? "2u" : "kj.x", full ? "256u" : "kj.x", full ? "k / 2u" : "128u");
+  sb_add(&b, "      let o = l ^ j;\n      if (o > l) {\n        let a = sh[l];\n        let b = sh[o];\n        let up = ((base + l) & k) == 0u;\n"
+    "        if (mg_less(b, a) == up) { sh[l] = b; sh[o] = a; }\n      }\n      workgroupBarrier();\n    }\n  }\n  p[base + l] = sh[l];\n}");
+  return sb_take(&b);
+}
+static char *global_code(void) {
+  return xstrdup(MG_LESS "@group(0) @binding(0) var<storage, read_write> p: array<vec2u>;\n@group(0) @binding(1) var<uniform> kj: vec4u;\n"
+    "@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {\n"
+    "  let i = g.x + g.y * nw.x * 256u;\n  let o = i ^ kj.y;\n  if (o > i && o < arrayLength(&p)) {\n    let a = p[i];\n    let b = p[o];\n"
+    "    let up = (i & kj.x) == 0u;\n    if (mg_less(b, a) == up) { p[i] = b; p[o] = a; }\n  }\n}");
+}
+static const char *bitonic(Scene *s, WGPUCommandEncoder enc, WGPUBuffer buf, uint32_t count) {
+  uint32_t groups = count / 256; const char *err;
+  WGPUBindGroupEntry e[2] = { ent(0, buf, (uint64_t)count * 8), ent(1, meta(0, 0), 16) };
+  if ((err = dispatch(enc, pipe_of(s, local_code(1)), e, 2, groups))) return err;
+  for (uint32_t k = 512; k <= count; k *= 2) {
+    for (uint32_t j = k / 2; j >= 256; j /= 2) {
+      e[1] = ent(1, meta(k, j), 16);
+      if ((err = dispatch(enc, pipe_of(s, global_code()), e, 2, groups))) return err;
+    }
+    e[1] = ent(1, meta(k, 128), 16);
+    if ((err = dispatch(enc, pipe_of(s, local_code(0)), e, 2, groups))) return err;
+  }
+  return NULL;
 }
 static const char *run(Scene *s, J *d) {
   static char msg[512];
   J *k = jget(d, "kernel"), *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *from = jget(d, "from");
-  const char *outName = jstr(jget(d, "out"));
+  const char *outName = jstr(jget(d, "out")), *countsName = jstr(jget(d, "counts")), *kind = jstr(jget(k, "kind"));
+  int S = (int)jnum(jget(k, "size"), 64);
   WGPUBuffer inb[32]; uint64_t insz[32];
-  if (ins->len > 30) return "scene.run: more than 30 buffers read";
+  if (ins->len > 28) return "scene.run: more than 28 buffers read";
   for (int j = 0; j < ins->len; j++) {
     const char *bn = jstr(jget(ins->items[j], "name")), *name = jstr(jget(from, bn));
     Buf *have = buf_find(s, name);
@@ -1121,62 +1335,91 @@ static const char *run(Scene *s, J *d) {
     Lay *want = lay_of(jget(ins->items[j], "layout")); SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
     if (strcmp(have->sig, sg.s)) { snprintf(msg, sizeof msg, "buffer %s holds %s, not the %s %s is", name, have->sig, sg.s, bn); free(sg.s); return msg; }
     free(sg.s);
-    if (!strcmp(name, outName)) { snprintf(msg, sizeof msg, "buffer %s is read and written by one run: run two in turn", name); return msg; }
+    if (!strcmp(name, outName) || !strcmp(name, countsName)) { snprintf(msg, sizeof msg, "buffer %s is read and written by one run: run two in turn", name); return msg; }
     inb[j] = have->buf; insz[j] = have->size;
   }
-  uint32_t n = (uint32_t)jnum(jget(d, "n"), 0);
+  uint32_t n = (uint32_t)jnum(jget(d, "n"), 0), cells = (uint32_t)jnum(jget(d, "cells"), 0);
+  int isScan = !strcmp(kind, "scan"), isOrder = !strcmp(kind, "order"), isBin = !strcmp(kind, "bin");
+  int into = !strcmp(kind, "scatter") || !strcmp(kind, "accumulate");
+  uint32_t count = n;
+  if (isScan) count = n + 1;
+  if (isOrder) { count = 256; while (count < n) count *= 2; }
+  if (isBin) count = cells * (uint32_t)jnum(jget(k, "cap"), 1);
   const char *err = NULL;
-  Buf *out = keep(s, outName, lay_of(jget(k, "out")), n, NULL, &err);
-  if (!out) return err;
-  // (the pipeline, by its code)
-  char *code = kernel_wgsl(k);
-  WGPUComputePipeline pipe = NULL;
-  for (int i = 0; i < s->nkerns; i++) if (!strcmp(s->kerns[i].key, code)) { pipe = s->kerns[i].pipe; free(code); code = NULL; break; }
-  if (code) {
-    int bad = 0;
-    WGPUShaderModule m = module_of(code, &bad);
-    if (!bad) {
-      WGPUComputePipelineDescriptor cd = { 0 }; cd.compute.module = m; cd.compute.entryPoint = SV("main");
-      pipe = wgpuDeviceCreateComputePipeline(device, &cd);
-    }
-    wgpuShaderModuleRelease(m);
-    s->kerns = xrealloc(s->kerns, sizeof(Kern) * (size_t)(s->nkerns + 1));
-    s->kerns[s->nkerns++] = (Kern){ code, pipe };
+  WGPUBuffer outb; uint64_t outsz;
+  Buf *res = NULL, *counts = NULL;
+  if (into) {
+    Buf *have = buf_find(s, outName);
+    if (!have) { snprintf(msg, sizeof msg, "scene.run: buffer %s is made beforehand (a scatter or accumulate writes into it)", outName); return msg; }
+    Lay *want = lay_of(jget(k, "out")); SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
+    if (strcmp(have->sig, sg.s)) { snprintf(msg, sizeof msg, "buffer %s holds %s, not the %s the kernel writes", outName, have->sig, sg.s); free(sg.s); return msg; }
+    free(sg.s);
+    outb = have->buf; outsz = have->size;
+  } else if (isOrder) {
+    if (!(res = keep(s, outName, lay_of(jget(k, "out")), n, NULL, &err))) return err;
+    outb = temp_of((uint64_t)count * 8, STORE); outsz = (uint64_t)count * 8;
+  } else {
+    Buf *out = keep(s, outName, lay_of(jget(k, "out")), count, NULL, &err);
+    if (!out) return err;
+    outb = out->buf; outsz = out->size;
   }
-  if (!pipe) return "scene.run: its kernel did not compile";
+  if (isBin) {
+    J *lj = NULL; Arena *ar = NULL; const char *perr;
+    const char *ls = "{\"k\":\"i\",\"n\":1,\"fields\":[]}";
+    lj = jparse(ls, strlen(ls), &ar, &perr);
+    counts = keep(s, countsName, lay_of(lj), cells, NULL, &err);
+    arena_free(ar);
+    if (!counts) return err;
+  }
+  char *code = kernel_wgsl(k);
+  int usesN = strstr(code, "var<uniform> mg_n") != NULL;
+  WGPUComputePipeline pipe = pipe_of(s, code);
   WGPUBindGroupEntry e[34]; memset(e, 0, sizeof e);
   int ne = 0;
-  for (int j = 0; j < ins->len; j++) { e[ne].binding = (uint32_t)j; e[ne].buffer = inb[j]; e[ne].size = insz[j]; ne++; }
-  e[ne].binding = (uint32_t)ins->len; e[ne].buffer = out->buf; e[ne].size = out->size; ne++;
-  WGPUBuffer ub = NULL;
+  for (int j = 0; j < ins->len; j++) e[ne++] = ent((uint32_t)j, inb[j], insz[j]);
+  e[ne++] = ent((uint32_t)ins->len, outb, outsz);
   if (un->len) {
     J *own[64]; int no = un->len < 64 ? un->len : 64;
     for (int i = 0; i < no; i++) own[i] = un->items[i];
     const char *uerr; int size = own_layout(own, no, NULL, &uerr);
     if (size < 0) return uerr;
     uint8_t bytes[256] = { 0 }; own_pack(own, no, bytes);
-    ub = gpu_buffer(bytes, size < 16 ? 16 : (size_t)size, WGPUBufferUsage_Uniform);
-    e[ne].binding = (uint32_t)ins->len + 1; e[ne].buffer = ub; e[ne].size = (uint64_t)(size < 16 ? 16 : size); ne++;
+    WGPUBuffer ub = gpu_buffer(bytes, size < 16 ? 16 : (size_t)size, WGPUBufferUsage_Uniform);
+    if (ntemps < 256) temps[ntemps++] = ub;
+    e[ne++] = ent((uint32_t)ins->len + 1, ub, (uint64_t)(size < 16 ? 16 : size));
   }
-  WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
-  WGPUBindGroupDescriptor bd = { 0 }; bd.layout = bgl; bd.entryCount = (size_t)ne; bd.entries = e;
-  WGPUBindGroup bg = wgpuDeviceCreateBindGroup(device, &bd);
+  if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, meta(n, 0), 16);
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
-  WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
-  wgpuComputePassEncoderSetPipeline(pass, pipe);
-  wgpuComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
-  // (past maxComputeWorkgroupsPerDimension workgroups, rows of them; a
-  // reducing kernel's, an element a workgroup)
-  uint32_t per = (uint32_t)jnum(jget(k, "per"), 64); if (per < 1) per = 64;
-  uint32_t groups = (n + per - 1) / per, maxG = limits.maxComputeWorkgroupsPerDimension;
-  uint32_t gx = groups < maxG ? groups : maxG, gy = gx ? (groups + gx - 1) / gx : 0;
-  if (gy > maxG) { snprintf(msg, sizeof msg, "scene.run: %u elements are more than a dispatch can have", n); err = msg; }
-  else if (groups) wgpuComputePassEncoderDispatchWorkgroups(pass, gx, gy, 1);
-  wgpuComputePassEncoderEnd(pass); wgpuComputePassEncoderRelease(pass);
+  if (isBin) { wgpuCommandEncoderClearBuffer(enc, counts->buf, 0, counts->size); e[ne++] = ent((uint32_t)ins->len + 3, counts->buf, counts->size); }
+  // (a reducing kernel's: an element a workgroup)
+  uint32_t per = (uint32_t)jnum(jget(k, "per"), 0);
+  uint32_t threads = (isScan || isOrder) ? count : n;
+  err = dispatch(enc, pipe, e, ne, per ? (n + per - 1) / per : (threads + (uint32_t)S - 1) / (uint32_t)S);
+  if (!err && isScan) err = scan_in(s, enc, outb, count, jstr(jget(k, "key")));
+  if (!err && isOrder) {
+    err = bitonic(s, enc, outb, count);
+    if (!err) {
+      SB c = { 0 };
+      sb_addf(&c, "struct MgOrdered { mkey: %s, mindex: i32, }\n@group(0) @binding(0) var<storage, read> p: array<vec2u>;\n"
+        "@group(0) @binding(1) var<storage, read_write> o: array<MgOrdered>;\n"
+        "@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {\n"
+        "  let i = g.x + g.y * nw.x * 64u;\n  if (i >= arrayLength(&o)) { return; }\n  let x = p[i].x;\n  o[i] = MgOrdered(%s, i32(p[i].y));\n}",
+        jstr(jget(k, "key")), keyFrom(jstr(jget(k, "key"))));
+      WGPUBindGroupEntry f[2] = { ent(0, outb, (uint64_t)count * 8), ent(1, res->buf, res->size) };
+      err = dispatch(enc, pipe_of(s, sb_take(&c)), f, 2, (n + 63) / 64);
+    }
+  }
   submit(enc);
-  wgpuBindGroupRelease(bg); wgpuBindGroupLayoutRelease(bgl);
-  if (ub) { wgpuBufferDestroy(ub); wgpuBufferRelease(ub); }
+  for (int i = 0; i < ntemps; i++) { wgpuBufferDestroy(temps[i]); wgpuBufferRelease(temps[i]); }
+  ntemps = 0;
   return err;
+}
+static void clear_buf(Scene *s, J *d) {
+  Buf *b = buf_find(s, jstr(jget(d, "name")));
+  if (!b) { warn("scene.clear: no buffer %s", jstr(jget(d, "name"))); return; }
+  WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
+  wgpuCommandEncoderClearBuffer(enc, b->buf, 0, b->size);
+  submit(enc);
 }
 
 // ── messages ────────────────────────────────────────────────────────
@@ -1234,13 +1477,17 @@ static void mesh(Scene *s, J *d, const uint8_t *bin, size_t nbin) {
   size_t at = 0;
   float *pos = take(bin, nbin, &at, np, 4), *nor0 = take(bin, nbin, &at, nn, 4), *col0 = take(bin, nbin, &at, nc, 4);
   uint32_t *idx = take(bin, nbin, &at, ni, 4);
+  const char *topo = jstr(jget(d, "topology"))[0] ? jstr(jget(d, "topology")) : "triangles";
+  J *aj = jget(d, "attrs"); int na = aj->len;
+  float **ad = xcalloc((size_t)(na ? na : 1), sizeof(float *));
+  for (int a = 0; a < na; a++) if (!(ad[a] = take(bin, nbin, &at, (size_t)jnum(jget(aj->items[a], "n"), 0), 4)) && jnum(jget(aj->items[a], "n"), 0) > 0) { free(ad); warn("scene.mesh %s: fewer bytes than its attributes", jstr(jget(d, "name"))); return; }
   if ((np && !pos) || (nn && !nor0) || (nc && !col0) || (ni && !idx)) { warn("scene.mesh %s: fewer bytes than its numbers", jstr(jget(d, "name"))); return; }
   size_t nv = np / 3;
   // (no normals: each vertex's faces' normals; no colours: white)
   float *nor = xcalloc(np ? np : 1, sizeof(float)), *col = xmalloc(sizeof(float) * (np ? np : 1));
   if (nn == np && np) memcpy(nor, nor0, np * 4);
   else {
-    for (size_t i = 0; i + 2 < ni; i += 3) {
+    for (size_t i = 0; i + 2 < ni && !strcmp(topo, "triangles"); i += 3) {
       uint32_t a = idx[i], b = idx[i + 1], c = idx[i + 2];
       if (a >= nv || b >= nv || c >= nv) continue;
       float e1[3] = { pos[b * 3] - pos[a * 3], pos[b * 3 + 1] - pos[a * 3 + 1], pos[b * 3 + 2] - pos[a * 3 + 2] };
@@ -1248,14 +1495,25 @@ static void mesh(Scene *s, J *d, const uint8_t *bin, size_t nbin) {
       v3cross(e1, e2, fn);
       for (int k = 0; k < 3; k++) { nor[a * 3 + k] += fn[k]; nor[b * 3 + k] += fn[k]; nor[c * 3 + k] += fn[k]; }
     }
-    for (size_t v = 0; v < nv; v++) v3norm(nor + v * 3);
+    for (size_t v = 0; v < nv; v++) { float *q = nor + v * 3; if (q[0] == 0 && q[1] == 0 && q[2] == 0) q[2] = 1; else v3norm(q); }
   }
   if (nc == np && np) memcpy(col, col0, np * 4);
   else for (size_t i = 0; i < np; i++) col[i] = 1;
   const char *name = jstr(jget(d, "name"));
   Mesh *m = mesh_find(s, name);
-  if (m) { WGPUBuffer bs[4] = { m->pos, m->nor, m->col, m->idx }; for (int i = 0; i < 4; i++) { wgpuBufferDestroy(bs[i]); wgpuBufferRelease(bs[i]); } }
+  if (m) {
+    WGPUBuffer bs[4] = { m->pos, m->nor, m->col, m->idx }; for (int i = 0; i < 4; i++) { wgpuBufferDestroy(bs[i]); wgpuBufferRelease(bs[i]); }
+    for (int a = 0; a < m->nattrs; a++) { wgpuBufferDestroy(m->attrs[a].buf); wgpuBufferRelease(m->attrs[a].buf); free(m->attrs[a].name); }
+    free(m->attrs); free(m->topology);
+  }
   else { s->meshes = xrealloc(s->meshes, sizeof(Mesh) * (size_t)(s->nmeshes + 1)); m = &s->meshes[s->nmeshes++]; m->name = xstrdup(name); }
+  m->topology = xstrdup(topo); m->nattrs = na; m->attrs = xcalloc((size_t)(na ? na : 1), sizeof(Attr));
+  for (int a = 0; a < na; a++) {
+    size_t an = (size_t)jnum(jget(aj->items[a], "n"), 0);
+    m->attrs[a].name = xstrdup(jstr(jget(aj->items[a], "name"))); m->attrs[a].k = nv ? (int)(an / nv) : 1;
+    m->attrs[a].buf = gpu_buffer(ad[a], an * 4, WGPUBufferUsage_Vertex);
+  }
+  free(ad);
   m->pos = gpu_buffer(pos, np * 4, WGPUBufferUsage_Vertex); m->nor = gpu_buffer(nor, np * 4, WGPUBufferUsage_Vertex);
   m->col = gpu_buffer(col, np * 4, WGPUBufferUsage_Vertex); m->idx = gpu_buffer(idx, ni * 4, WGPUBufferUsage_Index);
   m->count = (uint32_t)ni;
@@ -1317,6 +1575,7 @@ static void handle(J *msg, Arena **arena, const uint8_t *bin, size_t nbin) {
   else if (!strcmp(what, "skip")) s->waiting = 0;
   else if (!strcmp(what, "buffer")) buffer(s, d, bin, nbin);
   else if (!strcmp(what, "run")) { if (device) { const char *e = run(s, d); if (e) warn("%s", e); } }
+  else if (!strcmp(what, "clear")) { if (device) clear_buf(s, d); }
   else if (!strcmp(what, "read")) {
     const char *name = jstr(jget(d, "name"));
     Buf *b = device ? buf_find(s, name) : NULL;
