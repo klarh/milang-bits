@@ -408,19 +408,27 @@ static void own_wgsl(SB *b, J **own, int n, int group) {
 }
 
 // ── an item's stages, in WGSL (as scene3d-web's wgslOf) ─────────────
-typedef struct { J *it, *vert, *shade, *inst, *attrs; J *own[64]; int nown; const char *cull; } Item;
+typedef struct { J *it, *vert, *shade, *inst, *attrs; J *own[64]; int nown; const char *cull; J *tex[8]; int ntex; } Item;
 static void item_of(J *it, Item *o) {
   memset(o, 0, sizeof *o);
   o->it = it; o->vert = jhas(it, "vert") ? jget(it, "vert") : NULL; o->shade = jhas(it, "shade") ? jget(it, "shade") : NULL;
   o->inst = jhas(it, "inst") ? jget(it, "inst") : NULL;
   o->attrs = o->vert && jhas(it, "attrs") ? jget(it, "attrs") : NULL;
   o->cull = jstr(jget(it, "cull"))[0] ? jstr(jget(it, "cull")) : "none";
+  // (the textures its stages read, once each)
+  J *ts[2] = { o->vert ? jget(o->vert, "textures") : NULL, o->shade ? jget(o->shade, "textures") : NULL };
+  for (int s = 0; s < 2; s++) if (ts[s]) for (int i = 0; i < ts[s]->len && o->ntex < 8; i++) {
+    int seen = 0;
+    for (int k = 0; k < o->ntex; k++) if (!strcmp(jstr(jget(o->tex[k], "name")), jstr(jget(ts[s]->items[i], "name")))) seen = 1;
+    if (!seen) o->tex[o->ntex++] = ts[s]->items[i];
+  }
   J *srcs[2] = { o->vert ? jget(o->vert, "uniforms") : NULL, o->shade ? jget(o->shade, "uniforms") : NULL };
   for (int s = 0; s < 2; s++) if (srcs[s]) for (int i = 0; i < srcs[s]->len && o->nown < 64; i++) o->own[o->nown++] = srcs[s]->items[i];
 }
 static char *item_key(Item *it) {
   SB b = { 0 };
-  sb_addf(&b, "%s|", it->cull);
+  for (int i = 0; i < it->ntex; i++) sb_addf(&b, "%s,", jstr(jget(it->tex[i], "id")));
+  sb_addf(&b, "|%s|", it->cull);
   if (it->attrs) for (int i = 0; i < it->attrs->len; i++) sb_addf(&b, "%s%d,", jstr(jget(it->attrs->items[i], "id")), (int)jnum(jget(it->attrs->items[i], "k"), 1));
   sb_add(&b, "|");
   if (it->inst) sb_addf(&b, "%s:%s|", jstr(jget(it->inst, "ty")), jstr(jget(it->inst, "pos")));
@@ -448,10 +456,23 @@ static void wgsl_vo(SB *b, J *vert) {
   }
   sb_add(b, " };\n");
 }
+static void wgsl_tex(SB *b, Item *it) {
+  if (!it->ntex) return;
+  sb_add(b, "@group(3) @binding(0) var mgsamp: sampler;\n");
+  for (int i = 0; i < it->ntex; i++) sb_addf(b, "@group(3) @binding(%d) var %s: texture_2d<f32>;\n", i + 1, jstr(jget(it->tex[i], "id")));
+}
+// (the locations a shading function gives colours for: 0, and its
+// color1..color3's)
+static int outs_of(Item *it, int k) {
+  if (k == 0) return 1;
+  J *more = it->shade ? jget(it->shade, "more") : &J_none;
+  for (int i = 0; i < more->len; i++) if ((int)jnum(jget(more->items[i], "k"), 0) == k) return 1;
+  return 0;
+}
 static void wgsl_of(Item *it, char **vs, char **fs) {
   SB v = { 0 }, f = { 0 };
   J *vert = it->vert, *shade = it->shade, *inst = it->inst;
-  sb_add(&v, WGSL_U); wgsl_vo(&v, vert);
+  sb_add(&v, WGSL_U); wgsl_vo(&v, vert); wgsl_tex(&v, it);
   if (inst) {
     if (!vert) { sb_add(&v, jstr(jget(inst, "decls"))); sb_add(&v, "\n"); }
     sb_addf(&v, "@group(2) @binding(0) var<storage, read> mgi: array<%s>;\n", jstr(jget(inst, "ty")));
@@ -490,7 +511,7 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
   }
   sb_add(&v, "  return o;\n}");
 
-  sb_add(&f, WGSL_U); wgsl_vo(&f, vert);
+  sb_add(&f, WGSL_U); wgsl_vo(&f, vert); wgsl_tex(&f, it);
   sb_add(&f,
     "\nfn mg_fog(c: vec3f, w: vec3f) -> vec3f {\n"
     "  var rgb = c;\n"
@@ -505,19 +526,31 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
     // (a shading function's colour: of its result, or the record's color;
     // and its depth, and whether it is discarded)
     int depth = jtrue(jget(shade, "depth")), discard = jtrue(jget(shade, "discard"));
+    J *more = jget(shade, "more"); int fo = depth || more->len;
     const char *col = jhas(shade, "whole") && jnum(jget(shade, "whole"), 1) == 0 ? "r.mcolor" : "r";
     sb_add(&f, jstr(jget(shade, "wgsl")));
-    if (depth) sb_add(&f, "\nstruct FO { @location(0) c: vec4f, @builtin(frag_depth) d: f32 }");
+    if (fo) {
+      sb_add(&f, "\nstruct FO { @location(0) c: vec4f, ");
+      for (int i = 0; i < more->len; i++) sb_addf(&f, "@location(%d) c%d: vec4f, ", (int)jnum(jget(more->items[i], "k"), 1), (int)jnum(jget(more->items[i], "k"), 1));
+      sb_add(&f, depth ? "@builtin(frag_depth) d: f32 }" : "}");
+    }
     sb_addf(&f, "\n@fragment fn fs(i: VO, @builtin(front_facing) ff: bool) -> %s {\n"
                "  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w, ff, i.pos.xyz, u.view, u.proj",
-               depth ? "FO" : "@location(0) vec4f");
+               fo ? "FO" : "@location(0) vec4f");
     J *ex = jget(shade, "extras");
     for (int i = 0; i < ex->len; i++) sb_addf(&f, ", i.x%s", jstr(ex->items[i]));
     sb_add(&f, ");\n  let r = mg_shade(s);");
     if (discard) sb_add(&f, "\n  if (r.mdiscard) { discard; }");
     if ((int)jnum(jget(shade, "n"), 3) == 4) sb_addf(&f, "\n  let c = vec4f(mg_fog(%s.rgb, i.w), %s.a);", col, col);
     else sb_addf(&f, "\n  let c = vec4f(mg_fog(%s, i.w), i.c.a);", col);
-    sb_add(&f, depth ? "\n  return FO(c, r.mdepth);\n}" : "\n  return c;\n}");
+    if (fo) {
+      sb_add(&f, "\n  return FO(c");
+      for (int i = 0; i < more->len; i++) {
+        const char *id = jstr(jget(more->items[i], "id"));
+        if ((int)jnum(jget(more->items[i], "n"), 4) == 4) sb_addf(&f, ", r.m%s", id); else sb_addf(&f, ", vec4f(r.m%s, 1.0)", id);
+      }
+      sb_add(&f, depth ? ", r.mdepth);\n}" : ");\n}");
+    } else sb_add(&f, "\n  return c;\n}");
   } else {
     sb_add(&f,
       "\n@fragment fn fs(i: VO) -> @location(0) vec4f {\n"
@@ -541,6 +574,7 @@ static WGPUQueue queue;
 static WGPULimits limits;
 static WGPUBindGroupLayout layout0, layout1, layout2, layoutNone;
 static WGPUBindGroup bindNone;
+static WGPUSampler sampler;   // (textures read: one, linear, clamped)
 static int offscreen;
 static const char *gpuError;  // why there is no device
 
@@ -597,6 +631,10 @@ static int gpu_init(WGPUSurface surface) {
   layout2 = uniformLayout(WGPUShaderStage_Vertex, WGPUBufferBindingType_ReadOnlyStorage, 0);
   WGPUBindGroupLayoutDescriptor nd = { 0 };
   layoutNone = wgpuDeviceCreateBindGroupLayout(device, &nd);
+  WGPUSamplerDescriptor sd = { 0 };
+  sd.magFilter = sd.minFilter = WGPUFilterMode_Linear; sd.mipmapFilter = WGPUMipmapFilterMode_Nearest;
+  sd.addressModeU = sd.addressModeV = sd.addressModeW = WGPUAddressMode_ClampToEdge; sd.lodMinClamp = 0; sd.lodMaxClamp = 32; sd.maxAnisotropy = 1;
+  sampler = wgpuDeviceCreateSampler(device, &sd);
   WGPUBindGroupDescriptor bd = { 0 }; bd.layout = layoutNone;
   bindNone = wgpuDeviceCreateBindGroup(device, &bd);
   return 1;
@@ -634,6 +672,7 @@ typedef struct { char *name; int k; WGPUBuffer buf; } Attr;
 typedef struct { char *name; WGPUBuffer pos, nor, col, idx; uint32_t count; char *topology; Attr *attrs; int nattrs; } Mesh;
 typedef struct { char *name; WGPUBuffer buf; Lay *layout; uint32_t n; int stride; uint64_t size; char *sig; WGPUBindGroup inst; } Buf;
 typedef struct { char *key; WGPURenderPipeline pipe; } Pipe;
+typedef struct { char *name; int width, height; WGPUTextureFormat fmt; WGPUTexture tex; int w, h; } Tex;
 typedef struct { char *key; WGPUComputePipeline pipe; } Kern;
 #define TABLE(T, name) static T *name##_find(T *xs, int n, const char *k) { for (int i = 0; i < n; i++) if (!strcmp(xs[i].name, k)) return &xs[i]; return NULL; }
 
@@ -651,6 +690,8 @@ typedef struct Scene {
   Buf *bufs; int nbufs;
   Pipe *pipes; int npipes;
   Kern *kerns; int nkerns;
+  Tex *texs; int ntexs;         // textures, by name
+  WGPUTexture depth1; int d1w, d1h;  // a depth buffer for drawing into textures
   Arena *lastArena; J *last;    // the last frame drawn
   Arena *pendArena; J *pending; // the frame to draw next
   char *frames; int waiting; double lastT, sentAt;
@@ -810,6 +851,7 @@ static void onFocus(GLFWwindow *w, int focused) {
   nheld = 0;
 }
 
+static void mesh(Scene *s, J *d, const uint8_t *bin, size_t nbin);
 static Scene *scene_open(J *d) {
   const char *id = jstr(jget(d, "id"));
   Scene *s = scene_find(id);
@@ -857,6 +899,17 @@ static Scene *scene_open(J *d) {
     glfwSetWindowFocusCallback(s->win, onFocus);
   }
 done:
+  if (!err && device) {
+    // (a triangle over all of a target: post's mesh)
+    static const float full[9] = { -1, -1, 0, 3, -1, 0, -1, 3, 0 };
+    static const uint32_t fi[3] = { 0, 1, 2 };
+    uint8_t bin[48]; memcpy(bin, full, 36); memcpy(bin + 36, fi, 12);
+    const char *js = "{\"name\":\"mg_full\",\"np\":9,\"nn\":0,\"nc\":0,\"ni\":3,\"attrs\":[]}";
+    Arena *ar = NULL; const char *perr;
+    J *md = jparse(js, strlen(js), &ar, &perr);
+    if (md) mesh(s, md, bin, sizeof bin);
+    arena_free(ar);
+  }
   post_ready(id, err);
   return s;
 }
@@ -868,8 +921,27 @@ static WGPUPrimitiveTopology topo_of(const char *t) {
        : WGPUPrimitiveTopology_TriangleList;
 }
 static const WGPUVertexFormat FMT[5] = { WGPUVertexFormat_Float32, WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x4 };
-static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt, const char *blendMode, const char *topo) {
-  char *k0 = item_key(it); SB kb = { 0 }; sb_addf(&kb, "%d|%s|%s|%s", (int)fmt, blendMode, topo, k0); free(k0);
+// (textures read: a sampler, and a layout for each count of them)
+
+static WGPUBindGroupLayout texLayouts[9];
+static WGPUBindGroupLayout tex_layout(int n) {
+  if (texLayouts[n]) return texLayouts[n];
+  WGPUBindGroupLayoutEntry e[9]; memset(e, 0, sizeof e);
+  e[0].binding = 0; e[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; e[0].sampler.type = WGPUSamplerBindingType_Filtering;
+  for (int i = 1; i <= n; i++) {
+    e[i].binding = (uint32_t)i; e[i].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+    e[i].texture.sampleType = WGPUTextureSampleType_Float; e[i].texture.viewDimension = WGPUTextureViewDimension_2D;
+  }
+  WGPUBindGroupLayoutDescriptor d = { 0 }; d.entryCount = (size_t)n + 1; d.entries = e;
+  return texLayouts[n] = wgpuDeviceCreateBindGroupLayout(device, &d);
+}
+// (where a frame is drawn: the window (or an image standing in for it),
+// multisampled and resolved; or its textures (into), once a pixel)
+typedef struct { WGPUTextureView views[4]; WGPUTextureFormat fmts[4]; int n, w, h, samples; float aspect; } Target;
+static WGPURenderPipeline pipeline_of(Scene *s, Item *it, Target *tg, const char *blendMode, const char *topo) {
+  char *k0 = item_key(it); SB kb = { 0 };
+  for (int i = 0; i < tg->n; i++) sb_addf(&kb, "%d,", (int)tg->fmts[i]);
+  sb_addf(&kb, "|%d|%s|%s|%s", tg->samples, blendMode, topo, k0); free(k0);
   char *key = sb_take(&kb);
   for (int i = 0; i < s->npipes; i++) if (!strcmp(s->pipes[i].key, key)) { free(key); return s->pipes[i].pipe; }
   char *vs, *fs; wgsl_of(it, &vs, &fs);
@@ -877,9 +949,9 @@ static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt,
   WGPUShaderModule mv = module_of(vs, &bad), mf = module_of(fs, &bad);
   WGPURenderPipeline p = NULL;
   if (!bad) {
-    WGPUBindGroupLayout groups[3] = { layout0, it->nown ? layout1 : layoutNone, layout2 };
+    WGPUBindGroupLayout groups[4] = { layout0, it->nown ? layout1 : layoutNone, it->inst ? layout2 : layoutNone, it->ntex ? tex_layout(it->ntex) : layoutNone };
     WGPUPipelineLayoutDescriptor pld = { 0 };
-    pld.bindGroupLayoutCount = it->inst ? 3 : it->nown ? 2 : 1; pld.bindGroupLayouts = groups;
+    pld.bindGroupLayoutCount = it->ntex ? 4 : it->inst ? 3 : it->nown ? 2 : 1; pld.bindGroupLayouts = groups;
     WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(device, &pld);
     int na = it->attrs ? it->attrs->len : 0; if (na > 8) na = 8;
     WGPUVertexAttribute attrs[11]; WGPUVertexBufferLayout vbl[11];
@@ -895,8 +967,10 @@ static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt,
     WGPUBlendState blend = { { WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha },
                              { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha } };
     if (over) { blend.color = (WGPUBlendComponent){ op, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_One }; blend.alpha = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_One }; }
-    WGPUColorTargetState ct = { 0 }; ct.format = fmt; ct.blend = &blend; ct.writeMask = WGPUColorWriteMask_All;
-    WGPUFragmentState fst = { 0 }; fst.module = mf; fst.entryPoint = SV("fs"); fst.targetCount = 1; fst.targets = &ct;
+    // (a target the shading gives no colour for: left as it is)
+    WGPUColorTargetState ct[4]; memset(ct, 0, sizeof ct);
+    for (int k = 0; k < tg->n; k++) { ct[k].format = tg->fmts[k]; ct[k].blend = &blend; ct[k].writeMask = outs_of(it, k) ? WGPUColorWriteMask_All : WGPUColorWriteMask_None; }
+    WGPUFragmentState fst = { 0 }; fst.module = mf; fst.entryPoint = SV("fs"); fst.targetCount = (size_t)tg->n; fst.targets = ct;
     WGPUDepthStencilState ds = { 0 };
     ds.format = WGPUTextureFormat_Depth24Plus; ds.depthWriteEnabled = over ? WGPUOptionalBool_False : WGPUOptionalBool_True; ds.depthCompare = over ? WGPUCompareFunction_Always : WGPUCompareFunction_Less;
     ds.stencilFront.compare = ds.stencilBack.compare = WGPUCompareFunction_Always;
@@ -910,7 +984,7 @@ static WGPURenderPipeline pipeline_of(Scene *s, Item *it, WGPUTextureFormat fmt,
     rd.primitive.cullMode = !strcmp(it->cull, "back") ? WGPUCullMode_Back : !strcmp(it->cull, "front") ? WGPUCullMode_Front : WGPUCullMode_None;
     if (strstr(topo, "strip")) rd.primitive.stripIndexFormat = WGPUIndexFormat_Uint32;
     rd.depthStencil = &ds;
-    rd.multisample.count = SAMPLES; rd.multisample.mask = 0xFFFFFFFF;
+    rd.multisample.count = (uint32_t)tg->samples; rd.multisample.mask = 0xFFFFFFFF;
     wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
     p = wgpuDeviceCreateRenderPipeline(device, &rd);
     int pbad = 0;
@@ -945,12 +1019,33 @@ static WGPUTexture texture(int w, int h, WGPUTextureFormat f, uint32_t samples, 
 }
 static WGPUTextureView view_of(WGPUTexture t) { return wgpuTextureCreateView(t, NULL); }
 // (a frame's commands, drawn into view: w x h of format fmt)
-static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUTextureFormat fmt, int w, int h) {
-  if (!s->msaa || s->tw != w || s->th != h || s->tfmt != fmt) {
+// (a texture by name, of its size, or the window's)
+static Tex *tex_of(Scene *s, const char *name) {
+  Tex *t = NULL;
+  for (int i = 0; i < s->ntexs; i++) if (!strcmp(s->texs[i].name, name)) t = &s->texs[i];
+  if (!t) return NULL;
+  int w = t->width ? t->width : offscreen ? s->w : s->fbw, h = t->height ? t->height : offscreen ? s->h : s->fbh;
+  if (w < 1) w = 1;
+  if (h < 1) h = 1;
+  if (!t->tex || t->w != w || t->h != h) {
+    if (t->tex) { wgpuTextureDestroy(t->tex); wgpuTextureRelease(t->tex); }
+    t->tex = texture(w, h, t->fmt, 1, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc);
+    t->w = w; t->h = h;
+  }
+  return t;
+}
+static WGPUCommandEncoder render(Scene *s, J *fr, Target *tg) {
+  int w = tg->w, h = tg->h; WGPUTextureFormat fmt = tg->fmts[0];
+  if (tg->samples > 1 && (!s->msaa || s->tw != w || s->th != h || s->tfmt != fmt)) {
     if (s->msaa) { wgpuTextureDestroy(s->msaa); wgpuTextureRelease(s->msaa); wgpuTextureDestroy(s->depth); wgpuTextureRelease(s->depth); }
     s->msaa = texture(w, h, fmt, SAMPLES, WGPUTextureUsage_RenderAttachment);
     s->depth = texture(w, h, WGPUTextureFormat_Depth24Plus, SAMPLES, WGPUTextureUsage_RenderAttachment);
     s->tw = w; s->th = h; s->tfmt = fmt;
+  }
+  if (tg->samples == 1 && (!s->depth1 || s->d1w != w || s->d1h != h)) {
+    if (s->depth1) { wgpuTextureDestroy(s->depth1); wgpuTextureRelease(s->depth1); }
+    s->depth1 = texture(w, h, WGPUTextureFormat_Depth24Plus, 1, WGPUTextureUsage_RenderAttachment);
+    s->d1w = w; s->d1h = h;
   }
   J *all = jget(fr, "items");
   int n = 0;
@@ -961,6 +1056,9 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
     Item x; item_of(it, &x);
     if (x.inst && !buf_find(s, jstr(jget(x.inst, "name")))) continue;
     if (x.nown) { const char *err; if (own_layout(x.own, x.nown, NULL, &err) < 0) { warn("%s", err); continue; } }
+    int texOk = 1;
+    for (int k = 0; k < x.ntex; k++) if (!tex_of(s, jstr(jget(x.tex[k], "name")))) { warn("scene: no texture %s", jstr(jget(x.tex[k], "name"))); texOk = 0; }
+    if (!texOk) continue;
     items[n++] = x;
   }
   // (each item's: 512 bytes of the usual, 256 of its own)
@@ -983,7 +1081,7 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
   jvec(jget(cam, "eye"), eye, 3, 0); jvec(jget(cam, "target"), target, 3, 0); jvec(jget(cam, "up"), up, 3, 0);
   if (!jhas(cam, "up")) { up[0] = 0; up[1] = 1; up[2] = 0; }
   lookAt(eye, target, up, view_m);
-  perspective((float)jnum(jget(cam, "fov"), 60), (float)s->w / (float)s->h, (float)jnum(jget(cam, "near"), 0.1), (float)jnum(jget(cam, "far"), 1000), proj);
+  perspective((float)jnum(jget(cam, "fov"), 60), tg->aspect, (float)jnum(jget(cam, "near"), 0.1), (float)jnum(jget(cam, "far"), 1000), proj);
   mmul(proj, view_m, vp);
   J *L = jget(fr, "light"), *F = jget(fr, "fog");
   float *u = xcalloc((size_t)(n ? n : 1) * 128, sizeof(float));
@@ -1007,21 +1105,27 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
   if (n) { wgpuQueueWriteBuffer(queue, s->ubuf, 0, u, (size_t)n * 512); wgpuQueueWriteBuffer(queue, s->ubuf1, 0, own, (size_t)n * 256); }
   free(u); free(own);
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
-  float c[3]; jvec(jget(fr, "clear"), c, 3, 0);
-  WGPUTextureView mv = view_of(s->msaa), dv = view_of(s->depth);
-  WGPURenderPassColorAttachment ca = { 0 };
-  ca.view = mv; ca.resolveTarget = view; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Discard;
-  ca.clearValue = (WGPUColor){ c[0], c[1], c[2], 1 }; ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  J *cj = jget(fr, "clear");
+  float c[4]; jvec(cj, c, 4, 0); if (cj->len < 4) c[3] = 1;
+  WGPUTextureView mv = tg->samples > 1 ? view_of(s->msaa) : NULL, dv = view_of(tg->samples > 1 ? s->depth : s->depth1);
+  WGPURenderPassColorAttachment ca[4]; memset(ca, 0, sizeof ca);
+  for (int k = 0; k < tg->n; k++) {
+    ca[k].view = mv ? mv : tg->views[k]; ca[k].resolveTarget = mv ? tg->views[k] : NULL;
+    ca[k].loadOp = WGPULoadOp_Clear; ca[k].storeOp = mv ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+    ca[k].clearValue = (WGPUColor){ c[0], c[1], c[2], c[3] }; ca[k].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  }
   WGPURenderPassDepthStencilAttachment da = { 0 };
   da.view = dv; da.depthClearValue = 1; da.depthLoadOp = WGPULoadOp_Clear; da.depthStoreOp = WGPUStoreOp_Store;
-  WGPURenderPassDescriptor rp = { 0 }; rp.colorAttachmentCount = 1; rp.colorAttachments = &ca; rp.depthStencilAttachment = &da;
+  WGPURenderPassDescriptor rp = { 0 }; rp.colorAttachmentCount = (size_t)tg->n; rp.colorAttachments = ca; rp.depthStencilAttachment = &da;
   WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(enc, &rp);
-  float vx, vy, vw, vh; viewport(s, w, h, &vx, &vy, &vw, &vh);
+  float vx = 0, vy = 0, vw = (float)w, vh = (float)h;
+  if (tg->samples > 1) viewport(s, w, h, &vx, &vy, &vw, &vh);
   wgpuRenderPassEncoderSetViewport(pass, vx, vy, vw, vh, 0, 1);
+  WGPUBindGroup *tbs = xcalloc((size_t)(n ? n : 1), sizeof(WGPUBindGroup));
   for (int i = 0; i < n; i++) {
     Item *it = &items[i];
     Mesh *m = mesh_find(s, jstr(jget(it->it, "mesh")));
-    WGPURenderPipeline p = pipeline_of(s, it, fmt, jstr(jget(fr, "blend"))[0] ? jstr(jget(fr, "blend")) : "alpha", m->topology);
+    WGPURenderPipeline p = pipeline_of(s, it, tg, jstr(jget(fr, "blend"))[0] ? jstr(jget(fr, "blend")) : "alpha", m->topology);
     if (!p) continue;
     int missing = 0;
     if (it->attrs) for (int a = 0; a < it->attrs->len && a < 8; a++) {
@@ -1034,9 +1138,19 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
     uint32_t off = (uint32_t)i * 512, off1 = (uint32_t)i * 256;
     wgpuRenderPassEncoderSetBindGroup(pass, 0, s->bind, 1, &off);
     if (it->nown) wgpuRenderPassEncoderSetBindGroup(pass, 1, s->bind1, 1, &off1);
-    else if (it->inst) wgpuRenderPassEncoderSetBindGroup(pass, 1, bindNone, 0, NULL);
+    else if (it->inst || it->ntex) wgpuRenderPassEncoderSetBindGroup(pass, 1, bindNone, 0, NULL);
     Buf *ib = it->inst ? buf_find(s, jstr(jget(it->inst, "name"))) : NULL;
     if (ib) wgpuRenderPassEncoderSetBindGroup(pass, 2, instBind(ib), 0, NULL);
+    else if (it->ntex) wgpuRenderPassEncoderSetBindGroup(pass, 2, bindNone, 0, NULL);
+    if (it->ntex) {
+      WGPUBindGroupEntry te[9]; memset(te, 0, sizeof te); WGPUTextureView tv[8];
+      te[0].binding = 0; te[0].sampler = sampler;
+      for (int k = 0; k < it->ntex; k++) { tv[k] = view_of(tex_of(s, jstr(jget(it->tex[k], "name")))->tex); te[k + 1].binding = (uint32_t)k + 1; te[k + 1].textureView = tv[k]; }
+      WGPUBindGroupDescriptor bd = { 0 }; bd.layout = tex_layout(it->ntex); bd.entryCount = (size_t)it->ntex + 1; bd.entries = te;
+      tbs[i] = wgpuDeviceCreateBindGroup(device, &bd);
+      for (int k = 0; k < it->ntex; k++) wgpuTextureViewRelease(tv[k]);
+      wgpuRenderPassEncoderSetBindGroup(pass, 3, tbs[i], 0, NULL);
+    }
     wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m->pos, 0, WGPU_WHOLE_SIZE);
     wgpuRenderPassEncoderSetVertexBuffer(pass, 1, m->nor, 0, WGPU_WHOLE_SIZE);
     wgpuRenderPassEncoderSetVertexBuffer(pass, 2, m->col, 0, WGPU_WHOLE_SIZE);
@@ -1048,9 +1162,81 @@ static WGPUCommandEncoder render(Scene *s, J *fr, WGPUTextureView view, WGPUText
     wgpuRenderPassEncoderDrawIndexed(pass, m->count, ib ? ib->n : 1, 0, 0, 0);
   }
   wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
-  wgpuTextureViewRelease(mv); wgpuTextureViewRelease(dv);
-  free(items);
+  if (mv) wgpuTextureViewRelease(mv);
+  wgpuTextureViewRelease(dv);
+  for (int i = 0; i < n; i++) if (tbs[i]) wgpuBindGroupRelease(tbs[i]);
+  free(tbs); free(items);
   return enc;
+}
+static Target screen_of(Scene *s, WGPUTextureView view, WGPUTextureFormat fmt, int w, int h) {
+  Target t = { { view }, { fmt }, 1, w, h, SAMPLES, (float)s->w / (float)s->h };
+  return t;
+}
+// (a frame's textures; 0 with err if one is missing or two differ in size)
+static int tex_target(Scene *s, J *names, Target *t, WGPUTextureView *made) {
+  memset(t, 0, sizeof *t);
+  t->n = names->len < 4 ? names->len : 4; t->samples = 1;
+  for (int k = 0; k < t->n; k++) {
+    Tex *x = tex_of(s, jstr(names->items[k]));
+    if (!x) { warn("scene: no texture %s", jstr(names->items[k])); return 0; }
+    if (k && (x->w != t->w || x->h != t->h)) { warn("scene: textures drawn into at once are one size"); return 0; }
+    t->w = x->w; t->h = x->h; t->fmts[k] = x->fmt; made[k] = t->views[k] = view_of(x->tex);
+    if (!k) t->aspect = x->width && x->height ? (float)x->w / (float)x->h : (float)s->w / (float)s->h;
+  }
+  return 1;
+}
+// (one frame, into its textures or onto scr: its encoder, or NULL)
+static WGPUCommandEncoder render_one(Scene *s, J *fr, Target *scr) {
+  if (!jhas(fr, "target")) return render(s, fr, scr);
+  Target t; WGPUTextureView made[4] = { 0 };
+  WGPUCommandEncoder enc = tex_target(s, jget(fr, "target"), &t, made) ? render(s, fr, &t) : NULL;
+  for (int k = 0; k < 4; k++) if (made[k]) wgpuTextureViewRelease(made[k]);
+  return enc;
+}
+static void submit(WGPUCommandEncoder enc);
+// (a frame and the frames before it (passes), each submitted in turn: the
+// uniforms are written for each)
+static WGPUCommandEncoder draw_all(Scene *s, J *fr, Target *scr) {
+  J *ps = jget(fr, "passes");
+  for (int i = 0; i < ps->len; i++) { WGPUCommandEncoder e = render_one(s, ps->items[i], scr); if (e) submit(e); }
+  WGPUCommandEncoder e = render_one(s, fr, scr);
+  return e ? e : wgpuDeviceCreateCommandEncoder(device, NULL);
+}
+static uint16_t half(float x) {
+  uint32_t b; memcpy(&b, &x, 4);
+  uint32_t sgn = (b >> 16) & 0x8000, e = (b >> 23) & 0xff, m = b & 0x7fffff;
+  if (e == 0xff) return (uint16_t)(sgn | 0x7c00 | (m ? 0x200 : 0));
+  int e2 = (int)e - 127 + 15;
+  if (e2 >= 0x1f) return (uint16_t)(sgn | 0x7c00);
+  if (e2 <= 0) { if (e2 < -10) return (uint16_t)sgn; uint32_t mm = (m | 0x800000) >> (1 - e2); return (uint16_t)(sgn | ((mm + 0x1000) >> 13)); }
+  return (uint16_t)(sgn | (((uint32_t)e2 << 10) + ((m + 0x1000) >> 13)));
+}
+// (scene.texture: (name; width; height; format; data, r g b a numbers))
+static void texture_msg(Scene *s, J *d) {
+  const char *name = jstr(jget(d, "name"));
+  Tex *t = NULL;
+  for (int i = 0; i < s->ntexs; i++) if (!strcmp(s->texs[i].name, name)) t = &s->texs[i];
+  if (t) { if (t->tex) { wgpuTextureDestroy(t->tex); wgpuTextureRelease(t->tex); } }
+  else { s->texs = xrealloc(s->texs, sizeof(Tex) * (size_t)(s->ntexs + 1)); t = &s->texs[s->ntexs++]; memset(t, 0, sizeof *t); t->name = xstrdup(name); }
+  int f16 = !strcmp(jstr(jget(d, "format")), "rgba16f");
+  t->width = (int)jnum(jget(d, "width"), 0); t->height = (int)jnum(jget(d, "height"), 0);
+  t->fmt = f16 ? WGPUTextureFormat_RGBA16Float : WGPUTextureFormat_RGBA8Unorm; t->tex = NULL; t->w = t->h = 0;
+  J *data = jget(d, "data");
+  if (data->len && t->width && t->height) {
+    tex_of(s, name);
+    size_t n = (size_t)t->width * (size_t)t->height * 4;
+    uint8_t *bytes = xcalloc(n, f16 ? 2 : 1);
+    for (size_t i = 0; i < n; i++) {
+      double v = jnum(jat(data, (int)i), 0);
+      if (f16) ((uint16_t *)bytes)[i] = half((float)v);
+      else bytes[i] = (uint8_t)lround((v < 0 ? 0 : v > 1 ? 1 : v) * 255);
+    }
+    WGPUTexelCopyTextureInfo dst = { 0 }; dst.texture = t->tex; dst.aspect = WGPUTextureAspect_All;
+    WGPUTexelCopyBufferLayout lay = { 0 }; lay.bytesPerRow = (uint32_t)t->width * (f16 ? 8 : 4); lay.rowsPerImage = (uint32_t)t->height;
+    WGPUExtent3D ext = { (uint32_t)t->width, (uint32_t)t->height, 1 };
+    wgpuQueueWriteTexture(queue, &dst, bytes, n * (f16 ? 2 : 1), &lay, &ext);
+    free(bytes);
+  }
 }
 static void submit(WGPUCommandEncoder enc) {
   WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
@@ -1061,7 +1247,8 @@ static void draw(Scene *s, J *fr) {
   if (!device || s->closed) return;
   if (offscreen) {
     WGPUTextureView v = view_of(s->target);
-    submit(render(s, fr, v, s->format, s->w, s->h));
+    Target scr = screen_of(s, v, s->format, s->w, s->h);
+    submit(draw_all(s, fr, &scr));
     wgpuTextureViewRelease(v);
     return;
   }
@@ -1081,7 +1268,8 @@ static void draw(Scene *s, J *fr) {
     return;
   }
   WGPUTextureView v = view_of(st.texture);
-  submit(render(s, fr, v, s->format, (int)wgpuTextureGetWidth(st.texture), (int)wgpuTextureGetHeight(st.texture)));
+  Target scr = screen_of(s, v, s->format, (int)wgpuTextureGetWidth(st.texture), (int)wgpuTextureGetHeight(st.texture));
+  submit(draw_all(s, fr, &scr));
   double t2 = secs();
   wgpuSurfacePresent(s->surface);
   double t3 = secs();
@@ -1447,7 +1635,8 @@ static void post_pixel(Scene *s, int x, int y) {
   if (device && s->last && x >= 0 && y >= 0 && x < s->w && y < s->h) {
     WGPUTexture t = texture(s->w, s->h, WGPUTextureFormat_RGBA8Unorm, 1, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc);
     WGPUTextureView v = view_of(t);
-    WGPUCommandEncoder enc = render(s, s->last, v, WGPUTextureFormat_RGBA8Unorm, s->w, s->h);
+    Target scr = screen_of(s, v, WGPUTextureFormat_RGBA8Unorm, s->w, s->h);
+    WGPUCommandEncoder enc = draw_all(s, s->last, &scr);
     WGPUBufferDescriptor bd = { 0 }; bd.size = 256; bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
     WGPUBuffer out = wgpuDeviceCreateBuffer(device, &bd);
     WGPUTexelCopyTextureInfo src = { 0 }; src.texture = t; src.origin = (WGPUOrigin3D){ (uint32_t)x, (uint32_t)y, 0 }; src.aspect = WGPUTextureAspect_All;
@@ -1576,6 +1765,7 @@ static void handle(J *msg, Arena **arena, const uint8_t *bin, size_t nbin) {
   else if (!strcmp(what, "buffer")) buffer(s, d, bin, nbin);
   else if (!strcmp(what, "run")) { if (device) { const char *e = run(s, d); if (e) warn("%s", e); } }
   else if (!strcmp(what, "clear")) { if (device) clear_buf(s, d); }
+  else if (!strcmp(what, "texture")) { if (device) texture_msg(s, d); }
   else if (!strcmp(what, "read")) {
     const char *name = jstr(jget(d, "name"));
     Buf *b = device ? buf_find(s, name) : NULL;

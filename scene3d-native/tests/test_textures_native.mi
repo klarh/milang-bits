@@ -1,0 +1,53 @@
+-- Test scene3d-native's textures, offscreen: a frame drawn into one
+-- (into), another into two at once (intoAll: a colour and color1, one of
+-- 16-bit floats, keeping 2.0), an image of 2 x 2 pixels; and on screen, a
+-- pass over it all (post) reading each (sample, load, texSize). (Needs a
+-- GPU and the renderer built: make -C scene3d-native; run from the
+-- repository's root.)
+scene = import "../scene3d-native.mi"
+sh = import "../../shader/shader.mi"
+{(+); (-); (*); (/)} = scene.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+expect w kind = (w.page.recv 20.0) ->
+  Just {val} = if (val.kind == kind) val (expect w kind)
+  _ = (kind = kind; data = (backend = "none"; rgba = "none"; error = "no " + kind))
+pixel w x y =
+  _ = scene.pixel w "s" x y
+  (expect w "scene.pixel").data.rgba
+
+cam = scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]
+gbuf s = (color = s.normal; color1 = (r = s.pos.x; g = s.pos.y; b = s.pos.z; a = 1.0))
+comp s =
+  uv = (x = s.frag.x; y = s.frag.y) / sh.texSize "lit"
+  n = sh.sample "gn" uv
+  p = sh.sample "gp" uv
+  v = (s.uv.y - 0.8) / 0.2
+  c = sh.load "check" (sh.toIvec (x = s.uv.x * 2.0; y = v * 2.0))
+  if (s.uv.y > 0.8) (r = c.x; g = c.y; b = c.z) \
+    (if (s.uv.x < 0.5) (r = (sh.sample "lit" uv).x; g = (sh.sample "lit" s.uv).y; b = 0.0) (r = if (p.x > 1.5) 0.4 0.0; g = 0.0; b = n.z))
+view = scene.frame cam [scene.post comp] |> scene.passes \
+  [ scene.frame cam [scene.item "box" |> scene.at (0.0 - 2.0) 0.0 0.0 |> scene.colored 1.0 0.0 0.0 |> scene.unlit] |> scene.into "lit" \
+  , scene.frame cam [scene.item "box" |> scene.at 2.0 0.0 0.0 |> scene.shaded gbuf] |> scene.intoAll ["gn", "gp"]]
+
+app io world =
+  _ = scene.open world (id = "s"; width = 200; height = 100)
+  check "ready" (expect world "scene.ready").data.backend "webgpu" io
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.texture world "s" "lit" (width = 0; height = 0; format = "rgba8")
+  _ = scene.texture world "s" "gn" (width = 0; height = 0; format = "rgba16f")
+  _ = scene.texture world "s" "gp" (width = 0; height = 0; format = "rgba16f")
+  _ = scene.image world "s" "check" 2 2 [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]]
+  _ = scene.draw world "s" view
+  check "into: sampled" (pixel world 60 50) "255,0,0,255" io
+  check "into: its clear colour" (pixel world 30 50) "0,0,0,255" io
+  check "intoAll: both, 16-bit floats past 1" (pixel world 140 50) "102,0,255,255" io
+  check "an image, loaded" (map (\p -> pixel world p.x p.y) [(x = 50; y = 85), (x = 150; y = 85), (x = 50; y = 95), (x = 150; y = 95)]) \
+    ["255,0,0,255", "0,255,0,255", "0,0,255,255", "255,255,255,255"] io
+
+main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))
