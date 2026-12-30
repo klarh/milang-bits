@@ -77,6 +77,21 @@ unlit it = it <- (lit = False)
 --   lightDir    the direction the light shines along (x y z, unit length)
 --   lightColor  the light's colour (r g b)
 --   ambient     the ambient light (0 to 1)
+--   front       whether the triangle faces the camera (a bool)
+--   frag        the pixel: x y (from the top left, in pixels) and its
+--               depth z (0 near, 1 far)
+--   view        the camera's view (a matrix)
+--   proj        the camera's projection (a matrix)
+--
+-- f gives the colour, or a record of it, color, and of either of
+--
+--   depth       the point's depth instead (0 near, 1 far: proj's, a
+--               clip position's z / w): for shapes drawn on stand-ins,
+--               spheres on squares, say
+--   discard     a bool: when true the point is not drawn at all
+--
+-- sh.dpdx, sh.dpdy and sh.fwidth give how a value changes from pixel to
+-- pixel (on the CPU: 0); call them before any if.
 --
 -- f runs on the GPU: it is translated into WGSL or GLSL (the shader
 -- package), so it computes with numbers, vectors (records x y z, or
@@ -92,7 +107,8 @@ unlit it = it <- (lit = False)
 
 _surfaceStd = [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
   shader.field "color" (shader.vec 4), shader.field "eye" (shader.vec 3), shader.field "lightDir" (shader.vec 3), \
-  shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32]
+  shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32, shader.field "front" shader.bool, \
+  shader.field "frag" (shader.vec 3), shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4)]
 surface = shader.struct "Surface" _surfaceStd
 shaded f it =
   extras = _extrasOf it
@@ -101,8 +117,20 @@ _surfaceWith extras = shader.struct "Surface" (concat _surfaceStd (map (\e -> sh
 _extrasOf it = getField it "vert" ->
   Just {val = v} = filter (\o -> not o.std) v.outs
   _ = []
-_shadeOf extras c = if (tag c.result /= "TV" || c.result.n < 3) (error "scene: a shaded item's function gives a colour: r g b, or r g b a") \
-  (wgsl = c.wgsl; glsl = c.glsl; n = c.result.n; extras = map (\e -> e.id) extras; uniforms = _uniformsOf c)
+_shadeOf extras c = _shadeWith extras c (_shadeOut c.result)
+_shadeWith extras c o = (wgsl = c.wgsl; glsl = c.glsl; rty = shader.typeName "glsl" c.result; n = o.n; whole = o.whole; depth = o.depth; discard = o.discard \
+  ; extras = map (\e -> e.id) extras; uniforms = _uniformsOf c)
+-- (what a shading function gives: a colour, or a record of one and more)
+_shadeOut t = if (tag t == "TV") (_colorOk t (n = t.n; whole = 1; depth = 0; discard = 0)) \
+  (if (tag t /= "TS" || not (any (\f -> f.name == "color") t.fields)) (error "scene: a shaded item's function gives a colour: r g b, or r g b a (or a record of one, color, and of depth or discard)") \
+   (_shadeFields t.fields))
+_colorOk t o = if (tag t /= "TV" || t.n < 3 || default "f" (getField t "e") /= "f") (error "scene: a shaded item's colour is r g b, or r g b a") o
+_shadeFields fs = fold _shadeField (n = 0; whole = 0; depth = 0; discard = 0) fs
+_shadeField acc f = f.name ->
+  "color" = _colorOk f.ty (acc <- (n = f.ty.n))
+  "depth" = if (tag f.ty /= "TF") (error "scene: a shaded item's depth is a number (0 near, 1 far)") (acc <- (depth = 1))
+  "discard" = if (tag f.ty /= "TB") (error "scene: a shaded item's discard is a bool") (acc <- (discard = 1))
+  _ = error ("scene: a shaded item's function gives color, and depth and discard, not " + f.name)
 _uniformsOf c = map (\u -> (name = u.id; ty = _uniformTy u.ty; val = u.val)) c.uniforms
 _uniformTy t = shader.typeName "glsl" t
 
@@ -159,9 +187,10 @@ vertex f it = if (_has it "shade") (error "scene: give an item its vertex functi
   (it <- (vert = _vertOf (shader.compileWith (prefix = "v") "mg_vertex" [_vertexInOf it] f)))
 -- (an item drawn for each element of a buffer: inst, its element, and
 -- instance, its index, too)
-_vertexInOf it = getField it "inst" ->
-  Just {val = i} = shader.struct "Vertex" (concat vertexIn.fields [shader.field "inst" i.t, shader.field "instance" shader.i32])
-  _ = vertexIn
+_vertexInOf it = shader.struct "Vertex" (concat (_instFields it) (map (\a -> shader.field a.name a.t) (default [] (getField it "attrs"))))
+_instFields it = getField it "inst" ->
+  Just {val = i} = concat vertexIn.fields [shader.field "inst" i.t, shader.field "instance" shader.i32]
+  _ = vertexIn.fields
 _has r n = getField r n ->
   Just = 1
   _ = 0
@@ -204,6 +233,30 @@ _instPos t = if (tag t == "TV" && t.n == 3) "e" \
 -- ([] for white), each flat (x y z, or r g b, a vertex), and indices
 -- (three a triangle). (Lists of other lengths are an error when it is sent.)
 meshOf positions normals colors indices = (positions = positions; normals = normals; colors = colors; indices = indices)
+
+-- | A mesh's indices as triangles (three a triangle, the default), lines
+-- (two a line), points, or strips ("line-strip", "triangle-strip": each
+-- index after the first (two) one more)
+topology t m = if (not (any (\k -> k == t) ["triangles", "lines", "points", "line-strip", "triangle-strip"])) \
+  (error "scene.topology: triangles, lines, points, line-strip or triangle-strip") (m <- (topology = t))
+-- | A mesh's own values a vertex, name: xs (numbers, or vectors of 2 to 4
+-- floats, one a vertex), read by vertex functions of items given
+-- attributes naming them
+attribute name xs m = m <- (attrs = concat (default [] (getField m "attrs")) [(name = name; data = _flatAttr xs)])
+_flatAttr xs = _l.flatMap (\x -> if (typeOf x == "Record") (map (\f -> float (_fieldOf x f)) (fieldNames x)) [float x]) xs
+_fieldOf r f = getField r f ->
+  Just {val = v} = v
+  _ = 0.0
+-- | An item's mesh has these attributes (fields: name; type, f32 or vec n),
+-- in its vertex function's v by name (give them before vertex)
+attributes fs it = if (_has it "vert") (error "scene: give an item its attributes before its vertex function (it reads them)") \
+  (it <- (attrs = map _attrOf fs))
+_attrOf f = if (tag f.ty == "TF") (name = f.name; id = shader.safe f.name; k = 1; t = f.ty) \
+  (if (tag f.ty == "TV" && default "f" (getField f.ty "e") == "f") (name = f.name; id = shader.safe f.name; k = f.ty.n; t = f.ty) \
+   (error ("scene.attributes: " + f.name + " is a float or a vector of floats")))
+-- | An item's triangles facing away ("back"), or toward ("front"), the
+-- camera not drawn ("none": all drawn, the default)
+culled side it = if (not (any (\k -> k == side) ["back", "front", "none"])) (error "scene.culled: back, front or none") (it <- (cull = side))
 
 -- | A box, w x h x d, about 0 0 0
 box w h d =
@@ -304,6 +357,94 @@ _reduceWith ins c cn cc = if (shader.typeName "wgsl" cn.result /= "i32") (error 
     + ": they give the same type (a record each makes, not a buffer's element, whose struct is named)")) \
   ((_kernelOf ins c) <- (wgsl = _merged [c.wgsl, cn.wgsl, cc.wgsl]; uniforms = concat (_uniformsOf c) (concat (_uniformsOf cn) (_uniformsOf cc)) \
     ; per = 1; main = _reduceMain (shader.typeName "wgsl" c.result) ins)))
+-- ── Computing: more kernels ─────────────────────────────────────
+--
+-- Beyond a kernel's out[i] = f i b, kernels writing where they say, adding
+-- up with atomics, putting elements in bins, sums so far and sorting (all
+-- WebGPU only):
+--
+--   scene.sized 256 k         k run in workgroups of 256 (64 unless said)
+--   scene.scatter ins f       f i b gives (at; val): out[at] = val, into
+--                             buffer out as it is (made beforehand: its
+--                             other elements are kept); run n gives
+--                             elements 0 to n - 1 their say; at outside
+--                             out: none. Two writing one place: either.
+--   scene.accumulate op ins f f i b gives (at; val), val an i32 or u32:
+--                             out[at] op= val, atomically (op "add",
+--                             "min", "max", "and", "or" or "xor"), out a
+--                             buffer of i32s or u32s made beforehand
+--                             (scene.clear zeroes one)
+--   scene.bin ins key cap     elements in bins (cells): key i b is
+--                             element i's bin (an i32; outside the bins:
+--                             none). Run with (from; out; counts; n;
+--                             cells): counts (i32s, one a bin) how many
+--                             each bin has, out (i32s, cap a bin) their
+--                             indices, in no order; a bin's past cap are
+--                             counted, not kept (look at counts: a count
+--                             above cap is a bin too full)
+--   scene.scan ins f          out[i] the sum of f k b for k below i (f
+--                             an i32, u32 or f32), for i from 0 to n:
+--                             out[n] is all of them
+--   scene.order ins key       out the elements 0 to n - 1 in the order of
+--                             key i b (an i32, u32 or f32), and of i where
+--                             keys are equal: records (key; index)
+--   scene.tiled ins src f combine
+--                             element i is combine's fold of f i j e b
+--                             for every element e of buffer src (j its
+--                             index; from = (src = ..) names it), from the
+--                             type's zero: a workgroup reads src's
+--                             elements into its memory 64 at a time, for
+--                             all its threads (all pairs: forces)
+--
+--   scene.clear world id name      buffer name's elements all zero
+
+-- | Kernel k run in workgroups of size threads
+sized size k = if (size < 1 || size > 256) (error "scene.sized: 1 to 256 threads a workgroup") (k <- (size = size))
+-- | A kernel writing where it says: f i b gives (at; val)
+scatter ins f = _atKernel "scatter" "" ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
+-- | A kernel adding up (op: "add", "min", "max", "and", "or", "xor") where
+-- it says, atomically: f i b gives (at; val), val an i32 or u32
+accumulate op ins f = if (not (any (\o -> o == op) ["add", "min", "max", "and", "or", "xor"])) \
+  (error "scene.accumulate: its op is add, min, max, and, or or xor") \
+  (_atKernel "accumulate" op ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f))
+_atKernel kind op ins c = _atOf kind op ins c (_atFields c.result)
+_atFields t = if (tag t /= "TS" || len t.fields /= 2 || not (any (\f -> f.name == "at") t.fields) || not (any (\f -> f.name == "val") t.fields)) \
+  (error "scene: a scatter's or accumulate's function gives (at; val)") t.fields
+_atOf kind op ins c fs = _atWith kind op ins c (_firstOf (filter (\f -> f.name == "at") fs)).ty (_firstOf (filter (\f -> f.name == "val") fs)).ty
+_firstOf xs = xs ->
+  [x, ...rest] = x
+  _ = error "scene: (internal) none"
+_atWith kind op ins c at val = if (shader.typeName "wgsl" at /= "i32") (error "scene: a scatter's at is an i32") \
+  (if (kind == "accumulate" && not (any (\n -> n == shader.typeName "wgsl" val) ["i32", "u32"])) (error "scene.accumulate: its val is an i32 or u32") \
+   ((_kernelOf ins c) <- (kind = kind; op = op; out = _layout val; outTy = shader.typeName "wgsl" val)))
+-- | A kernel putting elements in bins: key i b, element i's (an i32), cap
+-- a bin
+bin ins key cap = _binOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key) cap
+_binOf ins c cap = if (shader.typeName "wgsl" c.result /= "i32") (error "scene.bin: its key is an i32 (a bin)") \
+  ((_kernelOf ins c) <- (kind = "bin"; cap = cap; out = _layout shader.i32; outTy = "i32"))
+-- | A kernel of sums so far: out[i] the sum of f k b for k below i
+scan ins f = _keyed "scan" ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
+-- | A kernel ordering: out, (key; index) in the order of key i b
+order ins key = _keyed "order" ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key)
+_keyed kind ins c = if (not (any (\n -> n == shader.typeName "wgsl" c.result) ["i32", "u32", "f32"])) \
+  (error ("scene." + kind + ": its function gives an i32, u32 or f32")) \
+  ((_kernelOf ins c) <- (kind = kind; key = shader.typeName "wgsl" c.result \
+    ; out = if (kind == "order") (_layout (shader.struct "MgOrdered" [shader.field "key" c.result, shader.field "index" shader.i32])) (_layout c.result)))
+-- | A kernel of all pairs: element i combine's fold of f i j e b over the
+-- elements e of buffer src, staged in workgroup memory
+tiled ins src f combine = _tiledOf ins src (_srcTy ins src) \
+  (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.i32, _srcTy ins src, shader.buffers ins] f) combine
+_srcTy ins src = (filter (\f -> f.name == src) ins) ->
+  [f, ...rest] = f.ty
+  _ = error ("scene.tiled: no buffer " + src + " among its ins")
+_tiledOf ins src st c combine = _tiledWith ins src st c (shader.compileWith (prefix = "kc") "mg_combine" [c.result, c.result] combine)
+_tiledWith ins src st c cc = if (shader.typeName "wgsl" cc.result /= shader.typeName "wgsl" c.result) \
+  (error "scene.tiled: combine gives what f gives") \
+  ((_kernelOf ins c) <- (wgsl = _merged [c.wgsl, cc.wgsl]; uniforms = concat (_uniformsOf c) (_uniformsOf cc) \
+    ; kind = "tiled"; src = shader.safe src; srcTy = shader.typeName "wgsl" st))
+-- | Buffer name's elements, all zero
+clear world id name = world.page.send (kind = "scene.clear"; data = (id = id; name = name))
+
 -- (WGSL functions' texts as one: each struct declared once)
 _merged texts =
   ls = _l.flatMap (\t -> split t "\n") texts
@@ -354,7 +495,8 @@ open world spec = world.page.send (kind = "scene.open"; data = (id = spec.id; wi
   ; backend = default "auto" (getField spec "backend"); title = default spec.id (getField spec "title")))
 -- | A mesh, by name (a new one with the name replaces it)
 mesh world id name m = world.page.send (kind = "scene.mesh"; data = _meshData id name (_checkedMesh name m))
-_meshData id name m = (id = id; name = name; positions = m.positions; normals = m.normals; colors = m.colors; indices = m.indices)
+_meshData id name m = (id = id; name = name; positions = m.positions; normals = m.normals; colors = m.colors; indices = m.indices \
+  ; topology = default "triangles" (getField m "topology"); attrs = default [] (getField m "attrs"))
 -- (a mesh's lists, of the lengths its vertices call for: or an error,
 -- rather than white or normals computed in their place)
 _checkedMesh name m =
@@ -365,7 +507,14 @@ _checkedMesh name m =
   if (np % 3 /= 0) (bad ("positions are x y z a vertex: " + toString np + " numbers")) \
     (if (len m.normals /= 0 && len m.normals /= np) (bad (per "normals (x y z; [] to compute them)" 3 (len m.normals))) \
     (if (len m.colors /= 0 && len m.colors /= np) (bad (per "colours (r g b; [] for white)" 3 (len m.colors))) \
-    (if (len m.indices % 3 /= 0) (bad ("indices are three a triangle: " + toString (len m.indices))) m)))
+    (if (_per m > 1 && len m.indices % _per m /= 0) (bad ("indices are " + _perName m + ": " + toString (len m.indices))) \
+    (_attrsOk bad nv (default [] (getField m "attrs")) m))))
+_per m = (default "triangles" (getField m "topology")) ->
+  "triangles" = 3
+  "lines" = 2
+  _ = 1
+_perName m = if (_per m == 2) "two a line" "three a triangle"
+_attrsOk bad nv attrs m = fold (\acc a -> if (nv == 0 || len a.data % nv /= 0 || len a.data / nv > 4) (bad ("attribute " + a.name + ": " + toString (len a.data) + " numbers for " + toString nv + " vertices")) acc) m attrs
 -- | A frame, drawn
 draw world id fr = world.page.send (kind = "scene.draw"; data = (id = id; frame = fr))
 skip world id = world.page.send (kind = "scene.skip"; data = (id = id))
@@ -384,7 +533,8 @@ pointer world id name = world.page.send (kind = "scene.pointer"; data = (id = id
 buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id = id; name = name; layout = _layout t; data = xs))
 -- | Kernel k run for n elements: the buffers it reads from those from
 -- names (its names = buffers'), its output into buffer out
-run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = opts.out; n = opts.n))
+run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = opts.out; n = opts.n \
+  ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells")))
 -- | Buffer name's elements, asked for: a "scene.data" message (id; name;
 -- data; error), its vectors x y (z (w)), matrices c0 ..
 read world id name = world.page.send (kind = "scene.read"; data = (id = id; name = name))

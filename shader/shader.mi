@@ -110,6 +110,11 @@ toVecf = _g.mgGpu_toVecf
 -- | Element i of the list xs (known when compiling: numbers or vectors):
 -- in shader code a constant array, read at i (an integer)
 table = _g.mgGpu_table
+-- | How a value (a number or a vector) changes from pixel to pixel, in a
+-- fragment's code (dFdx, dFdy, fwidth); on the CPU, 0
+dpdx = _g.mgGpu_dpdx
+dpdy = _g.mgGpu_dpdy
+fwidth = _g.mgGpu_fwidth
 
 _p = import "prelude"
 _l = import "std/list"
@@ -767,7 +772,7 @@ _gpuNames = ["min", "max", "clamp", "saturate", "sign", "fract", "step", "smooth
   , "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
   , "countOneBits", "reverseBits", "firstLeadingBit", "firstTrailingBit", "bitcastU32", "bitcastI32", "bitcastF32" \
   , "pack4x8unorm", "pack4x8snorm", "pack2x16unorm", "pack2x16snorm", "pack2x16float" \
-  , "table", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
+  , "dpdx", "dpdy", "fwidth", "table", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
 
 _gpuArity name = name ->
   "min" = 2
@@ -801,6 +806,9 @@ _gpuCall p name xs = name ->
   "sign" = if (_same (_default (_nth xs 0).ty) TU) (error "shader: sign of a u32") (_cw xs 0 (\lang -> _fn "sign"))
   "saturate" = _cw xs 1 (\lang -> if (lang == "glsl") (\cs -> "clamp(" + _nth cs 0 + ", 0.0, 1.0)") (_fn "saturate"))
   "fract" = _cw xs 1 (\lang -> _fn "fract")
+  "dpdx" = _cw xs 1 (\lang -> _fn (if (lang == "glsl") "dFdx" "dpdx"))
+  "dpdy" = _cw xs 1 (\lang -> _fn (if (lang == "glsl") "dFdy" "dpdy"))
+  "fwidth" = _cw xs 1 (\lang -> _fn "fwidth")
   "step" = _cw xs 1 (\lang -> _fn "step")
   "smoothstep" = _cw xs 1 (\lang -> _fn "smoothstep")
   "mix" = _cw xs 1 (\lang -> _fn "mix")
