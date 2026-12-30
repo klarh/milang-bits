@@ -1,0 +1,175 @@
+-- shader gpu: the GPU's built-in functions, as the CPU computes them
+--
+-- shader.mi re-exports these (sh.mix, sh.clamp, ...). In shader code each
+-- is the GPU's own function (mix(), clamp(), ...); on the CPU each computes
+-- the same, of numbers and of vectors (records x y (z (w)), or r g b (a)),
+-- a number given with vectors taken as a vector of it.
+--
+-- Each is runtime: its calls are not inlined, so that shader code finds
+-- them by name (mgGpu_<name>). On the CPU that means a call is not folded
+-- at compile time even of known arguments: use them in shader code, or
+-- where that does not matter.
+
+_m = import "std/math"
+
+-- ── Component by component ──────────────────────────────────────
+
+_rec x = typeOf x == "Record"
+_get x n = getField x n ->
+  Just {val = v} = v
+  _ = error ("shader: a vector with no " + n + " (vectors of different sizes)")
+_c x n = if (_rec x) (_get x n) x
+-- (g of each component of the first vector given (n its name), or of
+-- the numbers ("" when none is a vector))
+_over s g = if (_rec s) (fold (\acc n -> setField acc n (g n)) s (fieldNames s)) (g "")
+_first xs = fold (\acc x -> if (_rec acc) acc x) 0 xs
+_map1 f a = _over a (\n -> f (_c a n))
+_map2 f a b = _over (_first [a, b]) (\n -> f (_c a n) (_c b n))
+_map3 f a b c = _over (_first [a, b, c]) (\n -> f (_c a n) (_c b n) (_c c n))
+
+_min a b = if (a < b) a b
+_max a b = if (a > b) a b
+_clamp x lo hi = _min (_max x lo) hi
+_fl x = float x
+_fract x = _fl x - float (floor x)
+_sign x = if (x > 0) (if (typeOf x == "Float") 1.0 1) (if (x < 0) (if (typeOf x == "Float") (0.0 - 1.0) (0 - 1)) x)
+_smooth lo hi x =
+  t = _clamp ((_fl x - lo) / (hi - lo)) 0.0 1.0
+  t * t * (3.0 - 2.0 * t)
+
+mgGpu_min = runtime (\a b -> _map2 _min a b)
+mgGpu_max = runtime (\a b -> _map2 _max a b)
+mgGpu_clamp = runtime (\x lo hi -> _map3 _clamp x lo hi)
+mgGpu_saturate = runtime (\x -> _map1 (\v -> _clamp (_fl v) 0.0 1.0) x)
+mgGpu_sign = runtime (\x -> _map1 _sign x)
+mgGpu_fract = runtime (\x -> _map1 _fract x)
+mgGpu_step = runtime (\edge x -> _map2 (\e v -> if (_fl v < e) 0.0 1.0) edge x)
+mgGpu_smoothstep = runtime (\lo hi x -> _map3 _smooth lo hi x)
+mgGpu_mix = runtime (\a b t -> _map3 (\x y s -> x + (y - x) * s) a b t)
+mgGpu_fma = runtime (\a b c -> _map3 (\x y z -> x * y + z) a b c)
+mgGpu_inverseSqrt = runtime (\x -> _map1 (\v -> 1.0 / _m.sqrt v) x)
+mgGpu_select = runtime (\cond a b -> if cond a b)
+
+-- ── Vectors and matrices ─────────────────────────────────────────
+
+_dot a b = fold (\acc n -> acc + _get a n * _get b n) 0.0 (fieldNames a)
+_scale a k = _map1 (\v -> v * k) a
+_sub a b = _map2 (\x y -> x - y) a b
+_len a = if (_rec a) (_m.sqrt (_dot a a)) (if (a < 0) (0.0 - _fl a) (_fl a))
+
+mgGpu_dot = runtime (\a b -> _dot a b)
+mgGpu_cross = runtime (\a b -> a <- (x = a.y * b.z - a.z * b.y; y = a.z * b.x - a.x * b.z; z = a.x * b.y - a.y * b.x))
+mgGpu_length = runtime (\a -> _len a)
+mgGpu_distance = runtime (\a b -> _len (_sub a b))
+mgGpu_normalize = runtime (\a -> _scale a (1.0 / _len a))
+mgGpu_reflected = runtime (\i n -> _sub i (_scale n (2.0 * _dot n i)))
+mgGpu_refract = runtime _refract
+_refract i n eta =
+  d = _dot n i
+  k = 1.0 - eta * eta * (1.0 - d * d)
+  if (k < 0.0) (_scale i 0.0) (_sub (_scale i eta) (_scale n (eta * d + _m.sqrt k)))
+mgGpu_faceForward = runtime (\n i nref -> if (_dot nref i < 0.0) n (_scale n (0.0 - 1.0)))
+
+_cols m = filter (\c -> any (\k -> k == c) (fieldNames m)) ["c0", "c1", "c2", "c3"]
+_comps v = filter (\c -> any (\k -> k == c) (fieldNames v)) ["x", "y", "z", "w"]
+-- (the transpose: column j's component i is column i's component j)
+mgGpu_transpose = runtime _transpose
+_transpose m =
+  cs = _cols m
+  ks = _comps (_get m "c0")
+  fold (\acc j -> setField acc (_at cs j) (fold (\v i -> setField v (_at ks i) (_get (_get m (_at cs i)) (_at ks j))) (_get m "c0") (range 0 (len cs)))) m (range 0 (len cs))
+_at xs i = xs ->
+  [x, ...rest] = if (i == 0) x (_at rest (i - 1))
+  _ = error "shader: (internal) no such column"
+-- (by cofactors along the first column)
+mgGpu_determinant = runtime (\m -> _det (map (\c -> map (\k -> _get (_get m c) k) (_comps (_get m c))) (_cols m)))
+_det cols = if (len cols == 1) (_at (_at cols 0) 0) \
+  (fold (\acc i -> acc + (if (i % 2 == 0) 1.0 (0.0 - 1.0)) * _at (_at cols 0) i * _det (_minor cols i)) 0.0 (range 0 (len cols)))
+-- (the columns but the first, each without its row i)
+_minor cols i = map (\col -> _without col i) (_drop1 cols)
+_drop1 xs = xs ->
+  [x, ...rest] = rest
+  _ = []
+_without xs i = map (\k -> _at xs k) (filter (\k -> k /= i) (range 0 (len xs)))
+
+-- ── Bits ─────────────────────────────────────────────────────────
+-- (of i32 and u32; on the CPU a number below 0 is an i32, the rest u32)
+
+_u x = UInt' 32 x
+_bitsOf x = map (\k -> bitAnd (_u x / (2 ** k)) 1) (range 0 32)
+_back x u = if (x < 0) (Int' 32 u) (_u u)
+_ones x = fold (\acc b -> acc + b) 0 (_bitsOf x)
+mgGpu_countOneBits = runtime (\x -> _back x (_ones x))
+mgGpu_reverseBits = runtime (\x -> _back x (fold (\acc k -> acc * 2 + _at (_bitsOf x) k) 0 (range 0 32)))
+-- (the lowest bit set; all ones (-1) of 0)
+mgGpu_firstTrailingBit = runtime (\x -> _back x (_lowest (_bitsOf x) 0))
+_lowest bs k = bs ->
+  [] = 4294967295
+  [b, ...rest] = if (b == 1) k (_lowest rest (k + 1))
+-- (the highest bit set; of a negative i32, the highest bit clear; -1 of 0
+-- and of -1)
+mgGpu_firstLeadingBit = runtime (\x -> _back x (_highest (_bitsOf (if (x < 0) (0 - 1 - x) x)) 0 4294967295))
+_highest bs k found = bs ->
+  [] = found
+  [b, ...rest] = _highest rest (k + 1) (if (b == 1) k found)
+
+-- ── Bit casts ────────────────────────────────────────────────────
+
+-- | An f32's bits (a u32), of a float (rounded to the nearest f32)
+mgGpu_bitcastU32 = runtime (\x -> if (typeOf x == "Float") (_u (_floatBits x 8 23)) (_u x))
+mgGpu_bitcastI32 = runtime (\x -> if (typeOf x == "Float") (Int' 32 (_floatBits x 8 23)) (Int' 32 x))
+-- | The f32 whose bits are an i32's or a u32's
+mgGpu_bitcastF32 = runtime (\x -> _bitsFloat (UInt' 32 x) 8 23)
+
+-- (a float's bits as a binary float of eb exponent and mb mantissa bits,
+-- rounded to the nearest (ties to even))
+_floatBits x eb mb =
+  sb = 2 ** (eb + mb)
+  bias = 2 ** (eb - 1) - 1
+  inf = (2 ** eb - 1) * 2 ** mb
+  s = if (x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)) sb 0
+  a = if (x < 0.0) (0.0 - x) x
+  if (a /= a) (inf + 2 ** (mb - 1)) (if (a == 0.0) s (if (a == _m.inf) (s + inf) (s + _finiteBits a eb mb bias inf)))
+_finiteBits a eb mb bias inf =
+  n = _normal a 0
+  if (n.e > bias) inf \
+    (if (n.e >= 1 - bias) ((n.e + bias) * 2 ** mb + _roundEven ((n.f - 1.0) * float (2 ** mb))) \
+     (_roundEven (a * _pow2 (bias - 1 + mb))))
+-- (a as f * 2 ** e, f from 1 to 2)
+_normal a e = if (a >= 2.0) (_normal (a / 2.0) (e + 1)) (if (a < 1.0) (_normal (a * 2.0) (e - 1)) (f = a; e = e))
+_pow2 k = if (k <= 0) 1.0 (2.0 * _pow2 (k - 1))
+_roundEven v =
+  r = floor v
+  d = v - float r
+  if (d > 0.5 || (d == 0.5 && r % 2 == 1)) (r + 1) r
+_bitsFloat u eb mb =
+  sb = 2 ** (eb + mb)
+  bias = 2 ** (eb - 1) - 1
+  e = _plain (bitAnd (u / 2 ** mb) (2 ** eb - 1))
+  f = _plain (bitAnd u (2 ** mb - 1))
+  sg = if (bitAnd u sb /= 0) (0.0 - 1.0) 1.0
+  if (e == 2 ** eb - 1) (if (f == 0) (sg * _m.inf) _m.nan) \
+    (if (e == 0) (sg * float f / _pow2 (bias - 1 + mb)) (sg * (1.0 + float f / float (2 ** mb)) * _scaled (e - bias)))
+_scaled k = if (k >= 0) (_pow2 k) (1.0 / _pow2 (0 - k))
+
+-- ── Packing ──────────────────────────────────────────────────────
+
+_q x k = floor (0.5 + x * k)
+_byte i = bitAnd (UInt' 32 i) 255
+_word i = bitAnd (UInt' 32 i) 65535
+_put xs width = _u (fold (\acc k -> acc + _at xs k * 2 ** (width * k)) 0 (range 0 (len xs)))
+_field u width k = _plain (bitAnd (_u u / 2 ** (width * k)) (2 ** width - 1))
+-- (a u32 as a number that does not wrap)
+_plain x = default 0 (toInt x)
+_signed v width = if (v >= 2 ** (width - 1)) (v - 2 ** width) v
+mgGpu_pack4x8unorm = runtime (\v -> _put (map (\c -> _byte (_q (_clamp c 0.0 1.0) 255.0)) [v.x, v.y, v.z, v.w]) 8)
+mgGpu_pack4x8snorm = runtime (\v -> _put (map (\c -> _byte (_q (_clamp c (0.0 - 1.0) 1.0) 127.0)) [v.x, v.y, v.z, v.w]) 8)
+mgGpu_pack2x16unorm = runtime (\v -> _put (map (\c -> _word (_q (_clamp c 0.0 1.0) 65535.0)) [v.x, v.y]) 16)
+mgGpu_pack2x16snorm = runtime (\v -> _put (map (\c -> _word (_q (_clamp c (0.0 - 1.0) 1.0) 32767.0)) [v.x, v.y]) 16)
+mgGpu_pack2x16float = runtime (\v -> _put (map (\c -> _floatBits c 5 10) [v.x, v.y]) 16)
+mgGpu_unpack4x8unorm = runtime (\u -> (x = float (_field u 8 0) / 255.0; y = float (_field u 8 1) / 255.0; z = float (_field u 8 2) / 255.0; w = float (_field u 8 3) / 255.0))
+mgGpu_unpack4x8snorm = runtime (\u -> (x = _sn u 8 0; y = _sn u 8 1; z = _sn u 8 2; w = _sn u 8 3))
+_sn u width k = _max (float (_signed (_field u width k) width) / float (2 ** (width - 1) - 1)) (0.0 - 1.0)
+mgGpu_unpack2x16unorm = runtime (\u -> (x = float (_field u 16 0) / 65535.0; y = float (_field u 16 1) / 65535.0))
+mgGpu_unpack2x16snorm = runtime (\u -> (x = _sn u 16 0; y = _sn u 16 1))
+mgGpu_unpack2x16float = runtime (\u -> (x = _bitsFloat (_field u 16 0) 5 10; y = _bitsFloat (_field u 16 1) 5 10))

@@ -1,0 +1,84 @@
+sh = import "../shader.mi"
+{(+); (-); (*); (/)} = sh.ops
+t = import "../../testing/testing.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+has s sub = indexOf s sub >= 0
+near a b = (a - b) * (a - b) < 0.000001
+
+-- (WGSL checked by naga, GLSL by glslangValidator, when there are)
+glslOk :~ [process]
+glslOk version c world =
+  src = version + "\n" + c.glsl + "out vec4 o;\nvoid main() { o = vec4(1.0); }\n"
+  (world.process.run (cmd = "glslangValidator"; args = ["--stdin", "-S", "frag"]; stdin = src)) ->
+    Ok {value = {status = 0}} = "PASS"
+    Ok {value = {stdout}} = "FAIL: " + stdout + "\n" + src
+    Err = "PASS"
+wgslOk :~ [process]
+wgslOk c world =
+  (world.process.run (cmd = "naga"; args = ["--stdin-file-path", "x.wgsl"]; stdin = c.wgsl)) ->
+    Ok {value = {status = 0}} = "PASS"
+    Ok {value = {stdout; stderr}} = "FAIL: " + stdout + stderr + "\n" + c.wgsl
+    Err = "PASS"
+ok :~ [console, process]
+ok name c world =
+  check (name + ": WGSL") (wgslOk c world) world
+  check (name + ": GLSL ES 3.00") (glslOk "#version 300 es\nprecision highp float;\nprecision highp int;" c world) world
+
+v3 x y z = (x = x; y = y; z = z)
+inp = sh.struct "In" [sh.field "a" (sh.vec 3), sh.field "b" (sh.vec 3), sh.field "s" sh.f32, sh.field "i" sh.i32, sh.field "u" sh.u32, sh.field "m" (sh.mat 3)]
+
+shading p =
+  n = sh.normalize p.a
+  k = sh.clamp (sh.dot n p.b) 0.0 1.0
+  c = sh.mix p.a p.b (sh.smoothstep 0.0 1.0 p.s)
+  e = sh.cross p.a p.b + sh.reflected p.a n + sh.refract p.a n 0.5 + sh.faceForward n p.a p.b
+  w = sh.min (sh.max c 0.25) (sh.fract (sh.step 0.5 p.b))
+  q = sh.fma p.s 2.0 (sh.inverseSqrt (sh.length p.a + sh.distance p.a p.b))
+  d = sh.determinant (sh.transpose p.m) + sh.saturate (float (sh.sign p.i))
+  sel = sh.select (p.s > 0.5) w (e * k)
+  (x = sel.x + q + d; y = sh.select (p.i > 2) 1.0 0.0; z = float (sh.clamp p.i 0 4) + float (sh.min p.u (UInt' 32 3)))
+bits p =
+  a = sh.countOneBits p.u + sh.reverseBits p.u + sh.firstLeadingBit p.u + sh.firstTrailingBit p.u
+  b = sh.countOneBits p.i + sh.reverseBits p.i + sh.firstLeadingBit p.i + sh.firstTrailingBit p.i
+  (x = float a; y = float b; z = sh.bitcastF32 (sh.bitcastU32 p.s + sh.bitcastU32 p.i) + sh.bitcastF32 (sh.bitcastI32 p.s))
+packs p =
+  u = sh.pack4x8unorm (x = p.s; y = 0.5; z = 1.0; w = 0.0) + sh.pack4x8snorm (x = p.s; y = 0.5; z = 0.0 - 1.0; w = 0.0)
+  h = sh.pack2x16unorm (x = p.s; y = 0.5) + sh.pack2x16snorm (x = p.s; y = 0.5) + sh.pack2x16float (x = p.s; y = 0.25)
+  a = sh.unpack4x8unorm u + sh.unpack4x8snorm h
+  b = sh.unpack2x16unorm p.u + sh.unpack2x16snorm p.i + sh.unpack2x16float p.u
+  a + (x = b.x; y = b.y; z = 0.0; w = 0.0)
+
+main world =
+  -- on the CPU
+  check "min/max/clamp of vectors and numbers" (t.eq [sh.min (v3 1.0 5.0 2.0) 3.0, sh.clamp (v3 (0.0 - 1.0) 0.5 2.0) 0.0 1.0] [v3 1.0 3.0 2.0, v3 0.0 0.5 1.0]) world
+  check "min of integers" (t.eq (sh.min 3 2) 2) world
+  check "mix, step, smoothstep, fract, sign" (t.eq [sh.mix 1.0 3.0 0.25, sh.step 0.5 0.7, sh.smoothstep 0.0 2.0 1.0, sh.fract (0.0 - 0.25), sh.sign (0.0 - 2.0)] [1.5, 1.0, 0.5, 0.75, 0.0 - 1.0]) world
+  check "dot, cross, length, normalize, reflect" (t.eq [sh.dot (v3 1.0 2.0 3.0) (v3 1.0 1.0 1.0), sh.length (v3 3.0 4.0 0.0)] [6.0, 5.0]) world
+  check "cross" (t.eq (sh.cross (v3 1.0 0.0 0.0) (v3 0.0 1.0 0.0)) (v3 0.0 0.0 1.0)) world
+  check "reflect" (t.eq (sh.reflected (v3 1.0 (0.0 - 1.0) 0.0) (v3 0.0 1.0 0.0)) (v3 1.0 1.0 0.0)) world
+  m3 = (c0 = v3 2.0 0.0 1.0; c1 = v3 0.0 3.0 0.0; c2 = v3 4.0 0.0 5.0)
+  check "determinant, transpose" (t.eq [sh.determinant m3, (sh.transpose m3).c0.z] [18.0, 4.0]) world
+  check "select" (t.eq [sh.select 1 2.0 3.0, sh.select 0 2.0 3.0] [2.0, 3.0]) world
+  check "bits of a u32" (t.eq [sh.countOneBits 255, sh.reverseBits 1, sh.firstLeadingBit 256, sh.firstTrailingBit 12, sh.firstTrailingBit 0] [8, 2147483648, 8, 2, 4294967295]) world
+  check "bits of an i32" (t.eq [sh.countOneBits (0 - 1), sh.firstLeadingBit (0 - 1), sh.firstLeadingBit (0 - 256)] [32, 0 - 1, 7]) world
+  check "f32 bits" (t.eq [sh.bitcastU32 1.0, sh.bitcastU32 (0.0 - 2.0), sh.bitcastU32 0.1, sh.bitcastU32 1.0e-40] [1065353216, 3221225472, 1036831949, 71362]) world
+  check "f32 bits back" (t.ok (sh.bitcastF32 1065353216 == 1.0 && near (sh.bitcastF32 1036831949) 0.1 && sh.bitcastF32 (sh.bitcastU32 0.375) == 0.375)) world
+  check "pack" (t.eq [sh.pack4x8unorm (x = 1.0; y = 0.0; z = 0.5; w = 1.0), sh.pack2x16float (x = 1.0; y = 0.0 - 2.0), sh.pack4x8snorm (x = 0.0 - 1.0; y = 1.0; z = 0.0; w = 0.0)] [4286578943, 3221240832, 32641]) world
+  check "unpack" (t.eq [sh.unpack2x16float 3221240832, sh.unpack4x8snorm 32641] [(x = 1.0; y = 0.0 - 2.0), (x = 0.0 - 1.0; y = 1.0; z = 0.0; w = 0.0)]) world
+  -- in shader code
+  cs = sh.compile "shading" [inp] shading
+  check "the GPU's own" (t.ok (has cs.wgsl "normalize(" && has cs.wgsl "smoothstep(" && has cs.wgsl "select(" && has cs.wgsl "fma(" && has cs.wgsl "inverseSqrt(" && has cs.wgsl "determinant(transpose(")) world
+  check "a number with vectors: a vector of it" (t.ok (has cs.wgsl "max(" && has cs.wgsl "vec3f(0.25)")) world
+  check "GLSL's names" (t.ok (has cs.glsl "inversesqrt(" && has cs.glsl "faceforward(" && has cs.glsl " ? ")) world
+  check "integers stay integers" (t.ok (has cs.wgsl "clamp((p0).mi, 0, 4)" && has cs.wgsl "min((p0).mu, 3u)")) world
+  ok "built-ins" cs world
+  cb = sh.compile "bits" [inp] bits
+  check "bits: WGSL's own" (t.ok (has cb.wgsl "countOneBits(" && has cb.wgsl "bitcast<u32>(" && has cb.wgsl "bitcast<f32>(")) world
+  check "bits: GLSL's by bits" (t.ok (has cb.glsl "16843009u" && has cb.glsl "floatBitsToUint(" && has cb.glsl "uintBitsToFloat(")) world
+  ok "bits" cb world
+  cp = sh.compile "packs" [inp] packs
+  check "packing" (t.ok (has cp.wgsl "pack4x8snorm(" && has cp.wgsl "unpack2x16float(" && has cp.glsl "packHalf2x16(")) world
+  ok "packing" cp world
