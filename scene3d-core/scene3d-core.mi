@@ -278,6 +278,58 @@ _quad a w = [a, a + w, a + 1, a + 1, a + w, a + w + 1]
 kernel ins f = _kernelOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
 _kernelOf ins c = (wgsl = c.wgsl; out = _layout c.result; outTy = shader.typeName "wgsl" c.result; uniforms = _uniformsOf c \
   ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins)
+-- | A kernel reducing: element g of its output is combine's fold of f g k
+-- b for k from 0 to count g b - 1, from the output type's zero (its
+-- numbers 0): combine a b of two values of f's type, with zero as its
+-- identity, and associative (a sum, say), as the order it folds in is not
+-- k's. Each element is a workgroup's: 64 threads, each folding every 64th
+-- k, then their 64 values folded together. count g b is an i32 (0 or
+-- less: the element is zero); f, count and combine are named functions,
+-- as kernel's f is. f and combine give the same type: records each makes
+-- (a buffer's element is a struct of its own name). (WebGPU only, as
+-- kernels are.)
+--
+--   pairSum g k b = b.terms (g * 64 + k)
+--   n64 g b = 64
+--   added a c = (f = a.f + c.f; t = a.t + c.t)
+--   sums = scene.reduce [shader.field "terms" term] n64 pairSum added
+reduce ins count f combine = _reduceOf ins \
+  (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.i32, shader.buffers ins] f) \
+  (shader.compileWith (prefix = "kn") "mg_count" [shader.i32, shader.buffers ins] count) combine
+_reduceOf ins c cn combine = _reduceWith ins c cn (shader.compileWith (prefix = "kc") "mg_combine" [c.result, c.result] combine)
+_reduceWith ins c cn cc = if (shader.typeName "wgsl" cn.result /= "i32") (error "scene.reduce: its count is an i32") \
+  (if (shader.typeName "wgsl" cc.result /= shader.typeName "wgsl" c.result) (error ("scene.reduce: combine gives a " + shader.typeName "wgsl" cc.result + ", f a " + shader.typeName "wgsl" c.result \
+    + ": they give the same type (a record each makes, not a buffer's element, whose struct is named)")) \
+  ((_kernelOf ins c) <- (wgsl = _merged [c.wgsl, cn.wgsl, cc.wgsl]; uniforms = concat (_uniformsOf c) (concat (_uniformsOf cn) (_uniformsOf cc)) \
+    ; per = 1; main = _reduceMain (shader.typeName "wgsl" c.result) ins)))
+-- (WGSL functions' texts as one: each struct declared once)
+_merged texts =
+  ls = _l.flatMap (\t -> split t "\n") texts
+  join "\n" (concat (_uniq (filter _startsStruct ls) []) (filter (\x -> not (_startsStruct x)) ls))
+_startsStruct x = slice x 0 7 == "struct "
+_uniq xs seen = xs ->
+  [] = []
+  [x, ...rest] = if (any (\y -> y == x) seen) (_uniq rest seen) (Cons x (_uniq rest (Cons x seen)))
+-- (a reducing kernel's entry: workgroup g's element; its threads' folds,
+-- then a tree of them in workgroup memory, a barrier after each level)
+_reduceMain outTy ins = "var<workgroup> mg_part: array<" + outTy + ", 64>;\n" \
+  + "@compute @workgroup_size(64) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {\n" \
+  + "  let g = wg.x + wg.y * nw.x;\n" \
+  + "  let live = g < arrayLength(&mg_out);\n" \
+  + join "" (map (\b -> "  _ = arrayLength(&mgb_" + shader.safe b.name + ");\n") ins) \
+  + "  var acc: " + outTy + ";\n" \
+  + "  if (live) {\n" \
+  + "    let m = u32(max(mg_count(i32(g)), 0));\n" \
+  + "    for (var k = l; k < m; k += 64u) { acc = mg_combine(acc, mg_kernel(i32(g), i32(k))); }\n" \
+  + "  }\n" \
+  + "  mg_part[l] = acc;\n" \
+  + "  workgroupBarrier();\n" \
+  + "  for (var s = 32u; s > 0u; s = s >> 1u) {\n" \
+  + "    if (l < s) { mg_part[l] = mg_combine(mg_part[l], mg_part[l + s]); }\n" \
+  + "    workgroupBarrier();\n" \
+  + "  }\n" \
+  + "  if (live && l == 0u) { mg_out[g] = mg_part[0]; }\n" \
+  + "}"
 -- (how a buffer's elements are laid out: k (f, i, v, m, s); n; fields)
 _layout t = t ->
   TF = (k = "f"; n = 1; fields = [])

@@ -31,7 +31,7 @@
 -- Invariants: the renderer is reached only through w.process, so a
 -- function that draws uses what it is given, as world.page does on a page.
 {shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
-; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel \
+; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; read; isData; isReady; isFrame; isPointer} \
   = import "../scene3d-core/scene3d-core.mi"
 json = import "../json/json.mi"

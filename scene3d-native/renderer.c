@@ -1098,6 +1098,9 @@ static char *kernel_wgsl(J *k) {
     sb_addf(&b, " }\n@group(0) @binding(%d) var<uniform> mgu: MgU;\n", ins->len + 1);
   }
   sb_add(&b, jstr(jget(k, "wgsl")));
+  // (a reducing kernel's own entry: see scene3d-core's reduce)
+  J *mn = jget(k, "main");
+  if (jstr(mn)[0]) { sb_add(&b, "\n"); sb_add(&b, jstr(mn)); return sb_take(&b); }
   sb_add(&b, "\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {\n"
              "  let i = g.x + g.y * nw.x * 64u;\n"
              "  if (i >= arrayLength(&mg_out)) { return; }");
@@ -1162,8 +1165,10 @@ static const char *run(Scene *s, J *d) {
   WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
   wgpuComputePassEncoderSetPipeline(pass, pipe);
   wgpuComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
-  // (past maxComputeWorkgroupsPerDimension workgroups, rows of them)
-  uint32_t groups = (n + 63) / 64, maxG = limits.maxComputeWorkgroupsPerDimension;
+  // (past maxComputeWorkgroupsPerDimension workgroups, rows of them; a
+  // reducing kernel's, an element a workgroup)
+  uint32_t per = (uint32_t)jnum(jget(k, "per"), 64); if (per < 1) per = 64;
+  uint32_t groups = (n + per - 1) / per, maxG = limits.maxComputeWorkgroupsPerDimension;
   uint32_t gx = groups < maxG ? groups : maxG, gy = gx ? (groups + gx - 1) / gx : 0;
   if (gy > maxG) { snprintf(msg, sizeof msg, "scene.run: %u elements are more than a dispatch can have", n); err = msg; }
   else if (groups) wgpuComputePassEncoderDispatchWorkgroups(pass, gx, gy, 1);

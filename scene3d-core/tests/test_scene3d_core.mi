@@ -15,6 +15,12 @@ part = sh.struct "Part" [sh.field "pos" (sh.vec 3), sh.field "m" sh.f32]
 step k i b =
   e = b.parts i
   (pos = e.pos * 2.0; m = e.m + k)
+-- (a reducing kernel's: element g's k-th part, how many, and two folded)
+moved g k b =
+  e = b.parts (g + k)
+  (pos = e.pos; m = e.m)
+three g b = 3
+joined x y = (pos = x.pos + y.pos; m = x.m + y.m)
 
 main world =
   b = scene.box 1.0 2.0 3.0
@@ -37,6 +43,17 @@ main world =
   check "kernel: out" k.out.k "s" world
   -- (0.5 is known: folded in, not a uniform)
   check "kernel: uniforms" (len k.uniforms) 0 world
+  r = scene.reduce [sh.field "parts" part] three moved joined
+  has "reduce: kernel" r.wgsl "fn mg_kernel" world
+  has "reduce: count" r.wgsl "fn mg_count" world
+  has "reduce: combine" r.wgsl "fn mg_combine" world
+  -- (its structs declared once, though each function's code declares
+  -- them: Part, read, and the record made)
+  check "reduce: structs once" (len (split r.wgsl "struct ") - 1) 2 world
+  has "reduce: workgroup memory" r.main "var<workgroup> mg_part" world
+  has "reduce: barrier" r.main "workgroupBarrier()" world
+  check "reduce: an element a workgroup" r.per 1 world
+  check "reduce: out" r.out.k "s" world
   sh1 = scene.item "box" |> scene.shaded (\s -> scene.lit s (r = s.pos.x; g = 0.5; b = 1.0))
   has "shaded: wgsl" sh1.shade.wgsl "fn mg_shade" world
   check "shaded: rgb" sh1.shade.n 3 world
