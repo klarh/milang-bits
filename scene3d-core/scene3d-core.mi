@@ -378,6 +378,13 @@ _quad a w = [a, a + w, a + 1, a + 1, a + w, a + w + 1]
 -- is written by one kernel at a time and not read by the kernel writing
 -- it: run two buffers in turn (a to b, then b to a). Values f uses from
 -- outside are sent with each run.
+--
+-- A kernel run often is defined once, and run by its name: its code is
+-- not sent again with each run (the values f uses from outside are then
+-- those it was defined with: define it again for others).
+--
+--   _ = scene.define world "s" "fall" (scene.kernel [shader.field "parts" particle] (fall dt))
+--   _ = scene.run world "s" "fall" (from = (parts = "a"); out = "b"; n = 1000)
 
 -- | A kernel: f i b, element i of its output, b reading the buffers ins
 -- names (fields: name; element type)
@@ -583,9 +590,15 @@ pointer world id name = world.page.send (kind = "scene.pointer"; data = (id = id
 -- i32, vec n, mat n, struct); a new one with the name replaces it
 buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id = id; name = name; layout = _layout t; data = xs))
 -- | Kernel k run for n elements: the buffers it reads from those from
--- names (its names = buffers'), its output into buffer out
+-- names (its names = buffers'), its output into buffer out. k is a kernel,
+-- or the name of one defined (define): a kernel is sent whole with each
+-- run, its code and all, so a kernel run often (every frame) is defined
+-- once and run by name
 run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = opts.out; n = opts.n \
   ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells")))
+-- | Kernel k kept on the GPU's side as name, for runs by name (run world
+-- id name opts); a name defined again is the new kernel
+define world id name k = world.page.send (kind = "scene.define"; data = (id = id; name = name; kernel = k))
 -- | Buffer name's elements, asked for: a "scene.data" message (id; name;
 -- data; error), its vectors x y (z (w)), matrices c0 ..
 read world id name = world.page.send (kind = "scene.read"; data = (id = id; name = name))

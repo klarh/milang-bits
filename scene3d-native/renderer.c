@@ -12,7 +12,8 @@
 //   scene.draw (id; frame)    scene.skip (id)
 //   scene.frames (id; name; on)    scene.pointer (id; name)
 //   scene.buffer (id; name; layout; n)    + f64 a number, in layout order, no padding
-//   scene.run (id; kernel; from; out; n)
+//   scene.define (id; name; kernel): a kernel kept, to run by name
+//   scene.run (id; kernel (or a defined one's name); from; out; n)
 //   scene.read (id; name)     ("scene.data" back: id; name; layout; n; error; + f64s)
 //   scene.pixel (id; x; y)    ("scene.pixel" back: id; x; y; rgba "r,g,b,a")
 //   keys.listen (name)   keys.stop
@@ -694,6 +695,7 @@ typedef struct Scene {
   WGPUTexture depth1; int d1w, d1h;  // a depth buffer for drawing into textures
   Arena *lastArena; J *last;    // the last frame drawn
   Arena *pendArena; J *pending; // the frame to draw next
+  struct Def { char *name; Arena *arena; J *kernel; } *defs; int ndefs;  // kernels defined, by name
   char *frames; int waiting; double lastT, sentAt;
   char *pointer; int buttons; double px, py; int moved;
   int closed;
@@ -1509,9 +1511,26 @@ static const char *bitonic(Scene *s, WGPUCommandEncoder enc, WGPUBuffer buf, uin
   }
   return NULL;
 }
+// (a kernel defined (scene.define): its message's arena kept with it; a
+// name defined again, the new one)
+static void define(Scene *s, J *d, Arena **arena) {
+  const char *name = jstr(jget(d, "name"));
+  for (int i = 0; i < s->ndefs; i++) if (!strcmp(s->defs[i].name, name)) {
+    arena_free(s->defs[i].arena); s->defs[i].arena = *arena; *arena = NULL; s->defs[i].kernel = jget(d, "kernel"); return;
+  }
+  s->defs = realloc(s->defs, (s->ndefs + 1) * sizeof *s->defs);
+  s->defs[s->ndefs++] = (struct Def){ xstrdup(name), *arena, jget(d, "kernel") }; *arena = NULL;
+}
 static const char *run(Scene *s, J *d) {
   static char msg[512];
-  J *k = jget(d, "kernel"), *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *from = jget(d, "from");
+  J *k = jget(d, "kernel");
+  if (k->k == J_STR) {
+    J *found = NULL;
+    for (int i = 0; i < s->ndefs; i++) if (!strcmp(s->defs[i].name, k->s)) found = s->defs[i].kernel;
+    if (!found) { snprintf(msg, sizeof msg, "scene.run: no kernel %s defined (scene.define)", k->s); return msg; }
+    k = found;
+  }
+  J *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *from = jget(d, "from");
   const char *outName = jstr(jget(d, "out")), *countsName = jstr(jget(d, "counts")), *kind = jstr(jget(k, "kind"));
   int S = (int)jnum(jget(k, "size"), 64);
   WGPUBuffer inb[32]; uint64_t insz[32];
@@ -1763,6 +1782,7 @@ static void handle(J *msg, Arena **arena, const uint8_t *bin, size_t nbin) {
   }
   else if (!strcmp(what, "skip")) s->waiting = 0;
   else if (!strcmp(what, "buffer")) buffer(s, d, bin, nbin);
+  else if (!strcmp(what, "define")) define(s, d, arena);
   else if (!strcmp(what, "run")) { if (device) { const char *e = run(s, d); if (e) warn("%s", e); } }
   else if (!strcmp(what, "clear")) { if (device) clear_buf(s, d); }
   else if (!strcmp(what, "texture")) { if (device) texture_msg(s, d); }

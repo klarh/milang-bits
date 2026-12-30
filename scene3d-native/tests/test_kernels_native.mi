@@ -32,6 +32,7 @@ keyF i b = float (scrambled i) * 0.25 - 100.0
 paired i j e b = (s = e * float i; n = 1.0)
 added x y = (s = x.s + y.s; n = x.n + y.n)
 doubled i b = i * 2
+times k i b = i * k
 item g k b = (a = b.w2 (100 * g + k); n = 1.0)
 count g b = 37 * g
 summed x y = (a = x.a + y.a; n = x.n + y.n)
@@ -71,6 +72,12 @@ app io world =
   check "tiled" (map (\i -> default 0.0 (map (\e -> e.s) (_l.at pr i))) [0, 1, 69]) [0.0, 19900.0, 1373100.0] io
   _ = scene.run world "s" (scene.sized 128 (scene.kernel [] doubled)) (from = (); out = "twice"; n = 300)
   check "sized" (readBack world "twice") (map (\i -> i * 2) (range 0 300)) io
+  _ = scene.define world "s" "times" (scene.kernel [] (times 3))
+  _ = scene.run world "s" "times" (from = (); out = "named"; n = 50)
+  check "defined, run by name" (readBack world "named") (map (\i -> i * 3) (range 0 50)) io
+  _ = scene.define world "s" "times" (scene.kernel [] (times 5))
+  _ = scene.run world "s" "times" (from = (); out = "renamed"; n = 50)
+  check "defined again" (readBack world "renamed") (map (\i -> i * 5) (range 0 50)) io
   _ = scene.buffer world "s" "w2" sh.f32 (map float (range 0 1000))
   _ = scene.run world "s" (scene.reduce [sh.field "w2" sh.f32] count item summed) (from = (w2 = "w2"); out = "r"; n = 5)
   check "reduce" (map (\r -> [r.a, r.n]) (readBack world "r")) [[0.0, 0.0], [4366.0, 37.0], [17501.0, 74.0], [39405.0, 111.0], [70078.0, 148.0]] io
