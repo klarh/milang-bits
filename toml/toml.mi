@@ -192,7 +192,7 @@ _valueAt s i b = \
   if (b == 34) (if (slice s i (i + 3) == "\"\"\"") (_mlBasic s (_skipNl s (i + 3))) (_basic s (i + 1) (i + 1) "")) \
   (if (b == 39) (if (slice s i (i + 3) == "'''") (_mlLiteral s (_skipNl s (i + 3))) (_literal s (i + 1))) \
   (if (b == 91) (_array s (_blank s (i + 1)) []) \
-  (if (b == 123) (_inline s (_sp s (i + 1)) []) \
+  (if (b == 123) (_inlineTable s (_sp s (i + 1)) []) \
   (if (slice s i (i + 4) == "true") (_ok (TBool 1) (i + 4)) \
   (if (slice s i (i + 5) == "false") (_ok (TBool 0) (i + 5)) \
   (if (b < 0) (_fail "expected a value" i) \
@@ -267,7 +267,7 @@ _arrSep s i items = \
   (if (_byte s i == 93) (_ok (TArr items) (i + 1)) (_fail "expected ',' or ']'" i))
 
 -- {inline = tables}: on one line, no trailing comma
-_inline s i entries = if (_byte s i == 125 && entries == []) (_ok (TTable []) (i + 1)) (_inlineKey s (_key s i) entries)
+_inlineTable s i entries = if (_byte s i == 125 && entries == []) (_ok (TTable []) (i + 1)) (_inlineKey s (_key s i) entries)
 _inlineKey s k entries = \
   if (k.ok == 0) k \
   (if (_byte s (_sp s k.pos) /= 61) (_fail "expected '=' after key" (_sp s k.pos)) \

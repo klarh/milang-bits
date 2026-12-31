@@ -150,7 +150,7 @@ _block2 opts tight l rest acc f = f ->
   Just = _fenced opts f.val rest [] acc
   Nothing = _block3 opts tight l rest acc (_heading l)
 _block3 opts tight l rest acc h = h ->
-  Just = _blocks opts tight rest (Cons ("<h" + toString h.val.level + ">" + _inline opts h.val.text + "</h" + toString h.val.level + ">\n") acc)
+  Just = _blocks opts tight rest (Cons ("<h" + toString h.val.level + ">" + _inlines opts h.val.text + "</h" + toString h.val.level + ">\n") acc)
   Nothing = \
     if (_isHr l) (_blocks opts tight rest (Cons "<hr />\n" acc)) \
     (if (_isQuote l) (_quote opts rest [_unquote l] acc) \
@@ -264,7 +264,7 @@ _tableHtml opts hdr aligns rows = \
   "<table>\n<thead>\n<tr>\n" + _row opts "th" hdr aligns + "</tr>\n</thead>\n" + \
   (if (len rows == 0) "" ("<tbody>\n" + join "" (map (\r -> "<tr>\n" + _row opts "td" r aligns + "</tr>\n") rows) + "</tbody>\n")) + \
   "</table>\n"
-_row opts tagName cells aligns = join "" (map (\i -> "<" + tagName + _nth aligns i "" + ">" + _inline opts (_nth cells i "") + "</" + tagName + ">\n") (range 0 (len aligns)))
+_row opts tagName cells aligns = join "" (map (\i -> "<" + tagName + _nth aligns i "" + ">" + _inlines opts (_nth cells i "") + "</" + tagName + ">\n") (range 0 (len aligns)))
 _nth xs i d = default d (head (drop i xs))
 
 _para opts tight lines got acc = lines ->
@@ -278,14 +278,14 @@ _paraLine opts tight l rest got acc = \
 -- === (1) or --- (2) under a paragraph
 _setext l = if (_indent l >= 4) 0 (_setextOf (trim l))
 _setextOf t = if (len t > 0 && _allOf t 61) 1 (if (len t > 0 && _allOf t 45) 2 0)
-_setextDone opts rest got level acc = _blocks opts 0 rest (Cons ("<h" + toString level + ">" + _inline opts (_paraText got) + "</h" + toString level + ">\n") acc)
+_setextDone opts rest got level acc = _blocks opts 0 rest (Cons ("<h" + toString level + ">" + _inlines opts (_paraText got) + "</h" + toString level + ">\n") acc)
 _paraText got = _trimEnd (join "\n" (map _trimStart (reverse got)))
 _paraDone opts tight rest got acc = \
-  _blocks opts tight rest (Cons (if (tight) (_inline opts (_paraText got) + _tightEnd) ("<p>" + _inline opts (_paraText got) + "</p>\n")) acc)
+  _blocks opts tight rest (Cons (if (tight) (_inlines opts (_paraText got) + _tightEnd) ("<p>" + _inlines opts (_paraText got) + "</p>\n")) acc)
 
 -- ── Inline ───────────────────────────────────────────────────────
 
-_inline opts s = join "" (reverse (_inl opts s 0 0 []))
+_inlines opts s = join "" (reverse (_inl opts s 0 0 []))
 -- start: beginning of pending plain text
 _inl opts s start i acc = \
   if (i >= len s) (_flush s start i acc) \
@@ -341,7 +341,7 @@ _closerAt s e c n = \
   (if (_isSpaceB (_b s (e - 1)) || _b s (e - 1) == 10 || (c == 95 && _isAlnum (_b s (e + n)))) (_closer s (e + n) c n) e)
 _emphClose opts s start i c n e acc = \
   if (e < 0) (_inl opts s start (i + n) acc) \
-  (_inl opts s (e + n) (e + n) (Cons (_wrapEm n (_inline opts (slice s (i + n) e))) (_flush s start i acc)))
+  (_inl opts s (e + n) (e + n) (Cons (_wrapEm n (_inlines opts (slice s (i + n) e))) (_flush s start i acc)))
 _wrapEm n inner = \
   if (n == 1) ("<em>" + inner + "</em>") \
   (if (n == 2) ("<strong>" + inner + "</strong>") ("<em><strong>" + inner + "</strong></em>"))
@@ -349,7 +349,7 @@ _wrapEm n inner = \
 _strike opts s start i acc = _strikeClose opts s start i (_findRun s (i + 2) 126 2) acc
 _strikeClose opts s start i e acc = \
   if (e < 0 || e == i + 2) (_inl opts s start (i + 2) acc) \
-  (_inl opts s (e + 2) (e + 2) (Cons ("<del>" + _inline opts (slice s (i + 2) e) + "</del>") (_flush s start i acc)))
+  (_inl opts s (e + 2) (e + 2) (Cons ("<del>" + _inlines opts (slice s (i + 2) e) + "</del>") (_flush s start i acc)))
 
 -- [text](dest "title") and ![alt](src "title")
 _link opts s start i img acc = _linkText opts s start i img (i + img + 1) (_closeBracket s (i + img + 1) 0) acc
@@ -384,7 +384,7 @@ _destSplit t k = \
 _angleDest d = if (startsWith d "<" && endsWith d ">") (slice d 1 (len d - 1)) d
 _linkHtml opts img text dt = \
   if (img) ("<img src=\"" + _url opts dt.dest + "\" alt=\"" + escapeHtml (_plain text) + "\"" + _titleAttr dt.title + " />") \
-  ("<a href=\"" + _url opts dt.dest + "\"" + _titleAttr dt.title + ">" + _inline opts text + "</a>")
+  ("<a href=\"" + _url opts dt.dest + "\"" + _titleAttr dt.title + ">" + _inlines opts text + "</a>")
 _titleAttr t = if (len t == 0) "" (" title=\"" + escapeHtml (_unescape t) + "\"")
 _unescape t = _unescapeAt t 0 []
 _unescapeAt t i acc = \
@@ -426,4 +426,4 @@ toHtml src = _blocks (safe = 0) 0 (_lines src) []
 toHtmlSafe src = _blocks (safe = 1) 0 (_lines src) []
 
 -- Inline markup only (no paragraphs): for a title or a table cell
-inline src = _inline (safe = 0) src
+inline src = _inlines (safe = 0) src

@@ -178,7 +178,7 @@ _put xs width = _u (fold (\acc k -> acc + _at xs k * 2 ** (width * k)) 0 (range 
 _field u width k = _plain (bitAnd (_u u / 2 ** (width * k)) (2 ** width - 1))
 -- (a u32 as a number that does not wrap)
 _plain x = default 0 (toInt x)
-_signed v width = if (v >= 2 ** (width - 1)) (v - 2 ** width) v
+_toSigned v width = if (v >= 2 ** (width - 1)) (v - 2 ** width) v
 mgGpu_pack4x8unorm = runtime (\v -> _put (map (\c -> _byte (_q (_clamp c 0.0 1.0) 255.0)) [v.x, v.y, v.z, v.w]) 8)
 mgGpu_pack4x8snorm = runtime (\v -> _put (map (\c -> _byte (_q (_clamp c (0.0 - 1.0) 1.0) 127.0)) [v.x, v.y, v.z, v.w]) 8)
 mgGpu_pack2x16unorm = runtime (\v -> _put (map (\c -> _word (_q (_clamp c 0.0 1.0) 65535.0)) [v.x, v.y]) 16)
@@ -186,7 +186,7 @@ mgGpu_pack2x16snorm = runtime (\v -> _put (map (\c -> _word (_q (_clamp c (0.0 -
 mgGpu_pack2x16float = runtime (\v -> _put (map (\c -> _floatBits c 5 10) [v.x, v.y]) 16)
 mgGpu_unpack4x8unorm = runtime (\u -> (x = float (_field u 8 0) / 255.0; y = float (_field u 8 1) / 255.0; z = float (_field u 8 2) / 255.0; w = float (_field u 8 3) / 255.0))
 mgGpu_unpack4x8snorm = runtime (\u -> (x = _sn u 8 0; y = _sn u 8 1; z = _sn u 8 2; w = _sn u 8 3))
-_sn u width k = _max (float (_signed (_field u width k) width) / float (2 ** (width - 1) - 1)) (0.0 - 1.0)
+_sn u width k = _max (float (_toSigned (_field u width k) width) / float (2 ** (width - 1) - 1)) (0.0 - 1.0)
 mgGpu_unpack2x16unorm = runtime (\u -> (x = float (_field u 16 0) / 65535.0; y = float (_field u 16 1) / 65535.0))
 mgGpu_unpack2x16snorm = runtime (\u -> (x = _sn u 16 0; y = _sn u 16 1))
 mgGpu_unpack2x16float = runtime (\u -> (x = _bitsFloat (_field u 16 0) 5 10; y = _bitsFloat (_field u 16 1) 5 10))

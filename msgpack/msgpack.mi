@@ -102,8 +102,8 @@ _b s i = default 0 (byteAt s i)
 -- unsigned big-endian integer of k bytes at i
 _ub s i k = fold (\acc j -> acc * 256 + _b s (i + j)) 0 (range 0 k)
 -- signed
-_sb s i k = _signed (_ub s i k) (_pow2 (8 * k))
-_signed u m = if (u >= m / 2) (u - m) u
+_sb s i k = _toSigned (_ub s i k) (_pow2 (8 * k))
+_toSigned u m = if (u >= m / 2) (u - m) u
 
 _f64at s i = _fromBits (_ub s i 8) 11 52 1023
 _f32at s i = _fromBits (_ub s i 4) 8 23 127
@@ -163,7 +163,7 @@ _sized s i k f = _need s (i + 1) k (\_ -> f (i + 1 + k) (_ub s (i + 1) k))
 _str s i n = _need s i n (\_ -> _ok (MStr (slice s i (i + n))) (i + n))
 _bin s i n = _need s i n (\_ -> _ok (MBin (slice s i (i + n))) (i + n))
 -- type byte, then n data bytes
-_extAt s i n = _need s i (n + 1) (\_ -> _ok (MExt (_signed (_b s i) 256) (slice s (i + 1) (i + 1 + n))) (i + 1 + n))
+_extAt s i n = _need s i (n + 1) (\_ -> _ok (MExt (_toSigned (_b s i) 256) (slice s (i + 1) (i + 1 + n))) (i + 1 + n))
 
 _arr s i n = _arrStep s i n []
 _arrStep s i n acc = \
