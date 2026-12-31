@@ -33,7 +33,7 @@
 {shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; define; read; isData; isReady; isFrame; isPointer \
-; sized; scatter; accumulate; bin; scan; order; tiled; clear; topology; attribute; attributes; culled \
+; sized; scatter; accumulate; bin; scan; order; tiled; clear; update; separate; copy; topology; attribute; attributes; culled \
 ; into; intoAll; passes; texture; image; post} \
   = import "../scene3d-core/scene3d-core.mi"
 json = import "../json/json.mi"

@@ -310,6 +310,14 @@ static Lay *lay_of(J *j) {
   lay_store(L);
   return L;
 }
+static Lay *lay_clone(Lay *L) {
+  Lay *c = xcalloc(1, sizeof(Lay)); *c = *L;
+  if (L->k == 's') {
+    c->names = xcalloc((size_t)L->nf, sizeof(char *)); c->fl = xcalloc((size_t)L->nf, sizeof(Lay *)); c->at = xcalloc((size_t)L->nf, sizeof(int));
+    for (int i = 0; i < L->nf; i++) { c->names[i] = xstrdup(L->names[i]); c->fl[i] = lay_clone(L->fl[i]); c->at[i] = L->at[i]; }
+  }
+  return c;
+}
 static void lay_free(Lay *L) {
   if (!L) return;
   for (int i = 0; i < L->nf; i++) { free(L->names[i]); lay_free(L->fl[i]); }
@@ -1354,7 +1362,7 @@ static const char *keyFrom(const char *t) {
 }
 static void touch(SB *b, J *ins) { for (int j = 0; j < ins->len; j++) sb_addf(b, "\n  _ = arrayLength(&mgb_%s);", jstr(jget(ins->items[j], "id"))); }
 static void entry_of(SB *b, J *k, int S) {
-  const char *kind = jstr(jget(k, "kind")); J *ins = jget(k, "ins");
+  const char *kind = jstr(jget(k, "kind")); J *ins = jget(k, "ins"), *outs = jget(k, "outs");
   int tiled = !strcmp(kind, "tiled");
   if (tiled) sb_addf(b, "\nvar<workgroup> mg_tile: array<%s, %d>;", jstr(jget(k, "srcTy")), S);
   sb_addf(b, "\n@compute @workgroup_size(%d) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u%s) {\n"
@@ -1381,6 +1389,26 @@ static void entry_of(SB *b, J *k, int S) {
     sb_addf(b, "\n  var acc: %s;\n  for (var t = 0u; t < m; t += %du) {\n    if (t + l < m) { mg_tile[l] = mgb_%s[t + l]; }\n    workgroupBarrier();\n"
                "    if (live) {\n      let e = min(%du, m - t);\n      for (var q = 0u; q < e; q++) { acc = mg_combine(acc, mg_kernel(i32(i), i32(t + q), mg_tile[q])); }\n    }\n"
                "    workgroupBarrier();\n  }\n  if (live) { mg_out[i] = acc; }\n}", jstr(jget(k, "outTy")), S, src, S);
+  } else if (outs->len) {
+    // (split: each field into its buffer; an update's me made of theirs)
+    int upd = !strcmp(kind, "update");
+    sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
+    for (int j = 0; j < outs->len; j++) {
+      const char *id = jstr(jget(outs->items[j], "id"));
+      if (upd) sb_addf(b, "\n  if (i >= arrayLength(&mg_o_%s)) { return; }", id); else sb_addf(b, "\n  _ = arrayLength(&mg_o_%s);", id);
+    }
+    sb_add(b, "\n  let r = mg_kernel(i32(i)");
+    if (upd) {
+      sb_addf(b, ", %s(", jstr(jget(k, "outTy")));
+      for (int j = 0; j < outs->len; j++) sb_addf(b, "%smg_o_%s[i]", j ? ", " : "", jstr(jget(outs->items[j], "id")));
+      sb_add(b, ")");
+    }
+    sb_add(b, ");");
+    for (int j = 0; j < outs->len; j++) sb_addf(b, "\n  mg_o_%s[i] = r.%s;", jstr(jget(outs->items[j], "id")), jstr(jget(outs->items[j], "member")));
+    sb_add(b, "\n}");
+  } else if (!strcmp(kind, "update")) {
+    sb_add(b, "\n  if (i >= mg_n.x || i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
+    sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i), mg_out[i]);\n}");
   } else {
     sb_add(b, "\n  if (i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
@@ -1395,6 +1423,11 @@ static char *kernel_wgsl(J *k) {
     sb_addf(&b, "@group(0) @binding(%d) var<storage, read> mgb_%s: array<%s>;\n", j, jstr(jget(ins->items[j], "id")), jstr(jget(ins->items[j], "ty")));
   if (!strcmp(kind, "accumulate")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<atomic<%s>>;\n", ins->len, jstr(jget(k, "outTy")));
   else if (!strcmp(kind, "order")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<vec2u>;\n", ins->len);
+  else if (jget(k, "outs")->len) {
+    J *outs = jget(k, "outs");
+    for (int j = 0; j < outs->len; j++)
+      sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_o_%s: array<%s>;\n", ins->len + 4 + j, jstr(jget(outs->items[j], "id")), jstr(jget(outs->items[j], "ty")));
+  }
   else sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<%s>;\n", ins->len, jstr(jget(k, "outTy")));
   if (un->len) {
     sb_add(&b, "struct MgU {");
@@ -1530,7 +1563,7 @@ static const char *run(Scene *s, J *d) {
     if (!found) { snprintf(msg, sizeof msg, "scene.run: no kernel %s defined (scene.define)", k->s); return msg; }
     k = found;
   }
-  J *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *from = jget(d, "from");
+  J *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *from = jget(d, "from"), *outs = jget(k, "outs"), *outsTo = jget(d, "outs");
   const char *outName = jstr(jget(d, "out")), *countsName = jstr(jget(d, "counts")), *kind = jstr(jget(k, "kind"));
   int S = (int)jnum(jget(k, "size"), 64);
   WGPUBuffer inb[32]; uint64_t insz[32];
@@ -1542,26 +1575,47 @@ static const char *run(Scene *s, J *d) {
     Lay *want = lay_of(jget(ins->items[j], "layout")); SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
     if (strcmp(have->sig, sg.s)) { snprintf(msg, sizeof msg, "buffer %s holds %s, not the %s %s is", name, have->sig, sg.s, bn); free(sg.s); return msg; }
     free(sg.s);
-    if (!strcmp(name, outName) || !strcmp(name, countsName)) { snprintf(msg, sizeof msg, "buffer %s is read and written by one run: run two in turn", name); return msg; }
+    int both = !strcmp(name, outName) || !strcmp(name, countsName);
+    for (int o = 0; o < outs->len; o++) if (!strcmp(name, jstr(jget(outsTo, jstr(jget(outs->items[o], "name")))))) both = 1;
+    if (both) { snprintf(msg, sizeof msg, "buffer %s is read and written by one run: run two in turn (or update it)", name); return msg; }
     inb[j] = have->buf; insz[j] = have->size;
   }
   uint32_t n = (uint32_t)jnum(jget(d, "n"), 0), cells = (uint32_t)jnum(jget(d, "cells"), 0);
   int isScan = !strcmp(kind, "scan"), isOrder = !strcmp(kind, "order"), isBin = !strcmp(kind, "bin");
-  int into = !strcmp(kind, "scatter") || !strcmp(kind, "accumulate");
+  int upd = !strcmp(kind, "update");
+  int into = !strcmp(kind, "scatter") || !strcmp(kind, "accumulate") || (upd && !outs->len);
+  if (outs->len > 8) return "scene.run: more than 8 buffers written";
   uint32_t count = n;
   if (isScan) count = n + 1;
   if (isOrder) { count = 256; while (count < n) count *= 2; }
   if (isBin) count = cells * (uint32_t)jnum(jget(k, "cap"), 1);
   const char *err = NULL;
   WGPUBuffer outb; uint64_t outsz;
+  WGPUBuffer outbs[8]; uint64_t outszs[8];
   Buf *res = NULL, *counts = NULL;
   if (into) {
     Buf *have = buf_find(s, outName);
-    if (!have) { snprintf(msg, sizeof msg, "scene.run: buffer %s is made beforehand (a scatter or accumulate writes into it)", outName); return msg; }
+    if (!have) { snprintf(msg, sizeof msg, "scene.run: buffer %s is made beforehand (a scatter, accumulate or update writes into it)", outName); return msg; }
     Lay *want = lay_of(jget(k, "out")); SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
     if (strcmp(have->sig, sg.s)) { snprintf(msg, sizeof msg, "buffer %s holds %s, not the %s the kernel writes", outName, have->sig, sg.s); free(sg.s); return msg; }
     free(sg.s);
     outb = have->buf; outsz = have->size;
+  } else if (outs->len) {
+    outb = NULL; outsz = 0;
+    for (int o = 0; o < outs->len; o++) {
+      const char *fn = jstr(jget(outs->items[o], "name")), *bn = jstr(jget(outsTo, fn));
+      if (!bn[0]) { snprintf(msg, sizeof msg, "scene.run: no buffer for %s (outs = (%s = ..))", fn, fn); return msg; }
+      Lay *want = lay_of(jget(outs->items[o], "layout"));
+      Buf *ob = NULL;
+      if (upd) {
+        ob = buf_find(s, bn);
+        if (!ob) { lay_free(want); snprintf(msg, sizeof msg, "scene.run: buffer %s is made beforehand (an update writes into it)", bn); return msg; }
+        SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
+        if (strcmp(ob->sig, sg.s)) { snprintf(msg, sizeof msg, "buffer %s holds %s, not the %s %s is", bn, ob->sig, sg.s, fn); free(sg.s); return msg; }
+        free(sg.s);
+      } else if (!(ob = keep(s, bn, want, n, NULL, &err))) return err;
+      outbs[o] = ob->buf; outszs[o] = ob->size;
+    }
   } else if (isOrder) {
     if (!(res = keep(s, outName, lay_of(jget(k, "out")), n, NULL, &err))) return err;
     outb = temp_of((uint64_t)count * 8, STORE); outsz = (uint64_t)count * 8;
@@ -1581,10 +1635,11 @@ static const char *run(Scene *s, J *d) {
   char *code = kernel_wgsl(k);
   int usesN = strstr(code, "var<uniform> mg_n") != NULL;
   WGPUComputePipeline pipe = pipe_of(s, code);
-  WGPUBindGroupEntry e[34]; memset(e, 0, sizeof e);
+  WGPUBindGroupEntry e[48]; memset(e, 0, sizeof e);
   int ne = 0;
   for (int j = 0; j < ins->len; j++) e[ne++] = ent((uint32_t)j, inb[j], insz[j]);
-  e[ne++] = ent((uint32_t)ins->len, outb, outsz);
+  if (outs->len) for (int o = 0; o < outs->len; o++) e[ne++] = ent((uint32_t)(ins->len + 4 + o), outbs[o], outszs[o]);
+  else e[ne++] = ent((uint32_t)ins->len, outb, outsz);
   if (un->len) {
     J *own[64]; int no = un->len < 64 ? un->len : 64;
     for (int i = 0; i < no; i++) own[i] = un->items[i];
@@ -1620,6 +1675,20 @@ static const char *run(Scene *s, J *d) {
   for (int i = 0; i < ntemps; i++) { wgpuBufferDestroy(temps[i]); wgpuBufferRelease(temps[i]); }
   ntemps = 0;
   return err;
+}
+// (buffer from's elements into buffer to, made as from is)
+static void copy_buf(Scene *s, J *d) {
+  const char *fn = jstr(jget(d, "from")), *tn = jstr(jget(d, "to")), *err = NULL;
+  Buf *a = buf_find(s, fn);
+  if (!a) { warn("scene.copy: no buffer %s", fn); return; }
+  if (!strcmp(fn, tn)) return;
+  WGPUBuffer src = a->buf; uint64_t size = a->size;
+  Buf *b = keep(s, tn, lay_clone(a->layout), a->n, NULL, &err);
+  if (!b) { warn("%s", err); return; }
+  WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
+  wgpuCommandEncoderCopyBufferToBuffer(enc, buf_find(s, fn)->buf, 0, b->buf, 0, size);
+  submit(enc);
+  (void)src;
 }
 static void clear_buf(Scene *s, J *d) {
   Buf *b = buf_find(s, jstr(jget(d, "name")));
@@ -1785,6 +1854,7 @@ static void handle(J *msg, Arena **arena, const uint8_t *bin, size_t nbin) {
   else if (!strcmp(what, "define")) define(s, d, arena);
   else if (!strcmp(what, "run")) { if (device) { const char *e = run(s, d); if (e) warn("%s", e); } }
   else if (!strcmp(what, "clear")) { if (device) clear_buf(s, d); }
+  else if (!strcmp(what, "copy")) { if (device) copy_buf(s, d); }
   else if (!strcmp(what, "texture")) { if (device) texture_msg(s, d); }
   else if (!strcmp(what, "read")) {
     const char *name = jstr(jget(d, "name"));
