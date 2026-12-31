@@ -574,9 +574,62 @@ _reduceWith ins c cn cc = if (shader.typeName "wgsl" cn.result /= "i32") (error 
 --                             type's zero: a workgroup reads src's
 --                             elements into its memory 64 at a time, for
 --                             all its threads (all pairs: forces)
+--   scene.shared (size; tile; rounds) ins load step f
+--                             workgroups of size threads (1 to 256) with
+--                             memory of their own: tile, size elements of
+--                             type tile. Thread l of workgroup g, element
+--                             i = g size + l, puts load i l g b in
+--                             tile[l]; then rounds times step r i l g b,
+--                             each thread's into its own tile[l] once all
+--                             have stepped; then out[i] = f i l g b. In
+--                             load, step and f, b.tile k reads tile[k];
+--                             the tile of threads past n holds zeros,
+--                             never stepped (sums, scans, stencils,
+--                             elements read once for many)
 --
 --   scene.clear world id name      buffer name's elements all zero
 
+-- | A kernel of workgroups with memory of their own (see above): o
+-- (size; tile (its elements' type); rounds); load i l g b and step r i l g
+-- b give a tile element, f i l g b an out element
+shared o ins load step f = if (o.size < 1 || o.size > 256) (error "scene.shared: 1 to 256 threads a workgroup") \
+  (_sharedOf o ins (concat ins [shader.field "tile" o.tile]) load step f)
+_sharedOf o ins tins load step f = _sharedWith o ins \
+  (shader.compileWith (prefix = "kl") "mg_load" [shader.i32, shader.i32, shader.i32, shader.buffers tins] load) \
+  (shader.compileWith (prefix = "ks") "mg_step" [shader.i32, shader.i32, shader.i32, shader.i32, shader.buffers tins] step) \
+  (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.i32, shader.i32, shader.buffers tins] f)
+_sharedWith o ins cl cs c =
+  ty = shader.typeName "wgsl" o.tile
+  lay = toString (_layout o.tile)
+  if (toString (_layout cl.result) /= lay || toString (_layout cs.result) /= lay) (error ("scene.shared: load and step give a " + ty + ", the tile's elements (a record of its fields)")) \
+    ((_kernelOf ins c) <- (wgsl = _merged [shader.declsOf "wgsl" o.tile, cl.wgsl, cs.wgsl, c.wgsl] \
+      ; uniforms = concat (_uniformsOf cl) (concat (_uniformsOf cs) (_uniformsOf c)) \
+      ; textures = concat (_texturesOf cl) (concat (_texturesOf cs) (_texturesOf c)) \
+      ; size = o.size; main = _sharedMain o.tile o.size o.rounds ins))
+-- (x, of a type laid out as t is, as a t: a record's fields each)
+_asTile t x = if (tag t == "TS") (shader.typeName "wgsl" t + "(" + join ", " (map (\f -> _asTile f.ty (x + ".m" + shader.safe f.name)) t.fields) + ")") x
+-- (its entry: the tile loaded, stepped (each thread's own element, once
+-- all have stepped), each live thread's element of out)
+_sharedMain t size rounds ins =
+  ty = shader.typeName "wgsl" t
+  sz = toString size + "u"
+  "var<workgroup> mgb_tile: array<" + ty + ", " + toString size + ">;\n" \
+  + "@compute @workgroup_size(" + toString size + ") fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {\n" \
+  + "  let g = wg.x + wg.y * nw.x;\n" \
+  + "  let i = g * " + sz + " + l;\n" \
+  + "  let live = i < mg_n.x && i < arrayLength(&mg_out);\n" \
+  + join "" (map (\b -> "  _ = arrayLength(&mgb_" + shader.safe b.name + ");\n") ins) \
+  + "  if (live) { let x = mg_load(i32(i), i32(l), i32(g)); mgb_tile[l] = " + _asTile t "x" + "; } else { mgb_tile[l] = " + ty + "(); }\n" \
+  + "  workgroupBarrier();\n" \
+  + "  for (var r = 0; r < " + toString rounds + "; r++) {\n" \
+  + "    var v = mgb_tile[l];\n" \
+  + "    if (live) { let x = mg_step(r, i32(i), i32(l), i32(g)); v = " + _asTile t "x" + "; }\n" \
+  + "    workgroupBarrier();\n" \
+  + "    mgb_tile[l] = v;\n" \
+  + "    workgroupBarrier();\n" \
+  + "  }\n" \
+  + "  if (live) { mg_out[i] = mg_kernel(i32(i), i32(l), i32(g)); }\n" \
+  + "}"
 -- | Kernel k run in workgroups of size threads
 sized size k = if (size < 1 || size > 256) (error "scene.sized: 1 to 256 threads a workgroup") (k <- (size = size))
 -- | A kernel writing where it says: f i b gives (at; val)
