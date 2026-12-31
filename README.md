@@ -70,7 +70,8 @@ Libraries for particular platforms live in their own repositories:
 | **[binary](binary/)** | Binary data read/write with explicit endianness. Byte buffers, `writeU8`/`u16`/`u32`/`u64`, `readU8`/`u16`/`u32`/`u64`, hex conversion. |
 | **[encoding](encoding/)** | Pure-milang hex (`hex`, `unhex`), base64 (`base64`, `base64url`, `unbase64`), percent / form encoding (`urlEncode`, `urlDecode`, `formEncode`, `formDecode`, `formQuery`) and UUIDs (`uuid4`, `uuidFormat`, `uuidParse`). |
 | **[toml](toml/)** | TOML 1.0: `parse` (Ok table / Err with the line), `stringify`, typed values (`TStr`, `TInt`, `TFloat`, `TBool`, `TDate`, `TArr`, `TTable`) with `get`, `path`, `at`, `keys` and `asStr`/`asInt`/`asFloat`/`asBool`/`asList`. |
-| **[msgpack](msgpack/)** | MessagePack in pure milang: `pack`, `unpack`, `unpackAll`, `encode` (any milang value), `show`, accessors; all formats including floats, bin and ext. `save` and `load`: any value (but functions) to bytes and back whole, tagged records included, made again with the unions `load` is given. |
+| **[msgpack](msgpack/)** | MessagePack in pure milang: `pack`, `unpack`, `unpackAll`, `encode` (any milang value), `show`, accessors; all formats including floats, bin and ext. `save` and `load`: any value (but functions) to bytes and back whole, tagged records included, made again with the unions `load` is given; `fromMsg` for a Msg from elsewhere. |
+| **[literal](literal/)** | Milang values as milang source and back: `show` writes the expression that makes a value (`Circle (r = 1.5)`, records, tuples, lists, any bytes), `module` a file a program can `import`, and `read` reads the text back, making tagged records with the unions it is given (as msgpack's `load`). |
 | **[crypto](crypto/)** | Self-contained hashes (no OpenSSL): `sha256`, `sha1`, `md5` (and `*Hex`), `hmacSha256`/`hmacSha1`/`hmacMd5`, `pbkdf2Sha256`, constant-time `equal`. |
 
 ### I/O & System

@@ -291,6 +291,10 @@ _saveFields v = MMap (map (\n -> (key = MStr n; val = _saveMsg (default 0 (getFi
 -- The value the bytes hold: Ok value, or Err msg (see save)
 load unions bytes = _then (unpack bytes) (\m -> _fromMsg (_unionsOf unions) m)
 
+-- The value a Msg holds, as load reads it from bytes: Ok value, or Err
+-- (for a Msg from elsewhere: unpackAll's, or one built by another format)
+fromMsg unions m = _fromMsg (_unionsOf unions) m
+
 -- (a Result's value given to k, or its Err)
 _then r k = r -> Ok = k r.value; Err = r
 

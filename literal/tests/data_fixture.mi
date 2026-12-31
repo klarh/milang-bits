@@ -1,0 +1,2 @@
+-- (for test_literal.mi: written by literal.module, imported as a module)
+value = (shapes = [Circle (r = 1.5), Rect (w = 2; h = 3), Dot ()]; text = ("tab\there \"q\" \\ é" + fromByte 255 + "\x01\&5"); nums = (-3, 2.0, 1e+300, 123456789012345678901234567890); flags = [True (), False ()]; m = [Just (val = Ok (value = 0.25)), Nothing ()]; empty = (); none = [])

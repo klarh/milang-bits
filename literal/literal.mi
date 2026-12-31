@@ -1,0 +1,273 @@
+-- literal: milang values as milang source, and back
+--
+-- show writes a value as the milang expression that makes it, and read
+-- reads such text back, making each tagged record with its constructor,
+-- as msgpack's load does (they share the rules: see msgpack.mi).
+--
+--   lit = import "literal/literal.mi"
+--   Shape = {Circle r; Rect w h; Dot}
+--   lit.show [Circle 1.5, Dot]          -- "[Circle (r = 1.5), Dot ()]"
+--   lit.read Shape "[Circle (r = 1.5), Dot ()]"   -- Ok [Circle (r = 1.5), Dot]
+--   world.fs.write.file "shapes.mi" (lit.module shapes)
+--
+-- A file module writes is a module, value = ..., so a program can also
+-- import it: (import "shapes.mi").value is then folded in at compile time,
+-- with no reading at run time. A record written Circle (r = 1.5) is a
+-- tagged-record literal, made without the constructor, so an import does
+-- not check it against a union as read does. Importing data runs no code
+-- with effects: a module is given no world.
+--
+-- What show writes: Ints and Floats as literals (a Float always with a
+-- point or an exponent, so it reads back as a Float; infinities and NaN as
+-- (1.0 / 0.0), (-1.0 / 0.0) and (0.0 / 0.0)), Strs quoted (bytes that are
+-- not UTF-8 as fromByte n, joined with +), lists [a, b], records
+-- (a = 1; b = 2), tuples (a, b) and (a,), and a tagged record as its tag
+-- and fields, Circle (r = 1.5) and Dot (). A function cannot be written:
+-- show stops with an error.
+
+mp = import "../msgpack/msgpack.mi"
+
+-- ── Writing ──────────────────────────────────────────────────────
+
+-- The milang expression for a value
+show v = _showKind (typeOf v) v
+_showKind k v = k ->
+  "Int" = toString v
+  "Float" = _float v
+  "Str" = _str v
+  "Record" = _rec (tag v) v
+  _ = error ("literal.show: a " + k + " cannot be written")
+
+-- A file of the value: a module, value = ...
+module v = "value = " + show v + "\n"
+
+_float x = \
+  if (x /= x) "(0.0 / 0.0)" \
+  (if (x > 1.7976931348623157e308) "(1.0 / 0.0)" \
+  (if (x < 0.0 - 1.7976931348623157e308) "(-1.0 / 0.0)" (_point (toString x))))
+-- (toString 2.0 is 2: a point makes it a Float literal)
+_point t = if (len (split t ".") > 1 || len (split t "e") > 1) t (t + ".0")
+
+_rec t v = \
+  if (t == "Nil" || t == "Cons") ("[" + join ", " (map show v) + "]") \
+  (if (t == "") (_plain v) (t + " " + _fieldsText v))
+_field v n = default 0 (getField v n)
+_fieldsText v = \
+  if (fieldNames v == []) "()" \
+  ("(" + join "; " (map (\n -> n + " = " + show (_field v n)) (fieldNames v)) + ")")
+_plain v = if (_isTuple (fieldNames v)) (_tuple (map (\n -> show (_field v n)) (fieldNames v))) (_fieldsText v)
+_isTuple ns = ns /= [] && ns == map (\i -> "_" + toString i) (range 0 (len ns))
+_tuple xs = if (len xs == 1) ("(" + join "" xs + ",)") ("(" + join ", " xs + ")")
+
+-- A Str: quoted runs of text, and fromByte n for each byte that is not
+-- part of UTF-8 text (a string literal is UTF-8)
+_str s = _strFrom s 0 [] []
+_b s i = default 0 (byteAt s i)
+-- (cur: the current run's pieces, out: the parts done; both reversed)
+_strFrom s i cur out = if (i >= len s) (_strEnd cur out) (_strAt s i (_b s i) cur out)
+_strAt s i b cur out = \
+  if (b >= 128) (_strHigh s i (_utf8Len s i b) cur out) \
+  (_strFrom s (i + 1) (Cons (_esc s i b) cur) out)
+_strHigh s i n cur out = \
+  if (n == 0) (_strFrom s (i + 1) [] (Cons ("fromByte " + toString (_b s i)) (_flush cur out))) \
+  (_strFrom s (i + n) (Cons (slice s i (i + n)) cur) out)
+_flush cur out = if (cur == []) out (Cons (_quote cur) out)
+_quote cur = "\"" + join "" (reverse cur) + "\""
+_strEnd cur out = _joinParts (reverse (if (cur == [] && out /= []) out (Cons (_quote cur) out)))
+_joinParts ps = if (len ps == 1) (join "" ps) ("(" + join " + " ps + ")")
+
+_esc s i b = b ->
+  34 = "\\\""
+  92 = "\\\\"
+  10 = "\\n"
+  9 = "\\t"
+  13 = "\\r"
+  _ = if (b < 32 || b == 127) (_ctl b (_b s (i + 1))) (fromByte b)
+-- (\xHH, and \& when a hex digit follows, which would read as part of it)
+_ctl b next = "\\x" + _hex2 b + (if (_isHex next) "\\&" "")
+_hex2 b = _hexDigit (b / 16) + _hexDigit (b % 16)
+_hexDigit d = slice "0123456789abcdef" d (d + 1)
+_isHex c = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+
+-- The length of the UTF-8 sequence at i (2 to 4), or 0 if none starts there
+_utf8Len s i b = \
+  if (b >= 194 && b <= 223) (_conts s i 1 128 191) \
+  (if (b == 224) (_conts s i 2 160 191) \
+  (if ((b >= 225 && b <= 236) || b == 238 || b == 239) (_conts s i 2 128 191) \
+  (if (b == 237) (_conts s i 2 128 159) \
+  (if (b == 240) (_conts s i 3 144 191) \
+  (if (b >= 241 && b <= 243) (_conts s i 3 128 191) \
+  (if (b == 244) (_conts s i 3 128 143) 0))))))
+-- k continuation bytes after i, the first in lo..hi: 1 + k, or 0
+_conts s i k lo hi = \
+  if (i + k < len s && _in (_b s (i + 1)) lo hi && all (\j -> _in (_b s (i + j)) 128 191) (range 2 (k + 1))) (k + 1) 0
+_in c lo hi = c >= lo && c <= hi
+
+-- ── Reading ──────────────────────────────────────────────────────
+
+-- The value the text holds (an expression as show writes it, or a module
+-- as module writes it): Ok value, or Err msg with the line and column.
+-- unions are the unions whose constructors it may name, as for
+-- msgpack.load: one, or a tuple or record of them.
+read unions text = _then (_parse text) (\m -> _named (mp.fromMsg unions m))
+-- (msgpack's errors under this module's name)
+_named r = r -> Ok = r; Err = Err ("literal.read: " + join "" (_after (split r.msg "msgpack.load: ")))
+_after ps = ps -> Cons = ps.tail; _ = []
+
+_then r k = r -> Ok = k r.value; Err = r
+
+_ok v i = (ok = 1; val = v; pos = i; err = "")
+_fail msg i = (ok = 0; val = mp.MNil; pos = i; err = msg)
+
+_parse s = _finish s (_value s (_start s))
+_finish s r = \
+  if (not r.ok) (Err (_where s r.pos + r.err)) \
+  (if (_ws s r.pos < len s) (Err (_where s (_ws s r.pos) + "more after the value")) (Ok r.val))
+-- "literal: line L, column C: "
+_where s i = _whereFrom s i 0 1 0
+-- (line, and where it starts)
+_whereFrom s i j line start = \
+  if (j >= i) ("literal: line " + toString line + ", column " + toString (i - start + 1) + ": ") \
+  (if (_b s j == 10) (_whereFrom s i (j + 1) (line + 1) (j + 1)) (_whereFrom s i (j + 1) line start))
+
+-- Where the value starts: after value = when the text is a module
+_start s = _afterValueEq s (_ws s 0)
+_afterValueEq s i = \
+  if (slice s i (i + 5) == "value" && _b s (_ws s (i + 5)) == 61 && _b s (_ws s (i + 5) + 1) /= 61) \
+    (_ws s (_ws s (i + 5) + 1)) i
+
+-- Spaces, newlines and -- comments
+_ws s i = \
+  if (_isSpace (_b s i)) (_ws s (i + 1)) \
+  (if (_b s i == 45 && _b s (i + 1) == 45) (_ws s (_eol s i)) i)
+_isSpace c = c == 32 || c == 9 || c == 10 || c == 13
+_eol s i = if (i >= len s || _b s i == 10) i (_eol s (i + 1))
+
+-- A value: an atom, then + (Strs joined) or / (numbers divided) and more
+_value s i = _more s (_atom s i)
+_more s r = if (not r.ok) r (_moreAt s r (_ws s r.pos))
+_moreAt s r j = \
+  if (_b s j == 43) (_more s (_join s r.val (_atom s (_ws s (j + 1))))) \
+  (if (_b s j == 47) (_more s (_divide s r.val (_atom s (_ws s (j + 1))))) r)
+_join s a r = if (not r.ok) r (_joined a r.val r.pos)
+_joined a b i = if (tag a == "MStr" && tag b == "MStr") (_ok (mp.MStr (a.s + b.s)) i) (_fail "+ joins strings only" i)
+_divide s a r = if (not r.ok) r (_quotient (_num a) (_num r.val) r.pos)
+_num m = if (tag m == "MFloat") (Just m.f) (if (tag m == "MInt") (Just (float m.n)) Nothing)
+_quotient a b i = \
+  if (a == Nothing || b == Nothing) (_fail "/ divides numbers only" i) \
+  (_ok (mp.MFloat (default 0.0 a / default 1.0 b)) i)
+
+_atom s i = _atomAt s i (_b s i)
+_atomAt s i c = \
+  if (c == 34) (_string s (i + 1) []) \
+  (if (c == 91) (_list s (_ws s (i + 1)) []) \
+  (if (c == 40) (_paren s (_ws s (i + 1))) \
+  (if (c == 45 || _isDigit c) (_number s i) \
+  (if (_isUpper c) (_tagged s i (_ident s i)) \
+  (if (slice s i (i + 8) == "fromByte") (_fromByte s (_ws s (i + 8))) \
+  (_fail (if (i >= len s) "the text ends where a value should be" "a value expected") i))))))
+_isDigit c = c >= 48 && c <= 57
+_isUpper c = c >= 65 && c <= 90
+_isIdent c = _isDigit c || _isUpper c || (c >= 97 && c <= 122) || c == 95 || c == 39
+-- the end of the name at i
+_ident s i = if (_isIdent (_b s i)) (_ident s (i + 1)) i
+
+-- Numbers: -? digits (. digits)? ([eE] [+-]? digits)?
+_number s i = _numInt s i (if (_b s i == 45) (i + 1) i)
+_numInt s start i = if (_isDigit (_b s i)) (_numFrac s start (_digits s i)) (_fail "a digit expected" i)
+_digits s i = if (_isDigit (_b s i)) (_digits s (i + 1)) i
+_numFrac s start i = \
+  if (_b s i == 46 && _isDigit (_b s (i + 1))) (_numExp s start (_digits s (i + 1)) 1) \
+  (_numExp s start i 0)
+_numExp s start i isFloat = \
+  if (_b s i == 101 || _b s i == 69) (_numExp2 s start (if (_b s (i + 1) == 43 || _b s (i + 1) == 45) (i + 2) (i + 1))) \
+  (_numDone (slice s start i) i isFloat)
+_numExp2 s start i = if (_isDigit (_b s i)) (_numDone (slice s start (_digits s i)) (_digits s i) 1) (_fail "exponent digits expected" i)
+_numDone text i isFloat = \
+  if (isFloat) (_numOr (toFloat text) (\f -> mp.MFloat f) i) (_numOr (toInt text) (\n -> mp.MInt n) i)
+_numOr m k i = m -> Just = _ok (k m.val) i; _ = _fail "not a number" i
+
+-- fromByte n
+_fromByte s i = _fromByteOf (_number s i)
+_fromByteOf r = if (not r.ok) r (_byteOf r.val r.pos)
+_byteOf m i = \
+  if (tag m == "MInt" && m.n >= 0 && m.n <= 255) (_ok (mp.MStr (fromByte m.n)) i) \
+  (_fail "fromByte takes 0 to 255" i)
+
+-- A string literal after its opening quote (pieces reversed)
+_string s i acc = \
+  if (i >= len s) (_fail "the text ends inside a string" i) \
+  (_stringAt s i (_b s i) acc)
+_stringAt s i c acc = \
+  if (c == 34) (_ok (mp.MStr (join "" (reverse acc))) (i + 1)) \
+  (if (c == 92) (_escape s (i + 1) (_b s (i + 1)) acc) \
+  (_string s (_plainEnd s i) (Cons (slice s i (_plainEnd s i)) acc)))
+-- (the end of a run with no quote or backslash)
+_plainEnd s i = if (i < len s && _b s i /= 34 && _b s i /= 92) (_plainEnd s (i + 1)) i
+_escape s i c acc = c ->
+  110 = _string s (i + 1) (Cons "\n" acc)
+  116 = _string s (i + 1) (Cons "\t" acc)
+  114 = _string s (i + 1) (Cons "\r" acc)
+  48 = _string s (i + 1) (Cons (fromByte 0) acc)
+  34 = _string s (i + 1) (Cons "\"" acc)
+  92 = _string s (i + 1) (Cons "\\" acc)
+  38 = _string s (i + 1) acc
+  120 = _hexEscape s (i + 1) (_hexEnd s (i + 1)) acc
+  _ = _fail "an escape show does not write" i
+_hexEnd s i = if (_isHex (_b s i)) (_hexEnd s (i + 1)) i
+_hexEscape s i e acc = \
+  if (e == i || e > i + 2) (_fail "\\x takes one or two hex digits here" i) \
+  (_string s e (Cons (fromByte (_hexValue (slice s i e))) acc))
+_hexValue h = fold (\acc c -> acc * 16 + _hexOf c) 0 (map (\j -> _b h j) (range 0 (len h)))
+_hexOf c = if (_isDigit c) (c - 48) (if (c >= 97) (c - 87) (c - 55))
+
+-- [a, b, ...] after the [
+_list s i acc = \
+  if (_b s i == 93) (_ok (mp.MArr (reverse acc)) (i + 1)) \
+  (_listItem s (_value s i) acc)
+_listItem s r acc = if (not r.ok) r (_listNext s (_ws s r.pos) (Cons r.val acc))
+_listNext s j acc = \
+  if (_b s j == 44) (_list s (_ws s (j + 1)) acc) \
+  (if (_b s j == 93) (_ok (mp.MArr (reverse acc)) (j + 1)) (_fail ", or ] expected" j))
+
+-- After a (: (), a record (name = value; ...), a tuple (a, b) or (a,), or
+-- a value in parentheses
+_paren s i = \
+  if (_b s i == 41) (_ok (mp.MMap []) (i + 1)) \
+  (if (_startsField s i) (_fields s i []) (_parenValue s (_value s i)))
+_startsField s i = _fieldEq s (_ws s (_ident s i)) (_ident s i > i && not (_isUpper (_b s i)))
+_fieldEq s j named = named && _b s j == 61 && _b s (j + 1) /= 61
+_parenValue s r = if (not r.ok) r (_parenAfter s r.val (_ws s r.pos))
+_parenAfter s v j = \
+  if (_b s j == 41) (_ok v (j + 1)) \
+  (if (_b s j == 44) (_tuple' s (_ws s (j + 1)) [v]) (_fail ", or ) expected" j))
+_tuple' s i acc = \
+  if (_b s i == 41) (_ok (_tupleMap (reverse acc)) (i + 1)) \
+  (_tupleItem s (_value s i) acc)
+_tupleItem s r acc = if (not r.ok) r (_tupleNext s (_ws s r.pos) (Cons r.val acc))
+_tupleNext s j acc = \
+  if (_b s j == 44) (_tuple' s (_ws s (j + 1)) acc) \
+  (if (_b s j == 41) (_ok (_tupleMap (reverse acc)) (j + 1)) (_fail ", or ) expected" j))
+_tupleMap vs = mp.MMap (reverse (fold (\acc v -> Cons (_entry ("_" + toString (len acc)) v) acc) [] vs))
+_entry n v = (key = mp.MStr n; val = v)
+
+-- name = value; ... ) (entries reversed)
+_fields s i acc = \
+  if (_b s i == 41) (_ok (mp.MMap (reverse acc)) (i + 1)) \
+  (if (_startsField s i) (_fieldValue s (slice s i (_ident s i)) (_value s (_ws s (_ws s (_ident s i) + 1))) acc) \
+  (_fail "a field (name = value) expected" i))
+_fieldValue s n r acc = if (not r.ok) r (_fieldNext s (_ws s r.pos) (Cons (_entry n r.val) acc))
+_fieldNext s j acc = \
+  if (_b s j == 59) (_fields s (_ws s (j + 1)) acc) \
+  (if (_b s j == 41) (_ok (mp.MMap (reverse acc)) (j + 1)) (_fail "; or ) expected" j))
+
+-- Tag (fields) or Tag (): a tagged record, as msgpack's save holds it
+_tagged s i e = _taggedFields (slice s i e) s (_ws s e)
+_taggedFields t s j = \
+  if (_b s j == 40) (_taggedOf t (_paren s (_ws s (j + 1)))) \
+  (_ok (_tag t []) j)
+_taggedOf t r = if (not r.ok) r (_taggedMap t r.val r.pos)
+_taggedMap t m i = \
+  if (tag m == "MMap") (_ok (_tag t m.entries) i) \
+  (_fail (t + " takes its fields: " + t + " (name = value; ...)") i)
+_tag t entries = mp.MExt 1 (mp.pack (mp.MArr [mp.MStr t, mp.MMap entries]))

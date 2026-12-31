@@ -1,0 +1,42 @@
+lit = import "../literal.mi"
+t = import "../../testing/testing.mi"
+fx = import "fixture_value.mi"
+data = import "data_fixture.mi"
+
+check :~ [console]
+check label result world = world.io.println (t.fmt label result)
+
+Shape = {Circle r; Rect w h; Dot}
+loaded r = r -> Ok = toString r.value; Err = "error: " + r.msg
+sameAs v r = r -> Ok = toString (r.value == v); Err = "error: " + r.msg
+kinds r = r -> Ok = toString (map typeOf r.value); Err = r.msg
+
+main world =
+  k = len world.argv
+  -- (text made at run time: dyn, so reading is not folded away)
+  dyn s = s + slice "" 0 k
+  shapes = [Circle 1.5, Rect 2 3, Dot]
+  check "show tagged" (t.eq (lit.show shapes) "[Circle (r = 1.5), Rect (w = 2; h = 3), Dot ()]") world
+  check "show plain" (t.eq (lit.show (a = Just 1; b = [True, False]; e = (); f = []; g = (1,); h = (2.0, -3))) "(a = Just (val = 1); b = [True (), False ()]; e = (); f = []; g = (1,); h = (2.0, -3))") world
+  check "show string escapes" (t.eq (lit.show "x\"\\\n\ty") "\"x\\\"\\\\\\n\\ty\"") world
+  check "show bytes that are not UTF-8" (t.eq (lit.show ("ab" + fromByte 255 + "é" + fromByte 1 + "5")) "(\"ab\" + fromByte 255 + \"é\\x01\\&5\")") world
+  check "show floats" (t.eq (lit.show [2.0, 0.1, 1e300, 1.0 / 0.0, 0.0 - 1.0 / 0.0]) "[2.0, 0.1, 1e+300, (1.0 / 0.0), (-1.0 / 0.0)]") world
+  check "show module" (t.eq (lit.module [Dot]) "value = [Dot ()]\n") world
+  -- read gives back what show wrote
+  check "read tagged" (t.eq (sameAs shapes (lit.read Shape (dyn (lit.show shapes)))) "1") world
+  check "read the fixture's value" (t.eq (sameAs fx.value (lit.read Shape (dyn (lit.module fx.value)))) "1") world
+  check "read Int and Float apart" (t.eq (kinds (lit.read Shape (dyn "[1, 1.0, -2, 2e3]"))) "[Int, Float, Int, Float]") world
+  check "read NaN" (t.eq (loaded (lit.read Shape (dyn "(0.0 / 0.0)"))) "nan") world
+  check "read a module with comments" (t.eq (loaded (lit.read Shape (dyn "-- shapes\nvalue =\n  [ Circle (r = 1.5) -- one\n  , Dot\n  ]\n"))) "[Circle (r = 1.5), Dot]") world
+  check "read hex escapes" (t.eq (sameAs (fromByte 1 + "5" + fromByte 0) (lit.read Shape (dyn "\"\\x01\\&5\\0\""))) "1") world
+  -- what import makes of the file is what show was given
+  check "import of a written file" (t.eq (toString (data.value == fx.value)) "1") world
+  -- errors
+  check "read unknown tag" (t.eq (loaded (lit.read Shape (dyn "Star (points = 5)"))) "error: literal.read: no union given has a constructor Star") world
+  check "read wrong fields" (t.eq (loaded (lit.read Shape (dyn "Circle (x = 1)"))) "error: literal.read: Circle has fields [r], the bytes [x]") world
+  check "read a syntax error" (t.eq (loaded (lit.read Shape (dyn "[1,\n  2 3]"))) "error: literal: line 2, column 5: , or ] expected") world
+  check "read more after the value" (t.eq (loaded (lit.read Shape (dyn "1 2"))) "error: literal: line 1, column 3: more after the value") world
+  check "read + of numbers" (t.eq (loaded (lit.read Shape (dyn "1 + 2"))) "error: literal: line 1, column 6: + joins strings only") world
+  check "read an unfinished string" (t.eq (loaded (lit.read Shape (dyn "\"abc"))) "error: literal: line 1, column 5: the text ends inside a string") world
+  0
+
