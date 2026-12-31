@@ -54,6 +54,9 @@ _l = import "std/list"
 frame camera items = (camera = camera; light = defaultLight; fog = noFog; clear = [0.0, 0.0, 0.0]; items = items)
 -- | A frame drawn into a texture (see Textures) rather than on screen
 into name fr = fr <- (target = [name])
+-- | A frame whose depth is drawn into a texture (of format "depth"; see
+-- Textures), for shadows
+depthInto name fr = if (_has fr "target") (fr <- (depthTarget = name)) (fr <- (depthTarget = name; target = []))
 -- | A frame drawn into textures, names, at once: a shading function's
 -- color into the first, its color1, color2 and color3 into the others
 intoAll names fr = if (len names < 1 || len names > 4) (error "scene.intoAll: one to four textures") (fr <- (target = names))
@@ -62,6 +65,9 @@ intoAll names fr = if (len names < 1 || len names > 4) (error "scene.intoAll: on
 passes frs fr = fr <- (passes = frs)
 -- | A camera at eye looking at target (up y; 60 degrees; 0.1 to 1000)
 camera eye target = (eye = eye; target = target; up = [0.0, 1.0, 0.0]; fov = 60.0; near = 0.1; far = 1000.0)
+-- | A camera seeing without perspective: h above and below where it looks
+-- (and as far either side as the picture's shape says)
+orthographic h cam = cam <- (ortho = h)
 -- | A light from a direction (it shines along dir), its colour, and the
 -- ambient light (0 to 1)
 light dir color ambient = (dir = dir; color = color; ambient = ambient)
@@ -273,19 +279,49 @@ _isIntTy t = tag t == "TI" || tag t == "TU" || (tag t == "TV" && default "f" (ge
 --   glow s = sh.sample "lit" s.uv * 1.5
 --   scene.draw world "s" (scene.frame cam [scene.post glow] |> scene.passes [scene.frame cam items |> scene.into "lit"])
 --
--- format: "rgba8" (0 to 1, 8 bits each) or "rgba16f" (16-bit floats);
--- width and height 0: the canvas's, in pixels, following it as it
--- changes. A texture's uv is 0 0 at its top left, as on screen.
+-- format: "rgba8" (0 to 1, 8 bits each), "rgba16f" (16-bit floats),
+-- "rgba32f" (32-bit), "r8", "r16f", "r32f", "rg8", "rg16f", "rg32f" (red,
+-- or red and green, alone: of a colour read, the others 0, alpha 1), or
+-- "depth" (see Shadows); width and height 0: the canvas's, in pixels,
+-- following it as it changes. A texture's uv is 0 0 at its top left, as
+-- on screen. And:
+--
+--   filter      "linear" (unless given: blended between texels) or
+--               "nearest" (the nearest one's)
+--   wrap        "clamp" (unless given: its edges' colours past them),
+--               "repeat" or "mirror" (each next copy reversed)
+--   mipmaps     True: halved copies of it made, each time it is drawn
+--               into or given, for sh.sampleLevel and sh.sampleGrad
+--
+-- 32-bit floats are filtered where the device can, else nearest.
+--
+-- Shadows: depthInto name draws a frame's depth into a texture of format
+-- "depth" (and no colours, unless into says where), its camera the
+-- light's (orthographic for a light from far away); a pass before the
+-- frame that reads it with sh.shadow name p:
+--
+--   _ = scene.texture world "s" "sun" (width = 2048; height = 2048; format = "depth")
+--   sunCam = scene.camera [10.0, 20.0, 5.0] [0.0, 0.0, 0.0] |> scene.orthographic 15.0
+--   shade s = scene.lit s (r = 1.0; g = 1.0; b = 1.0) * (0.3 + 0.7 * sh.shadow "sun" s.pos)
+--   scene.frame cam items |> scene.passes [scene.frame sunCam items |> scene.depthInto "sun"]
 
 -- | A texture, name: (width; height; format), as above
 texture world id name o = world.page.send (kind = "scene.texture"; data = _texData id name o [])
 -- | A texture of an image: width by height pixels, each r g b a (0 to 1,
 -- a list of 4 numbers or a record), its top row first
-image world id name width height pixels = if (len pixels /= width * height) (error "scene.image: width x height pixels") \
-  (world.page.send (kind = "scene.texture"; data = _texData id name (width = width; height = height; format = "rgba8") (_l.flatMap _rgba pixels)))
+image world id name width height pixels = imageWith world id name (width = width; height = height) pixels
+-- | An image, as image, with a texture's options (filter; wrap; mipmaps;
+-- format: rgba8, rgba16f or rgba32f), o its width and height too
+imageWith world id name o pixels = if (len pixels /= o.width * o.height) (error "scene.image: width x height pixels") \
+  (if (not (any (\f -> f == default "rgba8" (getField o "format")) ["rgba8", "rgba16f", "rgba32f"])) (error "scene.image: its format is rgba8, rgba16f or rgba32f") \
+  (world.page.send (kind = "scene.texture"; data = _texData id name o (_l.flatMap _rgba pixels))))
 _rgba p = if (typeOf p == "Record" && tag p /= "Cons") (map (\f -> float (_fieldOf p f)) (fieldNames p)) (map float p)
-_texData id name o data = if (not (any (\f -> f == default "rgba8" (getField o "format")) ["rgba8", "rgba16f"])) (error "scene.texture: its format is rgba8 or rgba16f") \
-  (id = id; name = name; width = default 0 (getField o "width"); height = default 0 (getField o "height"); format = default "rgba8" (getField o "format"); data = data)
+_texData id name o data = if (not (any (\f -> f == default "rgba8" (getField o "format")) _formats)) (error ("scene.texture: its format is one of " + join ", " _formats)) \
+  (if (not (any (\f -> f == default "linear" (getField o "filter")) ["linear", "nearest"])) (error "scene.texture: its filter is linear or nearest") \
+  (if (not (any (\f -> f == default "clamp" (getField o "wrap")) ["clamp", "repeat", "mirror"])) (error "scene.texture: its wrap is clamp, repeat or mirror") \
+  (id = id; name = name; width = default 0 (getField o "width"); height = default 0 (getField o "height"); format = default "rgba8" (getField o "format") \
+  ; filter = default "linear" (getField o "filter"); wrap = default "clamp" (getField o "wrap"); mipmaps = default False (getField o "mipmaps"); data = data)))
+_formats = ["rgba8", "rgba16f", "rgba32f", "r8", "r16f", "r32f", "rg8", "rg16f", "rg32f", "depth"]
 -- | An item over all of what a frame draws into: f shades each pixel (as
 -- shaded's f, the colour), s.uv where it is (0 0 the top left, 1 1 the
 -- bottom right)

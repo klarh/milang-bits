@@ -138,13 +138,24 @@ dpdy = _g.mgGpu_dpdy
 fwidth = _g.mgGpu_fwidth
 -- | Textures (scene3d's, by name: a name written, or one from outside):
 -- sample name uv its colour at uv (a vec2: 0 0 its top left, 1 1 its
--- bottom right; filtered, its edges clamped), a vec4; load name ij its
--- texel ij (an ivec2, from its top left), a vec4; texSize name its width
--- and height (in pixels, a vec2 of floats: uv = (x = s.frag.x; y = s.frag.y) / size). On the
--- CPU: zeros
+-- bottom right; filtered and wrapped as the texture says), a vec4, of its
+-- largest image; sampleLevel name uv lod of its mipmap lod (0 the
+-- largest, each next half the size; between them, blended); sampleGrad
+-- name uv dx dy of the mipmaps of the size dx and dy say (how uv changes
+-- from pixel to pixel: sh.dpdx uv, sh.dpdy uv, called before any if);
+-- load name ij its texel ij (an ivec2, from its top left), a vec4;
+-- texSize name its width and height (in pixels, a vec2 of floats: uv =
+-- (x = s.frag.x; y = s.frag.y) / size); shadow name p, of a depth texture
+-- (a frame's depth, drawn by depthInto), how much point p (x y z) is
+-- the nearest thing its frame's camera saw there, 0 to 1: 1 lit, 0 in
+-- shadow, between them at shadows' edges; 1 off the texture. On the
+-- CPU: zeros (shadow: 1)
 sample = _g.mgGpu_sample
 load = _g.mgGpu_load
 texSize = _g.mgGpu_texSize
+sampleLevel = _g.mgGpu_sampleLevel
+sampleGrad = _g.mgGpu_sampleGrad
+shadow = _g.mgGpu_shadow
 
 _p = import "prelude"
 _l = import "std/list"
@@ -849,7 +860,7 @@ _gpuNames = ["min", "max", "clamp", "saturate", "sign", "fract", "step", "smooth
   , "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
   , "countOneBits", "reverseBits", "firstLeadingBit", "firstTrailingBit", "bitcastU32", "bitcastI32", "bitcastF32" \
   , "pack4x8unorm", "pack4x8snorm", "pack2x16unorm", "pack2x16snorm", "pack2x16float" \
-  , "dpdx", "dpdy", "fwidth", "table", "sample", "load", "texSize", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float" \
+  , "dpdx", "dpdy", "fwidth", "table", "sample", "load", "texSize", "sampleLevel", "sampleGrad", "shadow", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float" \
   , "subgroupAdd", "subgroupMin", "subgroupMax", "subgroupInclusiveAdd", "subgroupExclusiveAdd", "subgroupBroadcastFirst", "subgroupShuffle" \
   , "subgroupAll", "subgroupAny", "subgroupElect", "subgroupLane", "subgroupSize"]
 
@@ -871,11 +882,14 @@ _gpuArity name = name ->
   "table" = 2
   "sample" = 2
   "load" = 2
+  "sampleLevel" = 3
+  "sampleGrad" = 4
+  "shadow" = 2
   "subgroupShuffle" = 2
   _ = 1
 _gpu c name args = if (name == "table") (_tableCE c args) \
   (if (name == "subgroupElect" || name == "subgroupLane" || name == "subgroupSize") (_sgNullary name) \
-  (if (name == "sample" || name == "load" || name == "texSize") (_texArity c name args) (_gpuArgs c name args)))
+  (if (any (\t -> t == name) ["sample", "load", "texSize", "sampleLevel", "sampleGrad", "shadow"]) (_texArity c name args) (_gpuArgs c name args)))
 -- (subgroups: in WGSL, calls of mg_sg<op>_<type>, each defined by whoever
 -- puts the module together: the GPU's, or a subgroup of one's; in GLSL a
 -- subgroup of one's, written out)
@@ -893,7 +907,8 @@ _sgShuffleOf x t lane = if (not (_isScalar t || _vecN t > 0) || _same t TB) (err
   (_ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") (_nth cs 0) ("mg_sgShuffle_" + typeName lang t + "(" + _nth cs 0 + ", " + _nth cs 1 + ")")) [_gen x lang t, _gen lane lang TI]))
 -- (textures: by a name known when compiling; each a declaration naming it,
 -- its own declared by whoever puts the program together (WGSL: a binding,
--- GLSL: a uniform sampler2D, mgtex_<name>, and WGSL's sampler mgsamp))
+-- GLSL: a uniform sampler2D, mgtex_<name>, and WGSL's sampler
+-- mgsamp_<name>; a depth texture's shadow, mg_shadow_<name>, too))
 _texArity c name args = if (len args /= _gpuArity name) (error ("shader: " + name + " takes " + toString (_gpuArity name) + " values")) \
   (_texCE c name (_texName c (_nth args 0)) args)
 _texName c ast = if (tag ast == "String") ast.val ((_outerStr c ast) ->
@@ -904,16 +919,26 @@ _outerStr c ast = if (tag ast == "Var" && not (_has1 (_lookup c.env ast.name))) 
     _ = Nothing) Nothing
 _texCE c name n args =
   id = "mgtex_" + safe n
+  samp = "mgsamp_" + safe n
   decl = (name = id; text = \l -> ""; texture = n)
   name ->
     "texSize" = _ce (vec 2) (\lang tt -> _out [] (if (lang == "glsl") ("vec2(textureSize(" + id + ", 0))") ("vec2f(textureDimensions(" + id + "))")) [decl] [])
-    "sample" = _texAt (_arg c args 1) "f" decl (\lang u -> if (lang == "glsl") ("textureLod(" + id + ", " + u + ", 0.0)") ("textureSampleLevel(" + id + ", mgsamp, " + u + ", 0.0)"))
+    "sample" = _texAt (_arg c args 1) "f" decl (\lang u -> if (lang == "glsl") ("textureLod(" + id + ", " + u + ", 0.0)") ("textureSampleLevel(" + id + ", " + samp + ", " + u + ", 0.0)"))
+    "sampleLevel" = _texMany (vec 4) decl [(x = _arg c args 1; t = vec 2), (x = _arg c args 2; t = TF)] \
+      (\lang cs -> if (lang == "glsl") ("textureLod(" + id + ", " + join ", " cs + ")") ("textureSampleLevel(" + id + ", " + samp + ", " + join ", " cs + ")"))
+    "sampleGrad" = _texMany (vec 4) decl [(x = _arg c args 1; t = vec 2), (x = _arg c args 2; t = vec 2), (x = _arg c args 3; t = vec 2)] \
+      (\lang cs -> if (lang == "glsl") ("textureGrad(" + id + ", " + join ", " cs + ")") ("textureSampleGrad(" + id + ", " + samp + ", " + join ", " cs + ")"))
+    "shadow" = _texMany TF decl [(x = _arg c args 1; t = vec 3)] (\lang cs -> "mg_shadow_" + safe n + "(" + join ", " cs + ")")
     _ = _texAt (_arg c args 1) "i" decl (\lang u -> if (lang == "glsl") ("texelFetch(" + id + ", " + u + ", 0)") ("textureLoad(" + id + ", " + u + ", 0)"))
 -- (at, converted to a vector of 2 of e: of its own size, checked)
 _texAt at e decl text = _texAtTy at (_vecE (_vecN (_default at.ty)) e) decl text
 _texAtTy at t decl text = if (_vecN (_default at.ty) /= 2) (error ("shader: a texture is read at a vector of 2, not a " + _show at.ty)) \
   (_ce (vec 4) (\lang tt -> _texRead lang (_genF lang at t) text decl))
 _texRead lang o text decl = _then o (_out [] (text lang o.code) [decl] [])
+-- (a texture read of several values, each made a t: their text, cs)
+_texMany ty decl xs text = _ce ty (\lang tt -> _then (_out [] "" [decl] []) (_textOf (text lang) (map (\a -> _texArg lang a) xs)))
+_texArg lang a = if (_vecN a.t > 0 && _vecN (_default a.x.ty) /= _vecN a.t) (error ("shader: a texture is read with a vector of " + toString (_vecN a.t) + ", not a " + _show a.x.ty)) \
+  (_genF lang a.x a.t)
 _texNames ds = _uniqueBy (\x -> x) (_l.flatMap _texOfDecl ds)
 _texOfDecl d = if (tag d == "TS") [] ((getField d "texture") ->
   Just {val} = [val]

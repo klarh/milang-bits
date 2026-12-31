@@ -1,7 +1,9 @@
 -- Test scene3d-native's textures, offscreen: a frame drawn into one
 -- (into), another into two at once (intoAll: a colour and color1, one of
 -- 16-bit floats, keeping 2.0), an image of 2 x 2 pixels; and on screen, a
--- pass over it all (post) reading each (sample, load, texSize). (Needs a
+-- pass over it all (post) reading each (sample, load, texSize); shadows
+-- (a depth texture, depthInto, sh.shadow); mipmaps (sampleLevel,
+-- sampleGrad); wraps; a texture of 32-bit floats. (Needs a
 -- GPU and the renderer built: make -C scene3d-native; run from the
 -- repository's root.)
 scene = import "../scene3d-native.mi"
@@ -35,6 +37,27 @@ view = scene.frame cam [scene.post comp] |> scene.passes \
   [ scene.frame cam [scene.item "box" |> scene.at (0.0 - 2.0) 0.0 0.0 |> scene.colored 1.0 0.0 0.0 |> scene.unlit] |> scene.into "lit" \
   , scene.frame cam [scene.item "box" |> scene.at 2.0 0.0 0.0 |> scene.shaded gbuf] |> scene.intoAll ["gn", "gp"]]
 
+-- (shadows: a floor, a box above it, a light from straight above; the
+-- floor red where lit)
+floorMesh = scene.meshOf [0.0 - 5.0, 0.0, 0.0 - 5.0, 5.0, 0.0, 0.0 - 5.0, 0.0 - 5.0, 0.0, 5.0, 5.0, 0.0, 5.0] [] [] [0, 2, 1, 1, 2, 3]
+sunCam = scene.camera [0.0, 10.0, 0.0] [0.0, 0.0, 0.0] <- (up = [0.0, 0.0, 0.0 - 1.0]) |> scene.orthographic 6.0
+casters = [scene.item "floor" |> scene.unlit, scene.item "box" |> scene.at 0.0 1.5 0.0]
+shadowed s = (r = sh.shadow "sun" s.pos; g = 0.0; b = 0.0)
+seen = scene.frame (scene.camera [0.0, 8.0, 8.0] [0.0, 0.0, 0.0]) [scene.item "floor" |> scene.shaded shadowed] \
+  |> scene.passes [scene.frame sunCam casters |> scene.depthInto "sun"]
+-- (mipmaps: a checkerboard of red and blue, 4 x 4, its smallest copy
+-- purple (its level 2, and as wide gradients say); wrapped, repeated and mirrored, red then green, nearest; a
+-- 32-bit float of red alone, 2.5, drawn into)
+board = map (\i -> if ((i % 4 + i / 4) % 2 == 0) [1.0, 0.0, 0.0, 1.0] [0.0, 0.0, 1.0, 1.0]) (range 0 16)
+wrapped s =
+  a = if (s.uv.y < 0.5) (sh.sampleLevel "board" s.uv 2.0) (sh.sampleGrad "board" s.uv (x = 4.0; y = 0.0) (x = 0.0; y = 4.0))
+  b = sh.sample "rep" (x = 1.25; y = 0.5)
+  c = sh.sample "mir" (x = 1.25; y = 0.5)
+  d = sh.load "deep" (x = 3; y = 3)
+  if (s.uv.x < 0.25) a (if (s.uv.x < 0.5) b (if (s.uv.x < 0.75) c (r = d.x / 5.0; g = d.y; b = d.w * 0.5; a = 1.0)))
+wraps = scene.frame cam [scene.post (\s -> wrapped s)] \
+  |> scene.passes [scene.frame cam [scene.post (\s -> (color = (r = 2.5; g = 7.0; b = 0.0)))] |> scene.into "deep"]
+
 app io world =
   _ = scene.open world (id = "s"; width = 200; height = 100)
   check "ready" (expect world "scene.ready").data.backend "webgpu" io
@@ -49,5 +72,20 @@ app io world =
   check "intoAll: both, 16-bit floats past 1" (pixel world 140 50) "102,0,255,255" io
   check "an image, loaded" (map (\p -> pixel world p.x p.y) [(x = 50; y = 85), (x = 150; y = 85), (x = 50; y = 95), (x = 150; y = 95)]) \
     ["255,0,0,255", "0,255,0,255", "0,0,255,255", "255,255,255,255"] io
+  _ = scene.mesh world "s" "floor" floorMesh
+  _ = scene.texture world "s" "sun" (width = 512; height = 512; format = "depth")
+  _ = scene.draw world "s" seen
+  check "shadows: under the box" (pixel world 100 50) "0,0,0,255" io
+  check "shadows: lit beside it" (map (\x -> pixel world x 50) [120, 80, 130]) ["255,0,0,255", "255,0,0,255", "255,0,0,255"] io
+  _ = scene.imageWith world "s" "board" (width = 4; height = 4; mipmaps = True) board
+  _ = scene.imageWith world "s" "rep" (width = 2; height = 1; filter = "nearest"; wrap = "repeat") [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]
+  _ = scene.imageWith world "s" "mir" (width = 2; height = 1; filter = "nearest"; wrap = "mirror") [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]]
+  _ = scene.texture world "s" "deep" (width = 8; height = 8; format = "r32f")
+  _ = scene.draw world "s" wraps
+  check "mipmaps: the smallest" (pixel world 25 25) "127,0,127,255" io
+  check "mipmaps: by gradients" (pixel world 25 75) "127,0,127,255" io
+  check "wrap: repeat" (pixel world 75 50) "255,0,0,255" io
+  check "wrap: mirror" (pixel world 125 50) "0,255,0,255" io
+  check "r32f: red alone, past 1" (pixel world 175 50) "127,0,127,255" io
 
 main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

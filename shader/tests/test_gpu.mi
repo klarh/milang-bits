@@ -118,6 +118,6 @@ main world =
   ok "table" ct world
   check "textures on the CPU" (t.eq [sh.sample "a" (x = 0.5; y = 0.5), sh.load "a" (x = 1; y = 2)] [(x = 0.0; y = 0.0; z = 0.0; w = 0.0), (x = 0.0; y = 0.0; z = 0.0; w = 0.0)]) world
   cx = sh.compile "texed" [inp] texed
-  check "textures: named, read" (t.ok (cx.textures == ["scene", "noise map"] && has cx.wgsl "textureSampleLevel(mgtex_scene, mgsamp, " && has cx.wgsl "textureLoad(mgtex_noise_x32xmap, " \
+  check "textures: named, read" (t.ok (cx.textures == ["scene", "noise map"] && has cx.wgsl "textureSampleLevel(mgtex_scene, mgsamp_scene, " && has cx.wgsl "textureLoad(mgtex_noise_x32xmap, " \
     && has cx.glsl "textureLod(mgtex_scene, " && has cx.glsl "texelFetch(mgtex_noise_x32xmap, " && has cx.glsl "vec2(textureSize(mgtex_scene, 0))")) world
   ok "textures" (texDecl cx) world
