@@ -33,6 +33,10 @@ banded s =
 -- of a vector
 risky x = m.asinh x + m.tanh x + m.sinh x + m.expm1 x + m.log1p x + m.atanh (x * 0.5) + m.cbrt x + m.acosh (x + 2.0) \
   + m.pow x 3.0 + m.atan2 x 0.0
+-- subgroups: in WGSL calls of mg_sg<op>_<type>, in GLSL a subgroup of one
+grouped x = sh.subgroupAdd x + sh.subgroupExclusiveAdd x + sh.subgroupShuffle x (sh.subgroupLane ()) + float (sh.subgroupSize ()) \
+  + (if (sh.subgroupElect () && sh.subgroupAny (x > 0.0)) 1.0 0.0)
+groupedV v = sh.subgroupInclusiveAdd v + sh.subgroupMax v
 riskyV v = m.asinh v + m.tanh v + m.sinh v + m.expm1 v + m.log1p v + m.atanh v + m.cbrt v
 -- a value from outside (a uniform), atan2
 glow k s = (x = k * s.pos.x; y = m.atan2 s.pos.y s.pos.x; z = 0.0; w = 1.0)
@@ -177,6 +181,11 @@ main world =
   check "safe math: no asinh, tanh, sinh built-in" (t.ok (not (has er.wgsl "asinh(") && not (has er.wgsl "tanh(") && not (has er.wgsl "sinh("))) world
   checkShader "safe math" er world
   checkShader "safe math, vectors" (sh.compile "riskyV" [sh.vec 3] riskyV) world
+  eg = sh.compile "grouped" [sh.f32] grouped
+  check "subgroups: WGSL's calls" (t.ok (has eg.wgsl "mg_sgAdd_f32(" && has eg.wgsl "mg_sgShuffle_f32(" && has eg.wgsl "mg_sgLane_i32()" && has eg.wgsl "mg_sgAny_bool(")) world
+  check "subgroups: on the CPU, one" (t.eq (grouped 2.0) 6.0) world
+  checkShader "subgroups" eg world
+  checkShader "subgroups, vectors" (sh.compile "groupedV" [sh.vec 3] groupedV) world
   check "vec4" (t.eq (sh.typeName "glsl" e.result) "vec4") world
   checkShader "uniform" e world
   col x y z w = (x = x; y = y; z = z; w = w)

@@ -103,6 +103,27 @@ unpack4x8snorm = _g.mgGpu_unpack4x8snorm
 unpack2x16unorm = _g.mgGpu_unpack2x16unorm
 unpack2x16snorm = _g.mgGpu_unpack2x16snorm
 unpack2x16float = _g.mgGpu_unpack2x16float
+-- Subgroups (the threads a GPU runs together: 32 on most), in kernels:
+-- subgroupAdd Min Max InclusiveAdd ExclusiveAdd BroadcastFirst x (of the
+-- threads still running, of a number or vector), subgroupShuffle x lane
+-- (lane's x), subgroupAll Any b, subgroupElect () (True in one thread),
+-- subgroupLane () and subgroupSize () (i32s). Where a device has none
+-- (and in drawing, and on the CPU) a subgroup is one thread: x its own
+-- sum, ExclusiveAdd 0, Elect True, Lane 0, Size 1; so code right for any
+-- size is right there too. (Which threads are a subgroup is the GPU's:
+-- not, say, 32 in a row of a workgroup's.)
+subgroupAdd = _g.mgGpu_subgroupAdd
+subgroupMin = _g.mgGpu_subgroupMin
+subgroupMax = _g.mgGpu_subgroupMax
+subgroupInclusiveAdd = _g.mgGpu_subgroupInclusiveAdd
+subgroupExclusiveAdd = _g.mgGpu_subgroupExclusiveAdd
+subgroupBroadcastFirst = _g.mgGpu_subgroupBroadcastFirst
+subgroupShuffle = _g.mgGpu_subgroupShuffle
+subgroupAll = _g.mgGpu_subgroupAll
+subgroupAny = _g.mgGpu_subgroupAny
+subgroupElect = _g.mgGpu_subgroupElect
+subgroupLane = _g.mgGpu_subgroupLane
+subgroupSize = _g.mgGpu_subgroupSize
 -- | A vector as one of i32s, u32s or floats (toward zero, wrapping)
 toIvec = _g.mgGpu_toIvec
 toUvec = _g.mgGpu_toUvec
@@ -815,7 +836,9 @@ _gpuNames = ["min", "max", "clamp", "saturate", "sign", "fract", "step", "smooth
   , "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
   , "countOneBits", "reverseBits", "firstLeadingBit", "firstTrailingBit", "bitcastU32", "bitcastI32", "bitcastF32" \
   , "pack4x8unorm", "pack4x8snorm", "pack2x16unorm", "pack2x16snorm", "pack2x16float" \
-  , "dpdx", "dpdy", "fwidth", "table", "sample", "load", "texSize", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float"]
+  , "dpdx", "dpdy", "fwidth", "table", "sample", "load", "texSize", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float" \
+  , "subgroupAdd", "subgroupMin", "subgroupMax", "subgroupInclusiveAdd", "subgroupExclusiveAdd", "subgroupBroadcastFirst", "subgroupShuffle" \
+  , "subgroupAll", "subgroupAny", "subgroupElect", "subgroupLane", "subgroupSize"]
 
 _gpuArity name = name ->
   "min" = 2
@@ -835,9 +858,26 @@ _gpuArity name = name ->
   "table" = 2
   "sample" = 2
   "load" = 2
+  "subgroupShuffle" = 2
   _ = 1
 _gpu c name args = if (name == "table") (_tableCE c args) \
-  (if (name == "sample" || name == "load" || name == "texSize") (_texArity c name args) (_gpuArgs c name args))
+  (if (name == "subgroupElect" || name == "subgroupLane" || name == "subgroupSize") (_sgNullary name) \
+  (if (name == "sample" || name == "load" || name == "texSize") (_texArity c name args) (_gpuArgs c name args)))
+-- (subgroups: in WGSL, calls of mg_sg<op>_<type>, each defined by whoever
+-- puts the module together: the GPU's, or a subgroup of one's; in GLSL a
+-- subgroup of one's, written out)
+_sgNullary name = name ->
+  "subgroupElect" = _ce TB (\lang tt -> _pure (if (lang == "glsl") "true" "mg_sgElect_bool()"))
+  "subgroupLane" = _ce TI (\lang tt -> _pure (if (lang == "glsl") "0" "mg_sgLane_i32()"))
+  _ = _ce TI (\lang tt -> _pure (if (lang == "glsl") "1" "mg_sgSize_i32()"))
+_sgOp name x = _sgOpOf name x (_default x.ty)
+_sgOpOf name x t = if (not (_isScalar t || _vecN t > 0) || _same t TB) (error ("shader: " + name + " of a number or a vector, not a " + _show t)) \
+  (_ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") (if (name == "subgroupExclusiveAdd") (typeName lang t + "(0)") (_nth cs 0)) \
+    ("mg_sg" + slice name 8 (len name) + "_" + typeName lang t + "(" + _nth cs 0 + ")")) [_gen x lang t]))
+_sgBool name x = _ce TB (\lang tt -> _textOf (\cs -> if (lang == "glsl") (_nth cs 0) ("mg_sg" + slice name 8 (len name) + "_bool(" + _nth cs 0 + ")")) [_gen (_truthyCE x) lang TB])
+_sgShuffle x lane = _sgShuffleOf x (_default x.ty) lane
+_sgShuffleOf x t lane = if (not (_isScalar t || _vecN t > 0) || _same t TB) (error ("shader: subgroupShuffle of a number or a vector, not a " + _show t)) \
+  (_ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") (_nth cs 0) ("mg_sgShuffle_" + typeName lang t + "(" + _nth cs 0 + ", " + _nth cs 1 + ")")) [_gen x lang t, _gen lane lang TI]))
 -- (textures: by a name known when compiling; each a declaration naming it,
 -- its own declared by whoever puts the program together (WGSL: a binding,
 -- GLSL: a uniform sampler2D, mgtex_<name>, and WGSL's sampler mgsamp))
@@ -915,7 +955,10 @@ _gpuCall p name xs = name ->
   "unpack2x16unorm" = _unpack p name 2 (_nth xs 0)
   "unpack2x16snorm" = _unpack p name 2 (_nth xs 0)
   "unpack2x16float" = _unpack p name 2 (_nth xs 0)
-  _ = error ("shader: (internal) no built-in " + name)
+  "subgroupAll" = _sgBool name (_nth xs 0)
+  "subgroupAny" = _sgBool name (_nth xs 0)
+  "subgroupShuffle" = _sgShuffle (_nth xs 0) (_nth xs 1)
+  _ = if (slice name 0 8 == "subgroup") (_sgOp name (_nth xs 0)) (error ("shader: (internal) no built-in " + name))
 
 -- (a vector as one of floats, i32s or u32s: toward zero, wrapping)
 _toVec e x = if (_vecN x.ty == 0) (error "shader: toIvec, toUvec and toVecf convert vectors (int, uint and float, numbers)") \

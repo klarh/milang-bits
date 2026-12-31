@@ -187,3 +187,19 @@ _sn u width k = _max (float (_signed (_field u width k) width) / float (2 ** (wi
 mgGpu_unpack2x16unorm = runtime (\u -> (x = float (_field u 16 0) / 65535.0; y = float (_field u 16 1) / 65535.0))
 mgGpu_unpack2x16snorm = runtime (\u -> (x = _sn u 16 0; y = _sn u 16 1))
 mgGpu_unpack2x16float = runtime (\u -> (x = _bitsFloat (_field u 16 0) 5 10; y = _bitsFloat (_field u 16 1) 5 10))
+
+-- ── Subgroups: as a subgroup of one ─────────────────────────────
+-- (the GPU's where the device has them, in kernels; elsewhere, and on the
+-- CPU, a subgroup of one thread: each value its own sum, and so on)
+mgGpu_subgroupAdd = runtime (\x -> x)
+mgGpu_subgroupMin = runtime (\x -> x)
+mgGpu_subgroupMax = runtime (\x -> x)
+mgGpu_subgroupInclusiveAdd = runtime (\x -> x)
+mgGpu_subgroupExclusiveAdd = runtime (\x -> _map1 (\v -> v * 0) x)
+mgGpu_subgroupBroadcastFirst = runtime (\x -> x)
+mgGpu_subgroupShuffle = runtime (\x lane -> x)
+mgGpu_subgroupAll = runtime (\b -> b)
+mgGpu_subgroupAny = runtime (\b -> b)
+mgGpu_subgroupElect = runtime (\u -> True)
+mgGpu_subgroupLane = runtime (\u -> 0)
+mgGpu_subgroupSize = runtime (\u -> 1)

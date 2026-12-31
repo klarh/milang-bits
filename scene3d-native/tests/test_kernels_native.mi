@@ -55,6 +55,16 @@ stepped i me b = me <- (a = me.a + 1; c = me.c * 4.0)
 thirds i b = (keep = i % 3 == 0; val = i * 10)
 plusOne i b = b.kept i + 1
 bumped i me b = me + 1000
+-- (subgroups: of the threads of a subgroup, all running: the sum of 1s
+-- its size, the sum before each its lane, the first's lane 0, a lane's
+-- value shuffled from it; and one elected. A subgroup of one, where the
+-- device has none)
+grouped i b =
+  l = sh.subgroupLane ()
+  sz = sh.subgroupSize ()
+  ok = sh.subgroupAdd 1 == sz && sh.subgroupExclusiveAdd 1 == l && sh.subgroupBroadcastFirst l == 0 \
+    && sh.subgroupShuffle (l * 3) l == l * 3 && sh.subgroupMax l == sz - 1 && sh.subgroupAll (l < sz)
+  (ok = if ok 1 0; size = sz; elect = if (sh.subgroupElect ()) 1 0)
 
 app io world =
   _ = scene.open world (id = "s"; width = 16; height = 16)
@@ -129,5 +139,11 @@ app io world =
   check "count from the GPU" [_l.sort (_l.take 34 p1), _l.drop 34 p1] [map (\i -> 30 * i + 1) (range 0 34), map (\i -> 0) (range 0 16)] io
   _ = scene.run world "s" (scene.update sh.i32 [] bumped) (from = (); out = "p1"; n = 50; count = (buffer = "nf"; at = 0))
   check "count from the GPU: an update" (len (filter (\v -> v > 1000) (readBack world "p1"))) 34 io
+  _ = scene.run world "s" (scene.kernel [] grouped) (from = (); out = "grp"; n = 256)
+  grp = readBack world "grp"
+  sz = (default (size = 0) (_l.at grp 0)).size
+  check "subgroups: as they are" (len (filter (\g -> g.ok == 1 && g.size == sz) grp)) 256 io
+  check "subgroups: one elected each" (len (filter (\g -> g.elect == 1) grp)) (256 / sz) io
+  _ = io.io.println ("(subgroups of " + toString sz + ")")
 
 main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

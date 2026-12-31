@@ -581,6 +581,7 @@ static WGPUAdapter adapter;
 static WGPUDevice device;
 static WGPUQueue queue;
 static WGPULimits limits;
+static int hasSubgroups, hasF16;   // (the device's optional features)
 static WGPUBindGroupLayout layout0, layout1, layout2, layoutNone;
 static WGPUBindGroup bindNone;
 static WGPUSampler sampler;   // (textures read: one, linear, clamped)
@@ -626,6 +627,14 @@ static int gpu_init(WGPUSurface surface) {
   want.maxStorageBufferBindingSize = al.maxStorageBufferBindingSize; want.maxBufferSize = al.maxBufferSize;
   WGPUDeviceDescriptor dd = { 0 };
   dd.requiredLimits = &want;
+  // (subgroups and f16, where the adapter has them)
+  WGPUFeatureName feats[2]; size_t nfeat = 0;
+  if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_Subgroups)) { feats[nfeat++] = WGPUFeatureName_Subgroups; hasSubgroups = 1; }
+  else if (wgpuAdapterHasFeature(adapter, (WGPUFeatureName)WGPUNativeFeature_Subgroup)) { feats[nfeat++] = (WGPUFeatureName)WGPUNativeFeature_Subgroup; hasSubgroups = 1; }
+  if (wgpuAdapterHasFeature(adapter, WGPUFeatureName_ShaderF16)) { feats[nfeat++] = WGPUFeatureName_ShaderF16; hasF16 = 1; }
+  const char *nofeat = getenv("MILANG_SCENE3D_NO_FEATURES");
+  if (nofeat && *nofeat) { nfeat = 0; hasSubgroups = hasF16 = 0; }
+  dd.requiredFeatureCount = nfeat; dd.requiredFeatures = feats;
   dd.uncapturedErrorCallbackInfo.callback = onError;
   dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowProcessEvents; dd.deviceLostCallbackInfo.callback = onLost;
   WGPURequestDeviceCallbackInfo dc = { 0 }; dc.mode = WGPUCallbackMode_AllowProcessEvents; dc.callback = onDevice; dc.userdata1 = &device;
@@ -719,6 +728,7 @@ static void post_ready(const char *id, const char *err) {
   SB b = { 0 };
   sb_add(&b, "{\"kind\":\"scene.ready\",\"data\":{\"id\":"); out_str(&b, id);
   sb_add(&b, ",\"backend\":"); out_str(&b, err ? "none" : "webgpu");
+  if (!err) sb_addf(&b, ",\"subgroups\":%s,\"f16\":%s", hasSubgroups ? "true" : "false", hasF16 ? "true" : "false");
   sb_add(&b, ",\"error\":"); out_str(&b, err ? err : ""); sb_add(&b, "}}");
   post_raw(&b, NULL, 0);
 }
@@ -948,6 +958,7 @@ static WGPUBindGroupLayout tex_layout(int n) {
 // (where a frame is drawn: the window (or an image standing in for it),
 // multisampled and resolved; or its textures (into), once a pixel)
 typedef struct { WGPUTextureView views[4]; WGPUTextureFormat fmts[4]; int n, w, h, samples; float aspect; } Target;
+static char *with_subgroups(char *code, int compute);
 static WGPURenderPipeline pipeline_of(Scene *s, Item *it, Target *tg, const char *blendMode, const char *topo) {
   char *k0 = item_key(it); SB kb = { 0 };
   for (int i = 0; i < tg->n; i++) sb_addf(&kb, "%d,", (int)tg->fmts[i]);
@@ -955,6 +966,7 @@ static WGPURenderPipeline pipeline_of(Scene *s, Item *it, Target *tg, const char
   char *key = sb_take(&kb);
   for (int i = 0; i < s->npipes; i++) if (!strcmp(s->pipes[i].key, key)) { free(key); return s->pipes[i].pipe; }
   char *vs, *fs; wgsl_of(it, &vs, &fs);
+  vs = with_subgroups(vs, 0); fs = with_subgroups(fs, 0);
   int bad = 0;
   WGPUShaderModule mv = module_of(vs, &bad), mf = module_of(fs, &bad);
   WGPURenderPipeline p = NULL;
@@ -1378,6 +1390,47 @@ static Buf *keep(Scene *s, const char *name, Lay *L, uint32_t n, const void *dat
   SB sg = { 0 }; lay_sig(L, &sg); free(b->sig); b->sig = sb_take(&sg);
   return b;
 }
+// (subgroups: the mg_sg<op>_<type> a module calls, defined: the GPU's
+// subgroup ops in a kernel on a device with them, else a subgroup of one's;
+// the GPU's lane and size from main's built-ins)
+static char *with_subgroups(char *code, int compute) {
+  if (!strstr(code, "mg_sg")) return code;
+  int real = compute && hasSubgroups;
+  SB defs = { 0 }; char seen[64][48]; int nseen = 0;
+  for (const char *p = strstr(code, "mg_sg"); p; p = strstr(p + 5, "mg_sg")) {
+    char op[24] = { 0 }, ty[16] = { 0 }; int i = 0; const char *q = p + 5;
+    while (*q && *q != '_' && i < 23) op[i++] = *q++;
+    if (*q != '_') continue;
+    q++; i = 0;
+    while (*q && *q != '(' && i < 15) ty[i++] = *q++;
+    if (*q != '(' || !op[0] || !ty[0]) continue;
+    char key[48]; snprintf(key, sizeof key, "%s_%s", op, ty);
+    int dup = 0; for (int j = 0; j < nseen; j++) if (!strcmp(seen[j], key)) dup = 1;
+    if (dup || nseen >= 64) continue;
+    strcpy(seen[nseen++], key);
+    if (!strcmp(op, "Elect")) sb_addf(&defs, "fn mg_sgElect_bool() -> bool { return %s; }\n", real ? "subgroupBroadcastFirst(mg_sgl) == mg_sgl" : "true");
+    else if (!strcmp(op, "Lane")) sb_addf(&defs, "fn mg_sgLane_i32() -> i32 { return %s; }\n", real ? "i32(mg_sgl)" : "0");
+    else if (!strcmp(op, "Size")) sb_addf(&defs, "fn mg_sgSize_i32() -> i32 { return %s; }\n", real ? "i32(mg_sgs)" : "1");
+    else if (!strcmp(op, "Shuffle")) sb_addf(&defs, "fn mg_sgShuffle_%s(x: %s, l: i32) -> %s { return %s; }\n", ty, ty, ty, real ? "subgroupShuffle(x, u32(l))" : "x");
+    else if (!strcmp(op, "ExclusiveAdd") && !real) sb_addf(&defs, "fn mg_sgExclusiveAdd_%s(x: %s) -> %s { return %s(); }\n", ty, ty, ty, ty);
+    else { char call[48]; snprintf(call, sizeof call, "subgroup%s(x)", op); sb_addf(&defs, "fn mg_sg%s_%s(x: %s) -> %s { return %s; }\n", op, ty, ty, ty, real ? call : "x"); }
+  }
+  SB out = { 0 };
+  // (naga has subgroups without WGSL's enable subgroups, which it refuses)
+  if (real) sb_add(&out, "diagnostic(off, subgroup_uniformity);\nvar<private> mg_sgl: u32;\nvar<private> mg_sgs: u32;\n");
+  const char *m = real ? strstr(code, "fn main(") : NULL;
+  if (m) {
+    const char *brace = strchr(m, '{');
+    sb_addn(&out, code, (size_t)(m - code) + 8);
+    sb_add(&out, "@builtin(subgroup_invocation_id) mg_sgli: u32, @builtin(subgroup_size) mg_sgsi: u32, ");
+    sb_addn(&out, m + 8, (size_t)(brace - (m + 8)) + 1);
+    sb_add(&out, "\n  mg_sgl = mg_sgli; mg_sgs = mg_sgsi;");
+    sb_add(&out, brace + 1);
+  } else sb_add(&out, code);
+  sb_add(&out, "\n"); sb_add(&out, defs.s ? defs.s : "");
+  free(defs.s); free(code);
+  return sb_take(&out);
+}
 // (a kernel's WGSL, as scene3d-web's kernelWgsl: its ins, its out
 // (atomics for accumulate's, pairs of u32s for order's), its uniforms,
 // mg_n where its entry reads it, a bin's counts, its functions, its entry)
@@ -1444,8 +1497,11 @@ static void entry_of(SB *b, J *k, int S) {
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i), mg_out[i]);\n}");
   } else if (!strcmp(kind, "append")) {
     sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
-    sb_add(b, "\n  _ = arrayLength(&mg_out);\n  let r = mg_kernel(i32(i));\n  if (r.mkeep) {\n"
-              "    let s = atomicAdd(&mg_counts[0], 1);\n    if (u32(s) < arrayLength(&mg_out)) { mg_out[s] = r.mval; }\n  }\n}");
+    // (a subgroup's kept counted with one atomic: its first thread's)
+    sb_add(b, "\n  _ = arrayLength(&mg_out);\n  let r = mg_kernel(i32(i));\n  let one = select(0, 1, r.mkeep);\n"
+              "  let tot = mg_sgAdd_i32(one);\n  let pre = mg_sgExclusiveAdd_i32(one);\n  var base = 0;\n"
+              "  if (mg_sgElect_bool()) { base = atomicAdd(&mg_counts[0], tot); }\n  base = mg_sgBroadcastFirst_i32(base);\n"
+              "  if (r.mkeep) {\n    let s = base + pre;\n    if (u32(s) < arrayLength(&mg_out)) { mg_out[s] = r.mval; }\n  }\n}");
   } else {
     sb_add(b, "\n  if (i >= mg_n.x || i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
@@ -1696,7 +1752,7 @@ static const char *run(Scene *s, J *d) {
     arena_free(ar);
     if (!counts) return err;
   }
-  char *code = kernel_wgsl(k);
+  char *code = with_subgroups(kernel_wgsl(k), 1);
   int usesN = strstr(code, "var<uniform> mg_n") != NULL;
   WGPUComputePipeline pipe = pipe_of(s, code);
   WGPUBindGroupEntry e[48]; memset(e, 0, sizeof e);
@@ -1718,7 +1774,9 @@ static const char *run(Scene *s, J *d) {
   uint32_t per = (uint32_t)jnum(jget(k, "per"), 0);
   WGPUBuffer args = NULL;
   if (cntBuf) {
-    // (the count read on the GPU: the workgroups, and mg_n, from it)
+    // (the count read on the GPU: the workgroups, and mg_n, from it; found
+    // again, as making outputs may have moved the buffers)
+    cntBuf = buf_find(s, cntName);
     args = temp_of(16, WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect | WGPUBufferUsage_CopySrc);
     WGPUBuffer nb = temp_of(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     WGPUBindGroupEntry pe[3] = { ent(0, cntBuf->buf, cntBuf->size), ent(1, args, 16),
