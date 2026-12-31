@@ -485,8 +485,18 @@ static char *item_key(Item *it) {
 }
 static const char *WGSL_U =
   "\nstruct U { mvp: mat4x4f, model: mat4x4f, color: vec4f, light: vec4f, lightColor: vec4f, fog: vec4f, fogRange: vec4f, eye: vec4f,\n"
-  "           view: mat4x4f, proj: mat4x4f };\n"
-  "@group(0) @binding(0) var<uniform> u: U;\n";
+  "           view: mat4x4f, proj: mat4x4f, lights: array<vec4f, 8> };\n"
+  "@group(0) @binding(0) var<uniform> u: U;\n"
+  // (light k at w: the way it shines there, and its colour there; each
+  // light a vec4 where (w: 0 none, 1 from far away (xyz along), 2 at xyz)
+  // and its colour (rgb) and range (w))
+  "fn mg_ldir(k: i32, w: vec3f) -> vec3f {\n  let a = u.lights[2 * k];\n  let d = w - a.xyz;\n"
+  "  if (a.w > 1.5) { return select(vec3f(0.0, -1.0, 0.0), d / sqrt(dot(d, d)), dot(d, d) > 1e-12); }\n  return a.xyz;\n}\n"
+  "fn mg_lcol(k: i32, w: vec3f) -> vec3f {\n  let a = u.lights[2 * k];\n  let b = u.lights[2 * k + 1];\n"
+  "  if (a.w < 0.5) { return vec3f(0.0); }\n  if (a.w < 1.5) { return b.rgb; }\n"
+  "  let r2 = max(dot(w - a.xyz, w - a.xyz), 1e-4);\n  var f = 1.0 / r2;\n"
+  "  if (b.w > 0.0) { let q = r2 / (b.w * b.w); let t = clamp(1.0 - q * q, 0.0, 1.0); f = f * t * t; }\n"
+  "  return b.rgb * f;\n}\n";
 static void wgsl_vo(SB *b, J *vert) {
   sb_add(b, "struct VO { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c: vec4f, @location(2) w: vec3f");
   if (vert) {
@@ -578,7 +588,8 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
       sb_add(&f, depth ? "@builtin(frag_depth) d: f32 }" : "}");
     }
     sb_addf(&f, "\n@fragment fn fs(i: VO, @builtin(front_facing) ff: bool) -> %s {\n"
-               "  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w, ff, i.pos.xyz, u.view, u.proj",
+               "  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, mg_ldir(0, i.w), mg_lcol(0, i.w), u.lightColor.w, ff, i.pos.xyz, u.view, u.proj,\n"
+               "    Light(mg_ldir(0, i.w), mg_lcol(0, i.w)), Light(mg_ldir(1, i.w), mg_lcol(1, i.w)), Light(mg_ldir(2, i.w), mg_lcol(2, i.w)), Light(mg_ldir(3, i.w), mg_lcol(3, i.w))",
                fo ? "FO" : "@location(0) vec4f");
     J *ex = jget(shade, "extras");
     for (int i = 0; i < ex->len; i++) sb_addf(&f, ", i.x%s", jstr(ex->items[i]));
@@ -599,8 +610,9 @@ static void wgsl_of(Item *it, char **vs, char **fs) {
       "\n@fragment fn fs(i: VO) -> @location(0) vec4f {\n"
       "  var rgb = i.c.rgb;\n"
       "  if (u.light.w > 0.5) {\n"
-      "    let l = max(dot(normalize(i.n), -normalize(u.light.xyz)), 0.0);\n"
-      "    rgb = rgb * (vec3f(u.lightColor.w) + l * u.lightColor.rgb);\n"
+      "    let n = normalize(i.n);\n    var l = vec3f(u.lightColor.w);\n"
+      "    for (var k = 0; k < 4; k++) { l = l + max(dot(n, -mg_ldir(k, i.w)), 0.0) * mg_lcol(k, i.w); }\n"
+      "    rgb = rgb * l;\n"
       "  }\n"
       "  return vec4f(mg_fog(rgb, i.w), i.c.a);\n"
       "}");
@@ -1016,15 +1028,23 @@ static WGPURenderPipeline pipeline_of(Scene *s, Item *it, Target *tg, const char
       attrs[i].format = FMT[k]; attrs[i].shaderLocation = (uint32_t)i;
       vbl[i].arrayStride = 4 * (uint64_t)k; vbl[i].stepMode = WGPUVertexStepMode_Vertex; vbl[i].attributeCount = 1; vbl[i].attributes = &attrs[i];
     }
-    // (blending: over (alpha), or adding or taking away)
-    int over = !strcmp(blendMode, "add") || !strcmp(blendMode, "subtract");
-    WGPUBlendOperation op = !strcmp(blendMode, "subtract") ? WGPUBlendOperation_ReverseSubtract : WGPUBlendOperation_Add;
+    // (blending: over (alpha, or premultiplied), none, or the colours
+    // added, taken away, multiplied, or the least or most of them; those
+    // last neither tested against depth nor writing it)
+    int over = !strcmp(blendMode, "add") || !strcmp(blendMode, "subtract") || !strcmp(blendMode, "multiply") || !strcmp(blendMode, "min") || !strcmp(blendMode, "max");
     WGPUBlendState blend = { { WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_OneMinusSrcAlpha },
                              { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha } };
-    if (over) { blend.color = (WGPUBlendComponent){ op, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_One }; blend.alpha = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_One }; }
+    WGPUBlendComponent ones = { WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_One };
+    if (!strcmp(blendMode, "add")) { blend.color = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_One }; blend.alpha = ones; }
+    else if (!strcmp(blendMode, "subtract")) { blend.color = (WGPUBlendComponent){ WGPUBlendOperation_ReverseSubtract, WGPUBlendFactor_SrcAlpha, WGPUBlendFactor_One }; blend.alpha = ones; }
+    else if (!strcmp(blendMode, "multiply")) { blend.color = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_Dst, WGPUBlendFactor_Zero }; blend.alpha = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_Zero }; }
+    else if (!strcmp(blendMode, "min")) { blend.color = blend.alpha = (WGPUBlendComponent){ WGPUBlendOperation_Min, WGPUBlendFactor_One, WGPUBlendFactor_One }; }
+    else if (!strcmp(blendMode, "max")) { blend.color = blend.alpha = (WGPUBlendComponent){ WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One }; }
+    else if (!strcmp(blendMode, "premultiplied")) blend.color = (WGPUBlendComponent){ WGPUBlendOperation_Add, WGPUBlendFactor_One, WGPUBlendFactor_OneMinusSrcAlpha };
+    int noBlend = !strcmp(blendMode, "none");
     // (a target the shading gives no colour for: left as it is)
     WGPUColorTargetState ct[4]; memset(ct, 0, sizeof ct);
-    for (int k = 0; k < tg->n; k++) { ct[k].format = tg->fmts[k]; ct[k].blend = &blend; ct[k].writeMask = outs_of(it, k) ? WGPUColorWriteMask_All : WGPUColorWriteMask_None; }
+    for (int k = 0; k < tg->n; k++) { ct[k].format = tg->fmts[k]; ct[k].blend = noBlend ? NULL : &blend; ct[k].writeMask = outs_of(it, k) ? WGPUColorWriteMask_All : WGPUColorWriteMask_None; }
     WGPUFragmentState fst = { 0 }; fst.module = mf; fst.entryPoint = SV("fs"); fst.targetCount = (size_t)tg->n; fst.targets = ct;
     WGPUDepthStencilState ds = { 0 };
     ds.format = WGPUTextureFormat_Depth24Plus; ds.depthWriteEnabled = over ? WGPUOptionalBool_False : WGPUOptionalBool_True; ds.depthCompare = over ? WGPUCompareFunction_Always : WGPUCompareFunction_Less;
@@ -1166,6 +1186,17 @@ static WGPUCommandEncoder render(Scene *s, J *fr, Target *tg) {
     float ld[3]; jvec(jget(L, "dir"), ld, 3, 0); v3norm(ld);
     ui[36] = ld[0]; ui[37] = ld[1]; ui[38] = ld[2]; ui[39] = jtrue(jget(it, "lit")) || !jhas(it, "lit") ? 1 : 0;
     jvec(jget(L, "color"), ui + 40, 3, 1); ui[43] = (float)jnum(jget(L, "ambient"), 0.3);
+    // (the lights: a frame's, or its one light)
+    J *ls = jget(fr, "lights");
+    if (ls->len) {
+      ui[43] = (float)jnum(jget(fr, "ambient"), 0.3);
+      for (int k = 0; k < ls->len && k < 4; k++) {
+        J *l = ls->items[k]; float *q = ui + 88 + 8 * k;
+        int point = !strcmp(jstr(jget(l, "kind")), "point");
+        if (point) jvec(jget(l, "pos"), q, 3, 0); else { jvec(jget(l, "dir"), q, 3, 0); v3norm(q); }
+        q[3] = point ? 2 : 1; jvec(jget(l, "color"), q + 4, 3, 1); q[7] = (float)jnum(jget(l, "range"), 0);
+      }
+    } else { memcpy(ui + 88, ld, 12); ui[91] = 1; jvec(jget(L, "color"), ui + 92, 3, 1); }
     float fn = (float)jnum(jget(F, "near"), 0), ff = (float)jnum(jget(F, "far"), 0);
     jvec(jget(F, "color"), ui + 44, 3, 0); ui[47] = ff > fn ? 1 : 0;
     ui[48] = fn; ui[49] = ff;

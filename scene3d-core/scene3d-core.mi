@@ -41,6 +41,14 @@ _l = import "std/list"
 
 -- ── Frames ──────────────────────────────────────────────────────
 
+-- A frame's blend says how what it draws is laid over what is there:
+-- "alpha" (unless given: by its alpha), "premultiplied" (its colour
+-- already times its alpha), "none" (replaced), or "add", "subtract",
+-- "multiply", "min" or "max" of the colours (these last neither hidden
+-- behind what is nearer nor hiding what is further):
+--
+--   scene.frame cam glows <- (blend = "add")
+
 -- | What to draw: items seen by camera, with the default light, no fog,
 -- on black
 frame camera items = (camera = camera; light = defaultLight; fog = noFog; clear = [0.0, 0.0, 0.0]; items = items)
@@ -58,6 +66,15 @@ camera eye target = (eye = eye; target = target; up = [0.0, 1.0, 0.0]; fov = 60.
 -- ambient light (0 to 1)
 light dir color ambient = (dir = dir; color = color; ambient = ambient)
 defaultLight = light [0.4, -1.0, 0.3] [1.0, 1.0, 1.0] 0.3
+-- | A frame lit by lights, one to four (sunLight, pointLight), and the
+-- ambient light (0 to 1), instead of its one light
+lights ls ambient fr = if (len ls < 1 || len ls > 4) (error "scene.lights: one to four lights") (fr <- (lights = ls; ambient = ambient))
+-- | A light from far away, shining along dir, of a colour
+sunLight dir color = (kind = "dir"; dir = dir; pos = [0.0, 0.0, 0.0]; color = color; range = 0.0)
+-- | A light at pos shining every way, of a colour: as bright as color at
+-- a distance of 1, falling off as 1/r^2, and smoothly to none at range
+-- (0: no end)
+pointLight pos color range = (kind = "point"; dir = [0.0, -1.0, 0.0]; pos = pos; color = color; range = range)
 -- | Fog: colour, from near (none) to far (all)
 fog color near far = (color = color; near = near; far = far)
 noFog = fog [0.0, 0.0, 0.0] 0.0 0.0
@@ -85,6 +102,10 @@ unlit it = it <- (lit = False)
 --   lightDir    the direction the light shines along (x y z, unit length)
 --   lightColor  the light's colour (r g b)
 --   ambient     the ambient light (0 to 1)
+--   light0, light1, light2, light3: each light here (dir: the way it
+--               shines here, unit length; color: its colour here, fallen
+--               off; a frame's lights past its last, black). lightDir and
+--               lightColor are light0's
 --   front       whether the triangle faces the camera (a bool)
 --   frag        the pixel: x y (from the top left, in pixels) and its
 --               depth z (0 near, 1 far)
@@ -122,7 +143,10 @@ unlit it = it <- (lit = False)
 _surfaceStd = [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
   shader.field "color" (shader.vec 4), shader.field "eye" (shader.vec 3), shader.field "lightDir" (shader.vec 3), \
   shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32, shader.field "front" shader.bool, \
-  shader.field "frag" (shader.vec 3), shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4)]
+  shader.field "frag" (shader.vec 3), shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4), \
+  shader.field "light0" lightAt, shader.field "light1" lightAt, shader.field "light2" lightAt, shader.field "light3" lightAt]
+-- (a light, where a point is: the way it shines and its colour there)
+lightAt = shader.struct "Light" [shader.field "dir" (shader.vec 3), shader.field "color" (shader.vec 3)]
 surface = shader.struct "Surface" _surfaceStd
 shaded f it =
   extras = _extrasOf it
@@ -155,11 +179,17 @@ _uniformsOf c = map (\u -> (name = u.id; ty = _uniformTy u.ty; val = u.val)) c.u
 _uniformTy t = shader.typeName "glsl" t
 
 -- | A colour (r g b) lit at s as an unshaded item is: the ambient light,
--- and the light where the surface faces it
+-- and each light where the surface faces it
 lit s rgb =
-  d = 0.0 - (s.normal.x * s.lightDir.x + s.normal.y * s.lightDir.y + s.normal.z * s.lightDir.z)
+  a = _lightOn s.normal s.light0
+  b = _lightOn s.normal s.light1
+  c = _lightOn s.normal s.light2
+  d = _lightOn s.normal s.light3
+  (r = rgb.r * (s.ambient + a.x + b.x + c.x + d.x); g = rgb.g * (s.ambient + a.y + b.y + c.y + d.y); b = rgb.b * (s.ambient + a.z + b.z + c.z + d.z))
+_lightOn n l =
+  d = 0.0 - (n.x * l.dir.x + n.y * l.dir.y + n.z * l.dir.z)
   k = if (d > 0.0) d 0.0
-  (r = rgb.r * (s.ambient + k * s.lightColor.r); g = rgb.g * (s.ambient + k * s.lightColor.g); b = rgb.b * (s.ambient + k * s.lightColor.b))
+  (x = k * l.color.x; y = k * l.color.y; z = k * l.color.z)
 
 -- ── Vertices ────────────────────────────────────────────────────
 
@@ -225,7 +255,7 @@ _vertOutOf f std = if std (_stdOut f) (_extraOut f)
 _stdOut f = if (_stdTyOk f) (name = f.name; id = shader.safe f.name; std = 1; t = f.ty; wgsl = ""; glsl = ""; flat = 0) \
   (error ("scene: a vertex function's " + f.name + " is " + (if (f.name == "color") "r g b a" "x y z")))
 _stdTyOk f = tag f.ty == "TV" && f.ty.n == (if (f.name == "color") 4 3)
-_extraOut f = if (any (\n -> n == f.name) ["eye", "lightDir", "lightColor", "ambient"]) (error ("scene: a vertex function cannot give " + f.name + ": the surface has it")) \
+_extraOut f = if (any (\n -> n == f.name) ["eye", "lightDir", "lightColor", "ambient", "light0", "light1", "light2", "light3"]) (error ("scene: a vertex function cannot give " + f.name + ": the surface has it")) \
   (if (not (any (\t -> t == tag f.ty) ["TF", "TI", "TU", "TV"])) (error ("scene: a vertex function's " + f.name + " is a number or a vector")) \
    (name = f.name; id = shader.safe f.name; std = 0; t = f.ty; wgsl = shader.typeName "wgsl" f.ty; glsl = shader.typeName "glsl" f.ty; flat = _isIntTy f.ty))
 -- (integers, and vectors of them, are not interpolated: the first vertex's)

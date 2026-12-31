@@ -57,6 +57,19 @@ added = scene.frame cam \
 spots = scene.frame cam [scene.item "box" |> scene.scaled 0.5 |> scene.colored 1.0 0.0 0.0 |> scene.unlit |> scene.instances "spots" (sh.vec 3) |> scene.counted "nspots" 0] \
   <- (clear = [0.0, 0.0, 0.0])
 
+-- (the squares again, blended otherwise: green times red, black; the
+-- least and most of them; green replacing red)
+blended mode = added <- (blend = mode; clear = [0.5, 0.5, 0.5])
+
+-- (a square facing the camera, lit by two lights from far away, red and
+-- green (0.2 * cos 16.7 degrees: 49), no ambient; by a point light a distance of 1 from it; and by one
+-- whose range ends before it)
+twoSuns = scene.lights [scene.sunLight [0.0, 0.0, 0.0 - 1.0] [0.4, 0.0, 0.0], scene.sunLight [0.0, 0.3, 0.0 - 1.0] [0.0, 0.2, 0.0]] 0.0
+litFrame f items = scene.frame cam items |> f
+plain = [scene.item "quad0"]
+byLit = [scene.item "quad0" |> scene.shaded (\s -> scene.lit s (r = 1.0; g = 1.0; b = 1.0))]
+bulb r = scene.lights [scene.pointLight [0.0, 0.0, 1.0] [0.4, 0.4, 0.4] r] 0.1
+
 app io world =
   _ = scene.open world (id = "s"; width = 200; height = 100)
   check "ready" (expect world "scene.ready").data.backend "webgpu" io
@@ -78,6 +91,24 @@ app io world =
   check "attributes" (pixel world 154 50) "255,255,0,255" io
   _ = scene.draw world "s" added
   check "added" (pixel world 100 50) "255,255,0,255" io
+  _ = scene.draw world "s" (blended "multiply")
+  check "multiplied" (pixel world 100 50) "0,0,0,255" io
+  _ = scene.draw world "s" (blended "min")
+  check "the least" (pixel world 100 50) "0,0,0,255" io
+  _ = scene.draw world "s" (blended "max")
+  check "the most" (pixel world 100 50) "255,255,127,255" io
+  _ = scene.draw world "s" (blended "none")
+  check "none: replaced" (pixel world 100 50) "0,255,0,255" io
+  _ = scene.draw world "s" (litFrame twoSuns plain)
+  check "lights: two from far away" (pixel world 100 50) "102,49,0,255" io
+  _ = scene.draw world "s" (litFrame twoSuns byLit)
+  check "lights: lit, in a shading function" (pixel world 100 50) "102,49,0,255" io
+  _ = scene.draw world "s" (litFrame (bulb 0.0) plain)
+  -- (0.1 ambient and 0.4 of light: 0.5, 127.5)
+  check "lights: a point" (pixel world 100 50) "127,127,127,255" io
+  check "lights: a point, fallen off" (pixel world 100 50 /= pixel world 130 50) 1 io
+  _ = scene.draw world "s" (litFrame (bulb 0.9) byLit)
+  check "lights: a point, out of range" (pixel world 100 50) "25,25,25,255" io
   _ = scene.buffer world "s" "spots" (sh.vec 3) [(x = 0.0 - 2.0; y = 0.0; z = 0.0), (x = 0.0; y = 0.0; z = 0.0), (x = 2.0; y = 0.0; z = 0.0)]
   _ = scene.buffer world "s" "nspots" sh.i32 [1]
   _ = scene.draw world "s" spots

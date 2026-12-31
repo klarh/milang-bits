@@ -30,7 +30,7 @@
 --
 -- Invariants: the renderer is reached only through w.process, so a
 -- function that draws uses what it is given, as world.page does on a page.
-{shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
+{shader; frame; camera; light; defaultLight; lights; sunLight; pointLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; define; read; isData; isReady; isFrame; isPointer \
 ; sized; scatter; accumulate; bin; scan; order; tiled; clear; update; separate; copy; append; counted; topology; attribute; attributes; culled \
