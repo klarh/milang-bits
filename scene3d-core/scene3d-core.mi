@@ -551,7 +551,16 @@ _reduceWith ins c cn cc = if (shader.typeName "wgsl" cn.result /= "i32") (error 
 --                             each bin has, out (i32s, cap a bin) their
 --                             indices, in no order; a bin's past cap are
 --                             counted, not kept (look at counts: a count
---                             above cap is a bin too full)
+--                             above cap is a bin too full); a run's
+--                             cap, given, its bins' (the kernel's
+--                             otherwise: made once, it bins at any cap),
+--                             and a count = (buffer; at) as below bins
+--                             that many. Given starts (i32s, cells + 1:
+--                             a scan of the bins' counts, counted
+--                             beforehand by an accumulate), its bins are
+--                             packed: bin c's from out[starts[c]], to
+--                             starts[c + 1], out n long (a counting
+--                             sort: no cap, nothing left out)
 --   scene.scan ins f          out[i] the sum of f k b for k below i (f
 --                             an i32, u32 or f32), for i from 0 to n:
 --                             out[n] is all of them
@@ -735,7 +744,7 @@ buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id =
 -- n's)
 run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = (if (any (\f -> f == "n") (fieldNames opts)) opts.n 0) \
   ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default 0 (getField opts "cap") \
-  ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells")))
+  ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells"); starts = default "" (getField opts "starts")))
 -- | Kernel k kept on the GPU's side as name, for runs by name (run world
 -- id name opts); a name defined again is the new kernel
 define world id name k = world.page.send (kind = "scene.define"; data = (id = id; name = name; kernel = k))

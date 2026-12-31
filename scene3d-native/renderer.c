@@ -1696,7 +1696,7 @@ static const char *keyFrom(const char *t) {
        : !strcmp(t, "f32") ? "bitcast<f32>(select(~x, x ^ 0x80000000u, (x & 0x80000000u) != 0u))" : "x";
 }
 static void touch(SB *b, J *ins) { for (int j = 0; j < ins->len; j++) sb_addf(b, "\n  _ = arrayLength(&mgb_%s);", jstr(jget(ins->items[j], "id"))); }
-static void entry_of(SB *b, J *k, int S) {
+static void entry_of(SB *b, J *k, int S, int packed) {
   const char *kind = jstr(jget(k, "kind")); J *ins = jget(k, "ins"), *outs = jget(k, "outs");
   int tiled = !strcmp(kind, "tiled");
   if (tiled) sb_addf(b, "\nvar<workgroup> mg_tile: array<%s, %d>;", jstr(jget(k, "srcTy")), S);
@@ -1707,11 +1707,17 @@ static void entry_of(SB *b, J *k, int S) {
     sb_add(b, "\n  let r = mg_kernel(i32(i));\n  if (r.mat >= 0 && u32(r.mat) < arrayLength(&mg_out)) { ");
     if (!strcmp(kind, "scatter")) sb_add(b, "mg_out[r.mat] = r.mval;"); else sb_addf(b, "_ = %s(&mg_out[r.mat], r.mval);", opName(jstr(jget(k, "op"))));
     sb_add(b, " }\n}");
+  } else if (!strcmp(kind, "bin") && packed) {
+    // (packed: bin c's elements from starts[c], as many as starts[c + 1]
+    // - starts[c] leaves room for)
+    sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
+    sb_add(b, "\n  _ = arrayLength(&mg_out);\n  let c = mg_kernel(i32(i));\n  if (c >= 0 && u32(c) + 1u < arrayLength(&mg_starts)) {\n"
+              "    let s = atomicAdd(&mg_counts[c], 1);\n    let b0 = mg_starts[c];\n"
+              "    if (s < mg_starts[c + 1] - b0 && u32(b0 + s) < arrayLength(&mg_out)) { mg_out[b0 + s] = i32(i); }\n  }\n}");
   } else if (!strcmp(kind, "bin")) {
-    int cap = (int)jnum(jget(k, "cap"), 1);
     sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
     sb_addf(b, "\n  _ = arrayLength(&mg_out);\n  let c = mg_kernel(i32(i));\n  if (c >= 0 && u32(c) < arrayLength(&mg_counts)) {\n"
-               "    let s = atomicAdd(&mg_counts[c], 1);\n    if (s < %d) { mg_out[c * %d + s] = i32(i); }\n  }\n}", cap, cap);
+               "    let s = atomicAdd(&mg_counts[c], 1);\n    if (s < i32(mg_n.y)) { mg_out[c * i32(mg_n.y) + s] = i32(i); }\n  }\n}");
   } else if (!strcmp(kind, "scan")) {
     sb_add(b, "\n  if (i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
     sb_addf(b, "\n  if (i < mg_n.x) { mg_out[i] = mg_kernel(i32(i)); } else { mg_out[i] = %s(0); }\n}", jstr(jget(k, "key")));
@@ -1768,7 +1774,7 @@ static int samples_tex(J *k, const char *id) {
 }
 // (a kernel's code: paint's texture of format store; the textures it
 // reads, of kinds (tex_kind), at 64 + 2i and their samplers after them)
-static char *kernel_wgsl(J *k, const char *store, const char *kinds) {
+static char *kernel_wgsl(J *k, const char *store, const char *kinds, int packed) {
   SB b = { 0 };
   J *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *tx = jget(k, "textures");
   const char *kind = jstr(jget(k, "kind"));
@@ -1797,10 +1803,11 @@ static char *kernel_wgsl(J *k, const char *store, const char *kinds) {
   }
   SB main = { 0 };
   J *mn = jget(k, "main");
-  if (jstr(mn)[0]) sb_add(&main, jstr(mn)); else entry_of(&main, k, S);
+  if (jstr(mn)[0]) sb_add(&main, jstr(mn)); else entry_of(&main, k, S, packed);
   char *mt = sb_take(&main);
   if (strstr(mt, "mg_n")) sb_addf(&b, "@group(0) @binding(%d) var<uniform> mg_n: vec4u;\n", ins->len + 2);
   if (!strcmp(kind, "bin") || !strcmp(kind, "append")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_counts: array<atomic<i32>>;\n", ins->len + 3);
+  if (packed) sb_addf(&b, "@group(0) @binding(%d) var<storage, read> mg_starts: array<i32>;\n", ins->len + 4);
   sb_add(&b, jstr(jget(k, "wgsl")));
   sb_add(&b, "\n"); sb_add(&b, mt); free(mt);
   return sb_take(&b);
@@ -1966,7 +1973,7 @@ static const char *run(Scene *s, J *d) {
   J *cnt = jget(d, "count"); const char *cntName = jstr(jget(cnt, "buffer"));
   Buf *cntBuf = NULL;
   if (cntName[0]) {
-    if (isScan || isOrder || isBin || !strcmp(kind, "tiled")) { snprintf(msg, sizeof msg, "scene.run: a %s's count is known beforehand (n)", kind); return msg; }
+    if (isScan || isOrder || !strcmp(kind, "tiled")) { snprintf(msg, sizeof msg, "scene.run: a %s's count is known beforehand (n)", kind); return msg; }
     if (!(cntBuf = buf_find(s, cntName))) { snprintf(msg, sizeof msg, "scene.run: no buffer %s (its count)", cntName); return msg; }
     if (cntBuf->layout->k != 'i' && cntBuf->layout->k != 'u') { snprintf(msg, sizeof msg, "scene.run: buffer %s (its count) holds %s, not i32s or u32s", cntName, cntBuf->sig); return msg; }
   }
@@ -1990,7 +1997,13 @@ static const char *run(Scene *s, J *d) {
   uint32_t count = n;
   if (isScan) count = n + 1;
   if (isOrder) { count = 256; while (count < n) count *= 2; }
-  if (isBin) count = cells * (uint32_t)jnum(jget(k, "cap"), 1);
+  // (a bin's cap: the run's, or its kernel's; in mg_n.y)
+  uint32_t binCap = isBin ? (uint32_t)jnum(jget(d, "cap"), 0) : 0;
+  if (isBin && !binCap) binCap = (uint32_t)jnum(jget(k, "cap"), 1);
+  // (a bin packed: its bins one after another, from starts, n in all)
+  const char *startsName = isBin ? jstr(jget(d, "starts")) : "";
+  int packed = startsName[0] != 0;
+  if (isBin) count = packed ? n : cells * binCap;
   // (an append's cap, 0 where none was given: n)
   if (isApp) { uint32_t cap = (uint32_t)jnum(jget(d, "cap"), 0); count = cap ? cap : n; }
   const char *err = NULL;
@@ -2037,7 +2050,7 @@ static const char *run(Scene *s, J *d) {
     arena_free(ar);
     if (!counts) return err;
   }
-  char *code = with_subgroups(kernel_wgsl(k, pt ? store_fmt(pt->fmt) : "", ""), 1);
+  char *code = with_subgroups(kernel_wgsl(k, pt ? store_fmt(pt->fmt) : "", "", packed), 1);
   int usesN = strstr(code, "var<uniform> mg_n") != NULL;
   WGPUComputePipeline pipe = pipe_of(s, code);
   WGPUBindGroupEntry e[48]; memset(e, 0, sizeof e);
@@ -2070,14 +2083,20 @@ static const char *run(Scene *s, J *d) {
     // again, as making outputs may have moved the buffers)
     cntBuf = buf_find(s, cntName);
     args = temp_of(16, WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect | WGPUBufferUsage_CopySrc);
-    WGPUBuffer nb = temp_of(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    WGPUBuffer nb = meta(0, binCap);
     WGPUBindGroupEntry pe[3] = { ent(0, cntBuf->buf, cntBuf->size), ent(1, args, 16),
       ent(2, meta4((uint32_t)jnum(jget(cnt, "at"), 0), n, per ? per : (uint32_t)S, limits.maxComputeWorkgroupsPerDimension), 16) };
     err = dispatch(enc, pipe_of(s, xstrdup(PREP_RUN)), pe, 3, 1);
     wgpuCommandEncoderCopyBufferToBuffer(enc, args, 12, nb, 0, 4);
     if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, nb, 16);
-  } else if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, meta(n, 0), 16);
+  } else if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, meta(n, binCap), 16);
   if (isBin || isApp) { wgpuCommandEncoderClearBuffer(enc, counts->buf, 0, counts->size); e[ne++] = ent((uint32_t)ins->len + 3, counts->buf, counts->size); }
+  if (packed) {
+    Buf *sb = buf_find(s, startsName);
+    if (!sb) err = "scene.run: no buffer for a bin's starts";
+    else if (sb->layout->k != 'i') err = "scene.run: a bin's starts are i32s";
+    else e[ne++] = ent((uint32_t)ins->len + 4, sb->buf, sb->size);
+  }
   // (a reducing kernel's: an element a workgroup)
   uint32_t threads = (isScan || isOrder) ? count : n;
   if (!err) err = args ? dispatch_ind(enc, pipe, e, ne, args) : dispatch(enc, pipe, e, ne, per ? (n + per - 1) / per : (threads + (uint32_t)S - 1) / (uint32_t)S);

@@ -566,10 +566,75 @@ _mentions n ast = tag ast ->
 _app c f args = _appOf c (_compile (_sub c "f") f) args
 _appOf c fr args = fr ->
   RBuiltin = RVal (_builtin c (_unprefixed fr.name) args)
-  RDef = RVal (_loopCall c fr.name (_defAst c fr.name) [] args)
+  RDef = _defCall c fr.name args
   RBuf = RVal (_bufRead fr (_arg c args 0) (len args))
   RRec = RVal (_loopCall c fr.name fr.lam fr.env args)
   _ = _applyR c fr (map (\i -> _compile (_sub c ("a" + toString i)) (_nth args i)) (range 0 (len args))) 0
+-- A helper defined outside (a def) given all its arguments, values or
+-- buffers: a function of its own in the code (mgf<prefix>_<name>_<its
+-- arguments' types>), made once for each kind of argument, and called;
+-- the code is then as long as the helpers, not their calls. Given a
+-- function, an integer literal (which may be a float where it is used) or
+-- values of no type the GPU passes (a Maybe, a literal's), it is put where
+-- called, as before.
+_defCall c name args =
+  d = _defAst c name
+  n = len args
+  ok = len (_lamParams d n) == n && tag (_lamBody d n) /= "Lam"
+  crs = map (\i -> _compile (_sub c ("a" + toString i)) (_nth args i)) (range 0 n)
+  if (ok && _p.all _passable crs) (RVal (_emitCall c name d crs args)) (_inlineDef c name d crs args)
+-- (a helper put where it is called: a loop if it calls itself, else its
+-- function given the values)
+_inlineDef c name d crs args = if (_mentions name d) (RVal (_loopCall c name d [] args)) (_applyR c (_compile (c <- (env = [])) d) crs 0)
+_passable cr = cr ->
+  RVal = _passTy cr.ce.ty
+  RBufs = 1
+  _ = 0
+_passTy t = t ->
+  TF = 1
+  TI = 1
+  TU = 1
+  TB = 1
+  TV = 1
+  TM = 1
+  TS = _p.all (\f -> _passTy f.ty) t.fields
+  TLF = 1
+  _ = 0
+_emitCall c name d crs args =
+  n = len crs
+  ps = _lamParams d n
+  body = _lamBody d n
+  vals = filter (\i -> tag (_nth crs i) == "RVal") (range 0 n)
+  tys = map (\i -> _crTy (_nth crs i)) (range 0 n)
+  fname = "mgf" + c.up + "_" + safe name + "_" + join "_" (map (\i -> _crSig (_nth crs i) (_nth tys i)) (range 0 n))
+  ents = map (\i -> (name = _nth ps i; ent = _crEnt (_nth crs i) (_nth tys i) i)) (range 0 n)
+  cf = c <- (env = _p.reverse ents; p = "f"; loops = []; loop = Nothing)
+  rec = _mentions name body
+  bce = if rec (_loopMade cf name (Cons {name = name; ent = RRec name d []} cf.env) ps body (map (\i -> _varCE (_nth tys i) ("mga" + toString i)) (range 0 n))) \
+    (_value cf body)
+  rt = _default bce.ty
+  if (not (_passTy rt) || (rec && len vals /= n)) (_expect (_inlineDef c name d crs args)) \
+    (_ce rt (\lang tt -> _emitted lang fname vals tys rt (_gen bce lang rt) (map (\i -> _genF lang (_nth crs i).ce (_nth tys i)) vals)))
+-- (an argument's type, its part of the function's name, and what its
+-- parameter is in the body: a variable, or the buffers themselves)
+_crTy cr = cr ->
+  RVal = _default cr.ce.ty
+  _ = TNone
+_crSig cr t = cr ->
+  RVal = _tyCode t
+  _ = "B" + safe cr.name
+_crEnt cr t i = cr ->
+  RVal = RVal (_varCE t ("mga" + toString i))
+  _ = cr
+-- (the call, its function declared before it: the structs it needs, the
+-- helpers its body calls, then itself)
+_emitted lang fname vals tys rt fo argOuts =
+  head = if (lang == "glsl") \
+    (typeName lang rt + " " + fname + "(" + join ", " (map (\i -> typeName lang (_nth tys i) + " mga" + toString i) vals) + ") {\n") \
+    ("fn " + fname + "(" + join ", " (map (\i -> "mga" + toString i + ": " + typeName lang (_nth tys i)) vals) + ") -> " + typeName lang rt + " {\n")
+  txt = head + join "" (map (\s -> "  " + s + "\n") fo.stmts) + "  return " + fo.code + ";\n}\n"
+  needs = concat (_l.flatMap (\i -> _needs (_nth tys i)) vals) (_needs rt)
+  _then (_alls argOuts) (_out [] (fname + "(" + join ", " (map (\o -> o.code) argOuts) + ")") (concat needs (concat fo.decls [(name = fname; text = \l -> txt)])) fo.unis)
 -- (a function given values: its parameter bound, in its own scope)
 _applyR c r crs i = crs ->
   [] = r
