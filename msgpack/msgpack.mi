@@ -240,3 +240,116 @@ show v = v ->
   MArr = "[" + join ", " (map show v.items) + "]"
   MMap = "{" + join ", " (map (\e -> show e.key + ": " + show e.val) v.entries) + "}"
   MExt = "ext(" + toString v.type + ", " + toString (len v.data) + ")"
+
+-- ── Saving and loading milang values ─────────────────────────────
+
+-- save and load keep a value whole, where encode keeps what JSON could:
+-- a record made by a constructor keeps its tag (Circle (r = 1.0) loads as
+-- Circle (r = 1.0), not as (r = 1.0)), Ints and Floats stay apart, and
+-- True, False, Nothing and Just are values like any other.
+--
+--   Shape = {Circle r; Rect w h}
+--   bytes = mp.save [Circle 1.0, Rect 2.0 3.0]
+--   mp.load Shape bytes            -- Ok [Circle (r = 1.0), Rect (w = 2.0; h = 3.0)]
+--   mp.load (Shape, Color) bytes   -- several unions: a tuple (or record) of them
+--
+-- load is given the unions whose constructors the bytes may name (Bool,
+-- Maybe and Result always count), and makes each tagged record with its
+-- constructor, so what it gives back is what the program would have made.
+-- Tags are bare names, as in the language: a record is its tag and its
+-- fields, made with a constructor of that tag (from any of the unions)
+-- that has those fields. A tag in none of the unions, a record whose
+-- fields are no such constructor's, and bytes that are not a saved value
+-- are Err, never a guess. Loading runs no
+-- code but the constructors given (and has no world: it can do nothing
+-- else). A function cannot be saved: save stops with an error.
+--
+-- The bytes are MessagePack: Ints, Floats, Strs, lists (arrays), records
+-- (maps with string keys) and True/False (booleans) as themselves; any
+-- other tagged record as ext type 1 holding an array [tag, fields map].
+
+-- Ext type of a tagged record
+_tagExt = 1
+
+-- The bytes of a value
+save v = pack (_saveMsg v)
+_saveMsg v = _saveKind (typeOf v) v
+_saveKind k v = k ->
+  "Int" = MInt v
+  "Float" = MFloat v
+  "Str" = MStr v
+  "Record" = _saveRec (tag v) v
+  _ = error ("msgpack.save: a " + k + " cannot be saved")
+_saveRec t v = \
+  if (t == "Nil" || t == "Cons") (MArr (map _saveMsg v)) \
+  (if (t == "True") (MBool 1) \
+  (if (t == "False") (MBool 0) \
+  (if (t == "") (_saveFields v) \
+  (MExt _tagExt (pack (MArr [MStr t, _saveFields v]))))))
+_saveFields v = MMap (map (\n -> (key = MStr n; val = _saveMsg (default 0 (getField v n)))) (fieldNames v))
+
+-- The value the bytes hold: Ok value, or Err msg (see save)
+load unions bytes = _then (unpack bytes) (\m -> _fromMsg (_unionsOf unions) m)
+
+-- (a Result's value given to k, or its Err)
+_then r k = r -> Ok = k r.value; Err = r
+
+-- The unions given: one union, or a tuple or record of them. A union is a
+-- record of constructors: functions, or (taking no fields) records tagged
+-- with their own name.
+_unionsOf u = if (_isUnion u) [u] (map (\n -> default () (getField u n)) (fieldNames u))
+_isUnion u = all (\n -> _isCtor n (getField u n)) (fieldNames u) && fieldNames u /= []
+_isCtor n mc = mc ->
+  Just = typeOf mc.val == "Function" || (typeOf mc.val == "Record" && tag mc.val == n)
+  _ = False
+
+_fromMsg us m = m ->
+  MNil = Ok Nothing
+  MBool = Ok (if (m.b) True False)
+  MInt = Ok m.n
+  MFloat = Ok m.f
+  MStr = Ok m.s
+  MBin = Ok m.s
+  MArr = _all' (map (_fromMsg us) m.items)
+  MMap = _then (_fieldsOf us m) (\fs -> Ok (fold (\r f -> setField r f.name f.value) () fs))
+  MExt = if (m.type == _tagExt) (_then (unpack m.data) (_tagged' us)) \
+    (Err ("msgpack.load: ext type " + toString m.type + " is not a saved value"))
+
+-- Ok [values], or the first Err
+_all' rs = _then (fold (\acc r -> _then acc (\vs -> _then r (\v -> Ok (Cons v vs)))) (Ok []) rs) (\vs -> Ok (reverse vs))
+
+-- A map's entries as [(name; value)]: Ok, or Err
+_fieldsOf us m = _all' (map (\e -> _field us e) m.entries)
+_field us e = e.key ->
+  MStr = _then (_fromMsg us e.val) (\v -> Ok (_named e.key.s v))
+  _ = Err "msgpack.load: a map key that is not a string"
+
+-- (a record literal right after Ok would be a tagged literal, Ok (name; value))
+_named n v = (name = n; value = v)
+
+-- A tagged record from its [tag, fields]
+_tagged' us m = m ->
+  MArr = _taggedParts us m.items
+  _ = Err "msgpack.load: a tagged record that is not [tag, fields]"
+_taggedParts us items = _taggedOf us (default MNil (head items)) (default MNil (head (default [] (tail items)))) (len items)
+_taggedOf us t fs n = \
+  if (n == 2 && tag t == "MStr" && tag fs == "MMap") \
+    (_then (_fieldsOf us fs) (\vs -> _build us t.s vs)) \
+  (Err "msgpack.load: a tagged record that is not [tag, fields]")
+
+-- The record a tag and fields make: with a constructor of that tag, in
+-- the unions given or in Bool, Maybe or Result, that has those fields. (Two
+-- constructors with one tag and the same fields make equal records, so
+-- which is used does not matter.)
+_build us t fs = _buildWith t fs (map _saturate (_ctorsIn (concat us [Bool, Maybe, Result]) t))
+_ctorsIn us t = reverse (fold (\acc u -> _ctorIn acc (getField u t)) [] us)
+_ctorIn acc mc = mc -> Just = Cons mc.val acc; _ = acc
+-- (a constructor given placeholders for its fields: the record it makes)
+_saturate c = if (typeOf c == "Function") (_saturate (c 0)) c
+_buildWith t fs rs = \
+  if (rs == []) (Err ("msgpack.load: no union given has a constructor " + t)) \
+  (_fill t fs rs (filter (\r -> _sameNames (fieldNames r) (map (\f -> f.name) fs)) rs))
+_fill t fs rs fit = fit ->
+  Cons = Ok (fold (\acc f -> setField acc f.name f.value) fit.head fs)
+  _ = Err ("msgpack.load: " + t + " has fields " + join " or " (map (\r -> toString (fieldNames r)) rs) + ", the bytes " + toString (map (\f -> f.name) fs))
+_sameNames as bs = len as == len bs && all (\a -> any (\b -> b == a) bs) as

@@ -1,0 +1,3 @@
+-- (for test_msgpack.mi: a record tagged Circle that no constructor makes,
+-- written where no constructor Circle is in scope to check it)
+oddCircle = Circle (x = 1)

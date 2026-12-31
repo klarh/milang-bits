@@ -1,6 +1,8 @@
 mp = import "../msgpack.mi"
 enc = import "../../encoding/encoding.mi"
 t = import "../../testing/testing.mi"
+b = import "badge.mi"
+odd = import "odd_circle.mi"
 
 check :~ [console]
 check label result world = world.io.println (t.fmt label result)
@@ -54,6 +56,12 @@ decCases = [
 
 rt2 b = shown (mp.unpack b)
 
+-- save and load
+Shape = {Circle r; Rect w h; Dot}
+loaded r = r -> Ok = toString r.value; Err = "error: " + r.msg
+kinds r = r -> Ok = toString [typeOf r.value.i, typeOf r.value.f]; Err = r.msg
+sameAs v r = r -> Ok = toString (r.value == v); Err = r.msg
+
 main world =
   k = len world.argv
   dyn s = s + slice "" 0 k
@@ -75,4 +83,21 @@ main world =
   big = join "" (map (\i -> "y") (range 0 (70000 + k)))
   check "str32 roundtrip" (t.eq (lenOr (mp.unpack (mp.pack (mp.MStr big)))) (toString (len big))) world
   check "bin with NUL roundtrip" (t.eq (rt (mp.MBin (fromByte 0 + slice "abc" 0 (k + 3)))) "bin(4)") world
+  -- (the bytes made at run time: dyn, so loading is not folded away)
+  shapes = [Circle 1.5, Rect 2 3, Dot]
+  check "save/load tagged" (t.eq (loaded (mp.load Shape (dyn (mp.save shapes)))) "[Circle (r = 1.5), Rect (w = 2; h = 3), Dot]") world
+  check "load gives equal values" (t.eq (sameAs shapes (mp.load Shape (dyn (mp.save shapes)))) "1") world
+  plain = (a = Just 1; b = [True, False]; c = "x\0y"; d = (Ok 2.5, Nothing); e = (); f = [])
+  check "save/load plain" (t.eq (loaded (mp.load Shape (dyn (mp.save plain)))) (toString plain)) world
+  check "Int and Float stay apart" (t.eq (kinds (mp.load Shape (dyn (mp.save (i = 1; f = 1.0))))) "[Int, Float]") world
+  check "save format of Dot" (t.eq (enc.hex (mp.save Dot)) "c7060192a3446f7480") world
+  check "save format of True" (t.eq (enc.hex (mp.save [True, False])) "92c3c2") world
+  check "load another union" (t.eq (loaded (mp.load b.Badge (dyn (mp.save [b.Star 5, b.Circle "red"])))) "[Star (points = 5), Circle (color = red)]") world
+  check "load from two unions" (t.eq (loaded (mp.load (Shape, b.Badge) (dyn (mp.save [b.Star 5])))) "[Star (points = 5)]") world
+  check "one tag in two unions: the fields choose" (t.eq (loaded (mp.load (Shape, b.Badge) (dyn (mp.save [Circle 1.0, b.Circle "red"])))) "[Circle (r = 1), Circle (color = red)]") world
+  check "one tag in two unions, neither fits" (t.eq (loaded (mp.load (Shape, b.Badge) (dyn (mp.save odd.oddCircle)))) "error: msgpack.load: Circle has fields [r] or [color], the bytes [x]") world
+  check "load unknown tag" (t.eq (loaded (mp.load b.Badge (dyn (mp.save Dot)))) "error: msgpack.load: no union given has a constructor Dot") world
+  check "load other fields" (t.eq (loaded (mp.load b.Badge (dyn (mp.save (Circle 1.0))))) "error: msgpack.load: Circle has fields [color], the bytes [r]") world
+  check "load foreign msgpack" (t.eq (loaded (mp.load Shape (unhexd "82a16101a162c0"))) "(a = 1; b = Nothing)") world
+  check "load bad bytes" (t.eq (loaded (mp.load Shape (unhexd "92a161"))) "error: msgpack: truncated input") world
   0

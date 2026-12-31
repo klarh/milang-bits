@@ -1,0 +1,3 @@
+-- (a second union with a constructor Circle, for test_msgpack.mi: in a
+-- module of its own, as two unions in one module would share the name)
+Badge = {Circle color; Star points}
