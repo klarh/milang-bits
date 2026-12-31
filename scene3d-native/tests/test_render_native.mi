@@ -52,6 +52,11 @@ added = scene.frame cam \
   [scene.item "quad0" |> scene.colored 1.0 0.0 0.0 |> scene.unlit, scene.item "quad0" |> scene.at 0.0 0.0 0.5 |> scene.colored 0.0 1.0 0.0 |> scene.unlit] \
   <- (clear = [0.0, 0.0, 0.0]; blend = "add")
 
+-- (three boxes, instances at x -2, 0, 2, drawn as many times as a
+-- buffer says: once, then three times)
+spots = scene.frame cam [scene.item "box" |> scene.scaled 0.5 |> scene.colored 1.0 0.0 0.0 |> scene.unlit |> scene.instances "spots" (sh.vec 3) |> scene.counted "nspots" 0] \
+  <- (clear = [0.0, 0.0, 0.0])
+
 app io world =
   _ = scene.open world (id = "s"; width = 200; height = 100)
   check "ready" (expect world "scene.ready").data.backend "webgpu" io
@@ -73,5 +78,12 @@ app io world =
   check "attributes" (pixel world 154 50) "255,255,0,255" io
   _ = scene.draw world "s" added
   check "added" (pixel world 100 50) "255,255,0,255" io
+  _ = scene.buffer world "s" "spots" (sh.vec 3) [(x = 0.0 - 2.0; y = 0.0; z = 0.0), (x = 0.0; y = 0.0; z = 0.0), (x = 2.0; y = 0.0; z = 0.0)]
+  _ = scene.buffer world "s" "nspots" sh.i32 [1]
+  _ = scene.draw world "s" spots
+  check "counted: once" [pixel world 65 50, pixel world 100 50, pixel world 135 50] ["255,0,0,255", "0,0,0,255", "0,0,0,255"] io
+  _ = scene.buffer world "s" "nspots" sh.i32 [7]
+  _ = scene.draw world "s" spots
+  check "counted: at most its instances" [pixel world 65 50, pixel world 100 50, pixel world 135 50] ["255,0,0,255", "255,0,0,255", "255,0,0,255"] io
 
 main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

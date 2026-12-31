@@ -1044,6 +1044,21 @@ static Tex *tex_of(Scene *s, const char *name) {
   }
   return t;
 }
+// (GPU-sized work: from element at of an i32 count buffer c, m = min(c[at],
+// cap); a dispatch's workgroups (per threads each, in rows past maxG) and
+// m, or an indexed draw's arguments, m instances)
+static const char *PREP_RUN =
+  "@group(0) @binding(0) var<storage, read> c: array<i32>;\n@group(0) @binding(1) var<storage, read_write> a: array<u32>;\n"
+  "@group(0) @binding(2) var<uniform> p: vec4u;\n"
+  "@compute @workgroup_size(1) fn main() {\n  let m = min(u32(max(c[p.x], 0)), p.y);\n  let g = (m + p.z - 1u) / p.z;\n"
+  "  let gx = min(g, p.w);\n  a[0] = gx;\n  a[1] = select(0u, (g + gx - 1u) / max(gx, 1u), gx > 0u);\n  a[2] = 1u;\n  a[3] = m;\n}";
+static const char *PREP_DRAW =
+  "@group(0) @binding(0) var<storage, read> c: array<i32>;\n@group(0) @binding(1) var<storage, read_write> a: array<u32>;\n"
+  "@group(0) @binding(2) var<uniform> p: vec4u;\n"
+  "@compute @workgroup_size(1) fn main() {\n  a[0] = p.z;\n  a[1] = min(u32(max(c[p.x], 0)), p.y);\n  a[2] = 0u;\n  a[3] = 0u;\n  a[4] = 0u;\n}";
+static WGPUComputePipeline pipe_of(Scene *s, char *code);
+static const char *dispatch(WGPUCommandEncoder enc, WGPUComputePipeline pipe, WGPUBindGroupEntry *e, int ne, uint32_t groups);
+static WGPUBindGroupEntry ent(uint32_t binding, WGPUBuffer b, uint64_t size);
 static WGPUCommandEncoder render(Scene *s, J *fr, Target *tg) {
   int w = tg->w, h = tg->h; WGPUTextureFormat fmt = tg->fmts[0];
   if (tg->samples > 1 && (!s->msaa || s->tw != w || s->th != h || s->tfmt != fmt)) {
@@ -1115,6 +1130,22 @@ static WGPUCommandEncoder render(Scene *s, J *fr, Target *tg) {
   if (n) { wgpuQueueWriteBuffer(queue, s->ubuf, 0, u, (size_t)n * 512); wgpuQueueWriteBuffer(queue, s->ubuf1, 0, own, (size_t)n * 256); }
   free(u); free(own);
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
+  // (items drawn as many times as a buffer's element says (counted): their
+  // draws' arguments, made on the GPU first)
+  WGPUBuffer *dargs = xcalloc((size_t)(n ? n : 1), sizeof(WGPUBuffer));
+  for (int i = 0; i < n; i++) {
+    J *cn = jget(items[i].it, "count"); const char *cb = jstr(jget(cn, "buffer"));
+    if (!cb[0]) continue;
+    Buf *c = buf_find(s, cb), *ib = items[i].inst ? buf_find(s, jstr(jget(items[i].inst, "name"))) : NULL;
+    if (!c) { warn("scene: no buffer %s (an item's count)", cb); continue; }
+    WGPUBufferDescriptor bd = { 0 }; bd.size = 20; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect;
+    dargs[i] = wgpuDeviceCreateBuffer(device, &bd);
+    uint32_t pv[4] = { (uint32_t)jnum(jget(cn, "at"), 0), ib ? ib->n : 1, mesh_find(s, jstr(jget(items[i].it, "mesh")))->count, 0 };
+    WGPUBuffer pu = gpu_buffer(pv, 16, WGPUBufferUsage_Uniform);
+    WGPUBindGroupEntry pe[3] = { ent(0, c->buf, c->size), ent(1, dargs[i], 20), ent(2, pu, 16) };
+    dispatch(enc, pipe_of(s, xstrdup(PREP_DRAW)), pe, 3, 1);
+    wgpuBufferRelease(pu);
+  }
   J *cj = jget(fr, "clear");
   float c[4]; jvec(cj, c, 4, 0); if (cj->len < 4) c[3] = 1;
   WGPUTextureView mv = tg->samples > 1 ? view_of(s->msaa) : NULL, dv = view_of(tg->samples > 1 ? s->depth : s->depth1);
@@ -1169,13 +1200,15 @@ static WGPUCommandEncoder render(Scene *s, J *fr, Target *tg) {
       for (int q = 0; q < m->nattrs; q++) if (!strcmp(m->attrs[q].name, an)) wgpuRenderPassEncoderSetVertexBuffer(pass, (uint32_t)(3 + a), m->attrs[q].buf, 0, WGPU_WHOLE_SIZE);
     }
     wgpuRenderPassEncoderSetIndexBuffer(pass, m->idx, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
-    wgpuRenderPassEncoderDrawIndexed(pass, m->count, ib ? ib->n : 1, 0, 0, 0);
+    if (dargs[i]) wgpuRenderPassEncoderDrawIndexedIndirect(pass, dargs[i], 0);
+    else wgpuRenderPassEncoderDrawIndexed(pass, m->count, ib ? ib->n : 1, 0, 0, 0);
   }
   wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
   if (mv) wgpuTextureViewRelease(mv);
   wgpuTextureViewRelease(dv);
   for (int i = 0; i < n; i++) if (tbs[i]) wgpuBindGroupRelease(tbs[i]);
-  free(tbs); free(items);
+  for (int i = 0; i < n; i++) if (dargs[i]) wgpuBufferRelease(dargs[i]);
+  free(tbs); free(items); free(dargs);
   return enc;
 }
 static Target screen_of(Scene *s, WGPUTextureView view, WGPUTextureFormat fmt, int w, int h) {
@@ -1409,8 +1442,12 @@ static void entry_of(SB *b, J *k, int S) {
   } else if (!strcmp(kind, "update")) {
     sb_add(b, "\n  if (i >= mg_n.x || i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i), mg_out[i]);\n}");
+  } else if (!strcmp(kind, "append")) {
+    sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
+    sb_add(b, "\n  _ = arrayLength(&mg_out);\n  let r = mg_kernel(i32(i));\n  if (r.mkeep) {\n"
+              "    let s = atomicAdd(&mg_counts[0], 1);\n    if (u32(s) < arrayLength(&mg_out)) { mg_out[s] = r.mval; }\n  }\n}");
   } else {
-    sb_add(b, "\n  if (i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
+    sb_add(b, "\n  if (i >= mg_n.x || i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
   }
 }
@@ -1439,7 +1476,7 @@ static char *kernel_wgsl(J *k) {
   if (jstr(mn)[0]) sb_add(&main, jstr(mn)); else entry_of(&main, k, S);
   char *mt = sb_take(&main);
   if (strstr(mt, "mg_n")) sb_addf(&b, "@group(0) @binding(%d) var<uniform> mg_n: vec4u;\n", ins->len + 2);
-  if (!strcmp(kind, "bin")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_counts: array<atomic<i32>>;\n", ins->len + 3);
+  if (!strcmp(kind, "bin") || !strcmp(kind, "append")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_counts: array<atomic<i32>>;\n", ins->len + 3);
   sb_add(&b, jstr(jget(k, "wgsl")));
   sb_add(&b, "\n"); sb_add(&b, mt); free(mt);
   return sb_take(&b);
@@ -1554,6 +1591,25 @@ static void define(Scene *s, J *d, Arena **arena) {
   s->defs = realloc(s->defs, (s->ndefs + 1) * sizeof *s->defs);
   s->defs[s->ndefs++] = (struct Def){ xstrdup(name), *arena, jget(d, "kernel") }; *arena = NULL;
 }
+static WGPUBuffer meta4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+  uint32_t v[4] = { a, b, c, d };
+  WGPUBuffer u = gpu_buffer(v, 16, WGPUBufferUsage_Uniform);
+  if (ntemps < 256) temps[ntemps++] = u;
+  return u;
+}
+static const char *dispatch_ind(WGPUCommandEncoder enc, WGPUComputePipeline pipe, WGPUBindGroupEntry *e, int ne, WGPUBuffer args) {
+  if (!pipe) return "scene.run: its kernel did not compile";
+  WGPUBindGroupLayout bgl = wgpuComputePipelineGetBindGroupLayout(pipe, 0);
+  WGPUBindGroupDescriptor bd = { 0 }; bd.layout = bgl; bd.entryCount = (size_t)ne; bd.entries = e;
+  WGPUBindGroup bg = wgpuDeviceCreateBindGroup(device, &bd);
+  WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, NULL);
+  wgpuComputePassEncoderSetPipeline(pass, pipe);
+  wgpuComputePassEncoderSetBindGroup(pass, 0, bg, 0, NULL);
+  wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, args, 0);
+  wgpuComputePassEncoderEnd(pass); wgpuComputePassEncoderRelease(pass);
+  wgpuBindGroupRelease(bg); wgpuBindGroupLayoutRelease(bgl);
+  return NULL;
+}
 static const char *run(Scene *s, J *d) {
   static char msg[512];
   J *k = jget(d, "kernel");
@@ -1582,13 +1638,21 @@ static const char *run(Scene *s, J *d) {
   }
   uint32_t n = (uint32_t)jnum(jget(d, "n"), 0), cells = (uint32_t)jnum(jget(d, "cells"), 0);
   int isScan = !strcmp(kind, "scan"), isOrder = !strcmp(kind, "order"), isBin = !strcmp(kind, "bin");
-  int upd = !strcmp(kind, "update");
+  int upd = !strcmp(kind, "update"), isApp = !strcmp(kind, "append");
+  J *cnt = jget(d, "count"); const char *cntName = jstr(jget(cnt, "buffer"));
+  Buf *cntBuf = NULL;
+  if (cntName[0]) {
+    if (isScan || isOrder || isBin || !strcmp(kind, "tiled")) { snprintf(msg, sizeof msg, "scene.run: a %s's count is known beforehand (n)", kind); return msg; }
+    if (!(cntBuf = buf_find(s, cntName))) { snprintf(msg, sizeof msg, "scene.run: no buffer %s (its count)", cntName); return msg; }
+    if (cntBuf->layout->k != 'i' && cntBuf->layout->k != 'u') { snprintf(msg, sizeof msg, "scene.run: buffer %s (its count) holds %s, not i32s or u32s", cntName, cntBuf->sig); return msg; }
+  }
   int into = !strcmp(kind, "scatter") || !strcmp(kind, "accumulate") || (upd && !outs->len);
   if (outs->len > 8) return "scene.run: more than 8 buffers written";
   uint32_t count = n;
   if (isScan) count = n + 1;
   if (isOrder) { count = 256; while (count < n) count *= 2; }
   if (isBin) count = cells * (uint32_t)jnum(jget(k, "cap"), 1);
+  if (isApp) count = (uint32_t)jnum(jget(d, "cap"), n);
   const char *err = NULL;
   WGPUBuffer outb; uint64_t outsz;
   WGPUBuffer outbs[8]; uint64_t outszs[8];
@@ -1624,11 +1688,11 @@ static const char *run(Scene *s, J *d) {
     if (!out) return err;
     outb = out->buf; outsz = out->size;
   }
-  if (isBin) {
+  if (isBin || isApp) {
     J *lj = NULL; Arena *ar = NULL; const char *perr;
     const char *ls = "{\"k\":\"i\",\"n\":1,\"fields\":[]}";
     lj = jparse(ls, strlen(ls), &ar, &perr);
-    counts = keep(s, countsName, lay_of(lj), cells, NULL, &err);
+    counts = keep(s, countsName, lay_of(lj), isApp ? 1 : cells, NULL, &err);
     arena_free(ar);
     if (!counts) return err;
   }
@@ -1650,13 +1714,23 @@ static const char *run(Scene *s, J *d) {
     if (ntemps < 256) temps[ntemps++] = ub;
     e[ne++] = ent((uint32_t)ins->len + 1, ub, (uint64_t)(size < 16 ? 16 : size));
   }
-  if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, meta(n, 0), 16);
   WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(device, NULL);
-  if (isBin) { wgpuCommandEncoderClearBuffer(enc, counts->buf, 0, counts->size); e[ne++] = ent((uint32_t)ins->len + 3, counts->buf, counts->size); }
-  // (a reducing kernel's: an element a workgroup)
   uint32_t per = (uint32_t)jnum(jget(k, "per"), 0);
+  WGPUBuffer args = NULL;
+  if (cntBuf) {
+    // (the count read on the GPU: the workgroups, and mg_n, from it)
+    args = temp_of(16, WGPUBufferUsage_Storage | WGPUBufferUsage_Indirect | WGPUBufferUsage_CopySrc);
+    WGPUBuffer nb = temp_of(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    WGPUBindGroupEntry pe[3] = { ent(0, cntBuf->buf, cntBuf->size), ent(1, args, 16),
+      ent(2, meta4((uint32_t)jnum(jget(cnt, "at"), 0), n, per ? per : (uint32_t)S, limits.maxComputeWorkgroupsPerDimension), 16) };
+    err = dispatch(enc, pipe_of(s, xstrdup(PREP_RUN)), pe, 3, 1);
+    wgpuCommandEncoderCopyBufferToBuffer(enc, args, 12, nb, 0, 4);
+    if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, nb, 16);
+  } else if (usesN) e[ne++] = ent((uint32_t)ins->len + 2, meta(n, 0), 16);
+  if (isBin || isApp) { wgpuCommandEncoderClearBuffer(enc, counts->buf, 0, counts->size); e[ne++] = ent((uint32_t)ins->len + 3, counts->buf, counts->size); }
+  // (a reducing kernel's: an element a workgroup)
   uint32_t threads = (isScan || isOrder) ? count : n;
-  err = dispatch(enc, pipe, e, ne, per ? (n + per - 1) / per : (threads + (uint32_t)S - 1) / (uint32_t)S);
+  if (!err) err = args ? dispatch_ind(enc, pipe, e, ne, args) : dispatch(enc, pipe, e, ne, per ? (n + per - 1) / per : (threads + (uint32_t)S - 1) / (uint32_t)S);
   if (!err && isScan) err = scan_in(s, enc, outb, count, jstr(jget(k, "key")));
   if (!err && isOrder) {
     err = bitonic(s, enc, outb, count);

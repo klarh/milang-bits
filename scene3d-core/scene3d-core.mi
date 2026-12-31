@@ -392,6 +392,23 @@ _quad a w = [a, a + w, a + 1, a + 1, a + w, a + w + 1]
 --   scene.copy world id a b   buffer a's elements into b (made, or made
 --                             again, as a is)
 --
+-- How many elements a run computes can be found on the GPU, not known to
+-- the program (GPU-sized work): a run's count = (buffer; at) reads it from
+-- element at of a buffer of i32s or u32s, at most n (n then the most it
+-- can be; outputs are made n long). Compacting what to compute:
+--
+--   scene.append ins f        f i b gives (keep; val), keep a bool: the
+--                             vals kept, in out, packed from 0 in no
+--                             order. Run with (from; out; counts; n;
+--                             cap): out cap long (n unless said), counts
+--                             one i32, how many were kept: above cap,
+--                             cap of them in out, and the rest dropped
+--                             but counted (make out longer, and run
+--                             again). Then a run of what was kept:
+--                             count = (buffer = counts; at = 0); n = cap
+--   scene.counted name at it  item it drawn as many times as element at
+--                             of buffer name says (at most its instances)
+--
 --   moved dt i p b = p <- (pos = p.pos + p.vel * dt)
 --   _ = scene.run world "s" (scene.update particle [] (moved dt)) (from = (); out = "a"; n = 1000)
 --
@@ -504,6 +521,17 @@ _firstOf xs = xs ->
 _atWith kind op ins c at val = if (shader.typeName "wgsl" at /= "i32") (error "scene: a scatter's at is an i32") \
   (if (kind == "accumulate" && not (any (\n -> n == shader.typeName "wgsl" val) ["i32", "u32"])) (error "scene.accumulate: its val is an i32 or u32") \
    ((_kernelOf ins c) <- (kind = kind; op = op; out = _layout val; outTy = shader.typeName "wgsl" val)))
+-- | A kernel compacting: f i b gives (keep; val), the vals kept packed
+-- into out, counted (see above)
+append ins f = _appendOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
+_appendOf ins c = if (tag c.result /= "TS" || len c.result.fields /= 2 || not (any (\f -> f.name == "keep") c.result.fields) || not (any (\f -> f.name == "val") c.result.fields)) \
+  (error "scene.append: its function gives (keep; val)") (_appendWith ins c (_firstOf (filter (\f -> f.name == "keep") c.result.fields)).ty (_firstOf (filter (\f -> f.name == "val") c.result.fields)).ty)
+_appendWith ins c keep val = if (shader.typeName "wgsl" keep /= "bool") (error "scene.append: its keep is a bool") \
+  (wgsl = c.wgsl; out = _layout val; outTy = shader.typeName "wgsl" val; uniforms = _uniformsOf c; outFields = [] \
+  ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins; kind = "append")
+-- | Item it drawn as many times as element at of buffer name (i32s or
+-- u32s) says, at most its instances' (GPU-sized)
+counted name at it = it <- (count = (buffer = name; at = at))
 -- | A kernel putting elements in bins: cap a bin, key i b element i's (an
 -- i32)
 bin cap ins key = _binOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key) cap
@@ -626,7 +654,7 @@ buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id =
 -- run, its code and all, so a kernel run often (every frame) is defined
 -- once and run by name
 run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = opts.n \
-  ; outs = default () (getField opts "outs") \
+  ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default opts.n (getField opts "cap") \
   ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells")))
 -- | Kernel k kept on the GPU's side as name, for runs by name (run world
 -- id name opts); a name defined again is the new kernel
