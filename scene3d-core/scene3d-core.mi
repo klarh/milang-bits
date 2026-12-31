@@ -729,8 +729,12 @@ buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id =
 -- or the name of one defined (define): a kernel is sent whole with each
 -- run, its code and all, so a kernel run often (every frame) is defined
 -- once and run by name
-run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = default 0 (getField opts "n") \
-  ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default (default 0 (getField opts "n")) (getField opts "cap") \
+-- (n read as opts.n where it is given (a paint has none): read only with
+-- getField, the kernels a web program defines were compiled when it ran,
+-- not when it was built (shapes: 21 GB and 11 minutes to build). cap 0:
+-- n's)
+run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = (if (any (\f -> f == "n") (fieldNames opts)) opts.n 0) \
+  ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default 0 (getField opts "cap") \
   ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells")))
 -- | Kernel k kept on the GPU's side as name, for runs by name (run world
 -- id name opts); a name defined again is the new kernel

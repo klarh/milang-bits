@@ -1991,7 +1991,8 @@ static const char *run(Scene *s, J *d) {
   if (isScan) count = n + 1;
   if (isOrder) { count = 256; while (count < n) count *= 2; }
   if (isBin) count = cells * (uint32_t)jnum(jget(k, "cap"), 1);
-  if (isApp) count = (uint32_t)jnum(jget(d, "cap"), n);
+  // (an append's cap, 0 where none was given: n)
+  if (isApp) { uint32_t cap = (uint32_t)jnum(jget(d, "cap"), 0); count = cap ? cap : n; }
   const char *err = NULL;
   WGPUBuffer outb; uint64_t outsz;
   WGPUBuffer outbs[8]; uint64_t outszs[8];
