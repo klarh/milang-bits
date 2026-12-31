@@ -91,6 +91,7 @@ _sendBuffer pr p d =
   pr.write p (_json (kind = "scene.buffer"; data = (id = d.id; name = d.name; layout = d.layout; n = len d.data; bin = len bytes)) + "\n" + bytes)
 _flat l v = l.k ->
   "f" = [v]
+  "h" = [v]
   "i" = [v]
   "u" = [v]
   "v" = _l.take l.n (_parts v)
@@ -136,6 +137,7 @@ _bytes pr p n acc = if (len acc >= n) acc ((pr.read p (n - len acc)) ->
   _ = error "scene3d-native: the renderer ended within a message")
 _count l = l.k ->
   "f" = 1
+  "h" = 1
   "i" = 1
   "u" = 1
   "v" = l.n
@@ -145,9 +147,10 @@ _chunks k xs = reverse (_chunksAcc k xs [])
 _chunksAcc k xs acc = if (k < 1 || len xs == 0) acc (_chunksAcc k (_l.drop k xs) (Cons (_l.take k xs) acc))
 _build l xs = l.k ->
   "f" = default 0.0 (head xs)
+  "h" = default 0.0 (head xs)
   "i" = default 0 (toInt (default 0.0 (head xs)))
   "u" = default 0 (toInt (default 0.0 (head xs)))
-  "v" = if (default "f" (getField l "e") == "f") (_vec xs) (_vec (map (\x -> default 0 (toInt x)) xs))
+  "v" = if (default "f" (getField l "e") == "f" || default "f" (getField l "e") == "h") (_vec xs) (_vec (map (\x -> default 0 (toInt x)) xs))
   "m" = _cols l.n 0 xs (())
   _ = _fields l.fields xs (())
 _vec xs = _setAll (()) (_l.take (len xs) ["x", "y", "z", "w"]) xs

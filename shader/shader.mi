@@ -180,6 +180,15 @@ buffers fields = TBufs fields
 -- | A struct type, its fields from field
 struct name fields = TS name "" fields
 field n t = (name = n; ty = t)
+-- | A struct's field of floats (an f32 or a vector of them) kept as f16s
+-- in its buffer, half the bytes: in code an f32 as any other (each read
+-- made an f32, each write an f16; 11 bits of precision kept, to 65504).
+-- Where the device has no f16 (and WebGL2's), an f32.
+halfField n t = if (_same t TF || (tag t == "TV" && _elemOf t == "f")) (name = n; ty = t; half = True) \
+  (error ("shader: a half field is an f32 or a vector of them, not a " + _show t))
+_isHalf f = default False (getField f "half")
+-- (a half field's WGSL type: f16, vec<n>h)
+_halfTy t = if (_same t TF) "f16" ("vec" + toString t.n + "h")
 
 -- | A number as an integer (i32 in shader code), toward zero, as toInt
 -- does (an integer stays as it is)
@@ -375,7 +384,7 @@ _fnText lang name params t o =
 _structText lang s = if (tag s /= "TS") (s.text lang) (_structTextOf lang s)
 _structTextOf lang s = if (lang == "glsl") \
   ("struct " + s.name + " { " + join " " (map (\f -> typeName lang (_default f.ty) + " " + _member f.name + ";") s.fields) + " };") \
-  ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + typeName lang (_default f.ty) + ",") s.fields) + " }")
+  ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + (if (_isHalf f) (_halfTy f.ty) (typeName lang (_default f.ty))) + ",") s.fields) + " }")
 
 -- | The declarations type t needs in lang (its structs, those of their
 -- fields first): for a program using values of it from elsewhere
@@ -662,8 +671,12 @@ _comp f = f ->
   _ = 0 - 1
 _sel o suffix = o <- (code = "(" + o.code + ")" + suffix)
 _fieldAccess ce f t = _fieldTy t.fields f ->
-  Just {val = ft} = _ce ft (\lang tt -> _sel (_gen ce lang t) ("." + _member f))
+  Just {val = ft} = _ce ft (\lang tt -> _halfRead lang (_fieldHalf t.fields f) ft (_sel (_gen ce lang t) ("." + _member f)))
   Nothing = error ("shader: no field " + f + " in a " + _show t)
+-- (a half field read: made an f32 (WGSL); written: made an f16)
+_fieldHalf fs f = _p.any (\x -> x.name == f && _isHalf x) fs
+_halfRead lang h ft o = if (h && lang == "wgsl") (o <- (code = typeName lang ft + "(" + o.code + ")")) o
+_halfWrite lang fl o = if (_isHalf fl && lang == "wgsl") (o <- (code = _halfTy fl.ty + "(" + o.code + ")")) o
 _fieldTy fs f = fs ->
   [] = Nothing
   [x, ...rest] = if (x.name == f) (Just x.ty) (_fieldTy rest f)
@@ -700,9 +713,9 @@ _setFields r sets = r.ty ->
   TV = _checkSets sets (\f -> _comp f >= 0 && _comp f < r.ty.n) r.ty \
     (_vecMade r.ty (map (\i -> _setComp r i (_setAt sets i)) (range 0 r.ty.n)))
   _ = error ("shader: r <- (..) of a " + _show r.ty + ": of a struct or a vector")
-_setField1 lang r fl m = m ->
+_setField1 lang r fl m = _halfWrite lang fl (m ->
   Just {val = v} = _genF lang v fl.ty
-  _ = _gen (_fieldAccess r fl.name r.ty) lang fl.ty
+  _ = _gen (_fieldAccess r fl.name r.ty) lang fl.ty)
 _setComp r i m = _setComp2 r (_nth ["x", "y", "z", "w"] i) m
 _setComp2 r nm m = (name = nm; ce = default (_swizzle r nm r.ty.n (_elemTy r.ty)) m)
 _vecMade t fs = _ce t (\lang tt -> _callOf (typeName lang t) (map (\f -> _genF lang f.ce (_elemTy t)) fs))

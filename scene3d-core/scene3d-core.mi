@@ -590,14 +590,16 @@ _reduceMain outTy ins = "var<workgroup> mg_part: array<" + outTy + ", 64>;\n" \
   + "  }\n" \
   + "  if (live && l == 0u) { mg_out[g] = mg_part[0]; }\n" \
   + "}"
--- (how a buffer's elements are laid out: k (f, i, v, m, s); n; fields)
+-- (a half field's: h, or a vector of h)
+_halfLayout t = if (tag t == "TV") (k = "v"; n = t.n; e = "h"; fields = []) (k = "h"; n = 1; fields = [])
+-- (how a buffer's elements are laid out: k (f, i, v, m, s, h); n; fields)
 _layout t = t ->
   TF = (k = "f"; n = 1; fields = [])
   TI = (k = "i"; n = 1; fields = [])
   TU = (k = "u"; n = 1; fields = [])
   TV = (k = "v"; n = t.n; e = default "f" (getField t "e"); fields = [])
   TM = (k = "m"; n = t.n; fields = [])
-  TS = (k = "s"; n = 0; fields = map (\f -> (name = f.name; l = _layout f.ty)) t.fields)
+  TS = (k = "s"; n = 0; fields = map (\f -> (name = f.name; l = if (default False (getField f "half")) (_halfLayout f.ty) (_layout f.ty))) t.fields)
   TB = error "scene: a buffer cannot hold bools (WGSL's storage has none): an i32 or u32, 0 or 1"
   _ = error "scene: a buffer holds numbers, vectors, matrices and records of them"
 

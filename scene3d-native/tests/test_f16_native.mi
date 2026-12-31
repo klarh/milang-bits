@@ -1,0 +1,47 @@
+-- Test f16 storage (halfField): a struct's half fields kept as f16s where
+-- the device has them (11 bits: 1 + 2^-12 kept as 1), else as f32s; read
+-- and written in kernels as f32s; uploaded and read back. (Needs a GPU
+-- and the renderer built: make -C scene3d-native; run from the
+-- repository's root. MILANG_SCENE3D_NO_FEATURES=1: the f32s.)
+scene = import "../scene3d-native.mi"
+sh = import "../../shader/shader.mi"
+_l = import "std/list"
+{(+); (-); (*); (/)} = scene.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+expect w kind = (w.page.recv 20.0) ->
+  Just {val} = if (val.kind == kind) val (expect w kind)
+  _ = (kind = kind; data = (backend = "none"; data = []; f16 = False; error = "no " + kind))
+readBack w name =
+  _ = scene.read w "s" name
+  d = expect w "scene.data"
+  if (d.data.error /= "") [d.data.error] d.data.data
+
+body = sh.struct "Body" [sh.halfField "pos" (sh.vec 3), sh.field "mass" sh.f32, sh.halfField "q" sh.f32]
+v3 x y z = (x = x; y = y; z = z)
+doubled i me b = me <- (pos = me.pos * 2.0; q = me.q + 0.5; mass = me.mass + 1.0)
+massOf i b = (b.bodies i).mass + (b.bodies i).q
+
+app io world =
+  _ = scene.open world (id = "s"; width = 16; height = 16)
+  r = expect world "scene.ready"
+  check "ready" r.data.backend "webgpu" io
+  half = default False (getField r.data "f16")
+  _ = io.io.println ("(f16: " + toString half + ")")
+  _ = scene.buffer world "s" "bodies" body [(pos = v3 1.000244140625 2.0 (0.0 - 3.0); mass = 1.000244140625; q = 0.25), (pos = v3 100.0 0.5 0.125; mass = 7.0; q = 2.0)]
+  got = readBack world "bodies"
+  b0 = default (pos = v3 0.0 0.0 0.0; mass = 0.0; q = 0.0) (_l.at got 0)
+  check "half fields kept, as f16s where there are" [b0.pos.x, b0.mass] (if half [1.0, 1.000244140625] [1.000244140625, 1.000244140625]) io
+  _ = scene.run world "s" (scene.update body [] doubled) (from = (); out = "bodies"; n = 2)
+  got2 = readBack world "bodies"
+  b1 = default (pos = v3 0.0 0.0 0.0; mass = 0.0; q = 0.0) (_l.at got2 1)
+  check "read and written as f32s" [b1.pos.x, b1.pos.y, b1.pos.z, b1.mass, b1.q] [200.0, 1.0, 0.25, 8.0, 2.5] io
+  _ = scene.run world "s" (scene.kernel [sh.field "bodies" body] massOf) (from = (bodies = "bodies"); out = "m"; n = 2)
+  check "read by another kernel" (readBack world "m") [2.750244140625, 10.5] io
+
+main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

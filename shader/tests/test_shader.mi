@@ -33,6 +33,9 @@ banded s =
 -- of a vector
 risky x = m.asinh x + m.tanh x + m.sinh x + m.expm1 x + m.log1p x + m.atanh (x * 0.5) + m.cbrt x + m.acosh (x + 2.0) \
   + m.pow x 3.0 + m.atan2 x 0.0
+-- half fields: f16 in WGSL's struct, read as f32s, written as f16s
+hbody = sh.struct "HBody" [sh.halfField "pos" (sh.vec 3), sh.field "m" sh.f32]
+hmove p = p <- (pos = p.pos * 2.0; m = p.m + p.pos.x)
 -- subgroups: in WGSL calls of mg_sg<op>_<type>, in GLSL a subgroup of one
 grouped x = sh.subgroupAdd x + sh.subgroupExclusiveAdd x + sh.subgroupShuffle x (sh.subgroupLane ()) + float (sh.subgroupSize ()) \
   + (if (sh.subgroupElect () && sh.subgroupAny (x > 0.0)) 1.0 0.0)
@@ -181,6 +184,9 @@ main world =
   check "safe math: no asinh, tanh, sinh built-in" (t.ok (not (has er.wgsl "asinh(") && not (has er.wgsl "tanh(") && not (has er.wgsl "sinh("))) world
   checkShader "safe math" er world
   checkShader "safe math, vectors" (sh.compile "riskyV" [sh.vec 3] riskyV) world
+  eh = sh.compile "hmove" [hbody] hmove
+  check "half fields: WGSL's f16s" (t.ok (has eh.wgsl "mpos: vec3h" && has eh.wgsl "vec3h(" && has eh.wgsl "vec3f(" && has eh.glsl "vec3 mpos;")) world
+  checkShader "half fields" eh world
   eg = sh.compile "grouped" [sh.f32] grouped
   check "subgroups: WGSL's calls" (t.ok (has eg.wgsl "mg_sgAdd_f32(" && has eg.wgsl "mg_sgShuffle_f32(" && has eg.wgsl "mg_sgLane_i32()" && has eg.wgsl "mg_sgAny_bool(")) world
   check "subgroups: on the CPU, one" (t.eq (grouped 2.0) 6.0) world

@@ -281,10 +281,37 @@ typedef struct Lay {
   int align, size, col;                            // col: of m, a column's stride
 } Lay;
 static int roundUp(int x, int a) { return (x + a - 1) / a * a; }
+static int hasSubgroups, hasF16;   // (the device's optional features)
+// (an f32 as an f16's bits, rounded to the nearest even; and back)
+static uint16_t to_half(float f) {
+  uint32_t x; memcpy(&x, &f, 4);
+  uint32_t sign = (x >> 16) & 0x8000u, e = (x >> 23) & 0xffu, m = x & 0x7fffffu;
+  if (e == 0xff) return (uint16_t)(sign | 0x7c00u | (m ? 0x200u : 0));
+  int ee = (int)e - 127 + 15;
+  if (ee >= 31) return (uint16_t)(sign | 0x7c00u);
+  if (ee <= 0) {
+    if (ee < -10) return (uint16_t)sign;
+    m |= 0x800000u; int sh = 14 - ee;
+    uint32_t h = m >> sh, rem = m & ((1u << sh) - 1), half = 1u << (sh - 1);
+    if (rem > half || (rem == half && (h & 1))) h++;
+    return (uint16_t)(sign | h);
+  }
+  uint32_t h = ((uint32_t)ee << 10) | (m >> 13), rem = m & 0x1fffu;
+  if (rem > 0x1000u || (rem == 0x1000u && (h & 1))) h++;
+  return (uint16_t)(sign | h);
+}
+static float from_half(uint16_t h) {
+  uint32_t sign = (uint32_t)(h & 0x8000u) << 16, e = (h >> 10) & 0x1fu, m = h & 0x3ffu, x;
+  if (e == 0) { if (!m) x = sign; else { int k = -1; do { k++; m <<= 1; } while (!(m & 0x400u)); x = sign | ((uint32_t)(127 - 15 - k) << 23) | ((m & 0x3ffu) << 13); } }
+  else if (e == 31) x = sign | 0x7f800000u | (m << 13);
+  else x = sign | ((e - 15 + 127) << 23) | (m << 13);
+  float f; memcpy(&f, &x, 4); return f;
+}
 static void lay_store(Lay *L) {
   switch (L->k) {
     case 'f': case 'i': case 'u': L->align = 4; L->size = 4; break;
-    case 'v': L->align = L->n == 2 ? 8 : 16; L->size = L->n * 4; break;
+    case 'h': L->align = 2; L->size = 2; break;
+    case 'v': if (L->e == 'h') { L->align = L->n == 2 ? 4 : 8; L->size = L->n * 2; } else { L->align = L->n == 2 ? 8 : 16; L->size = L->n * 4; } break;
     case 'm': { int ca = L->n == 2 ? 8 : 16; L->col = roundUp(L->n * 4, ca); L->align = ca; L->size = L->col * L->n; break; }
     default: {
       int off = 0, align = 4;
@@ -302,11 +329,14 @@ static Lay *lay_of(J *j) {
   const char *k = jstr(jget(j, "k"));
   L->k = k[0] ? k[0] : 'f'; L->n = (int)jnum(jget(j, "n"), 1);
   const char *e = jstr(jget(j, "e")); L->e = e[0] ? e[0] : 'f';
+  // (f16s, f32s where the device has none)
+  if (!hasF16 && L->k == 'h') L->k = 'f';
+  if (!hasF16 && L->e == 'h') L->e = 'f';
   if (L->k == 's') {
     J *fs = jget(j, "fields");
     L->nf = fs->len; L->names = xcalloc((size_t)L->nf, sizeof(char *)); L->fl = xcalloc((size_t)L->nf, sizeof(Lay *)); L->at = xcalloc((size_t)L->nf, sizeof(int));
     for (int i = 0; i < L->nf; i++) { L->names[i] = xstrdup(jstr(jget(fs->items[i], "name"))); L->fl[i] = lay_of(jget(fs->items[i], "l")); }
-  } else if (L->k != 'f' && L->k != 'i' && L->k != 'u' && L->k != 'v' && L->k != 'm') die("a buffer layout of kind %s", k);
+  } else if (L->k != 'f' && L->k != 'h' && L->k != 'i' && L->k != 'u' && L->k != 'v' && L->k != 'm') die("a buffer layout of kind %s", k);
   lay_store(L);
   return L;
 }
@@ -326,7 +356,7 @@ static void lay_free(Lay *L) {
 static int lay_stride(Lay *L) { return roundUp(L->size, L->align); }
 // (how many numbers an element is, unpadded)
 static int lay_count(Lay *L) {
-  if (L->k == 'f' || L->k == 'i' || L->k == 'u') return 1;
+  if (L->k == 'f' || L->k == 'h' || L->k == 'i' || L->k == 'u') return 1;
   if (L->k == 'v') return L->n;
   if (L->k == 'm') return L->n * L->n;
   int c = 0; for (int i = 0; i < L->nf; i++) c += lay_count(L->fl[i]); return c;
@@ -342,10 +372,12 @@ static void lay_sig(Lay *L, SB *b) {
 static void lay_pack(Lay *L, const double *xs, int *k, uint8_t *out, int at) {
   switch (L->k) {
     case 'f': { float f = (float)xs[(*k)++]; memcpy(out + at, &f, 4); break; }
+    case 'h': { uint16_t h = to_half((float)xs[(*k)++]); memcpy(out + at, &h, 2); break; }
     case 'i': { int32_t i = (int32_t)xs[(*k)++]; memcpy(out + at, &i, 4); break; }
     case 'u': { uint32_t u = (uint32_t)(int64_t)xs[(*k)++]; memcpy(out + at, &u, 4); break; }
     case 'v': for (int c = 0; c < L->n; c++) {
-      if (L->e == 'f') { float f = (float)xs[(*k)++]; memcpy(out + at + 4 * c, &f, 4); }
+      if (L->e == 'h') { uint16_t h = to_half((float)xs[(*k)++]); memcpy(out + at + 2 * c, &h, 2); }
+      else if (L->e == 'f') { float f = (float)xs[(*k)++]; memcpy(out + at + 4 * c, &f, 4); }
       else { uint32_t u = (uint32_t)(int64_t)xs[(*k)++]; memcpy(out + at + 4 * c, &u, 4); }
     } break;
     case 'm': for (int c = 0; c < L->n; c++) for (int r = 0; r < L->n; r++) { float f = (float)xs[(*k)++]; memcpy(out + at + c * L->col + 4 * r, &f, 4); } break;
@@ -355,10 +387,12 @@ static void lay_pack(Lay *L, const double *xs, int *k, uint8_t *out, int at) {
 static void lay_unpack(Lay *L, const uint8_t *in, int at, double *xs, int *k) {
   switch (L->k) {
     case 'f': { float f; memcpy(&f, in + at, 4); xs[(*k)++] = f; break; }
+    case 'h': { uint16_t h; memcpy(&h, in + at, 2); xs[(*k)++] = from_half(h); break; }
     case 'i': { int32_t i; memcpy(&i, in + at, 4); xs[(*k)++] = i; break; }
     case 'u': { uint32_t u; memcpy(&u, in + at, 4); xs[(*k)++] = u; break; }
     case 'v': for (int c = 0; c < L->n; c++) {
-      if (L->e == 'i') { int32_t i; memcpy(&i, in + at + 4 * c, 4); xs[(*k)++] = i; }
+      if (L->e == 'h') { uint16_t h; memcpy(&h, in + at + 2 * c, 2); xs[(*k)++] = from_half(h); }
+      else if (L->e == 'i') { int32_t i; memcpy(&i, in + at + 4 * c, 4); xs[(*k)++] = i; }
       else if (L->e == 'u') { uint32_t u; memcpy(&u, in + at + 4 * c, 4); xs[(*k)++] = u; }
       else { float f; memcpy(&f, in + at + 4 * c, 4); xs[(*k)++] = f; }
     } break;
@@ -367,7 +401,7 @@ static void lay_unpack(Lay *L, const uint8_t *in, int at, double *xs, int *k) {
   }
 }
 static void lay_json(Lay *L, SB *b) {
-  if (L->k != 's') { sb_addf(b, "{\"k\":\"%c\",\"n\":%d,\"e\":\"%c\",\"fields\":[]}", L->k, L->n, L->e); return; }
+  if (L->k != 's') { sb_addf(b, "{\"k\":\"%c\",\"n\":%d,\"e\":\"%c\",\"fields\":[]}", L->k == 'h' ? 'f' : L->k, L->n, L->e == 'h' ? 'f' : L->e); return; }
   sb_add(b, "{\"k\":\"s\",\"n\":0,\"fields\":[");
   for (int i = 0; i < L->nf; i++) { if (i) sb_add(b, ","); sb_add(b, "{\"name\":"); out_str(b, L->names[i]); sb_add(b, ",\"l\":"); lay_json(L->fl[i], b); sb_add(b, "}"); }
   sb_add(b, "]}");
@@ -581,7 +615,6 @@ static WGPUAdapter adapter;
 static WGPUDevice device;
 static WGPUQueue queue;
 static WGPULimits limits;
-static int hasSubgroups, hasF16;   // (the device's optional features)
 static WGPUBindGroupLayout layout0, layout1, layout2, layoutNone;
 static WGPUBindGroup bindNone;
 static WGPUSampler sampler;   // (textures read: one, linear, clamped)
@@ -1393,7 +1426,26 @@ static Buf *keep(Scene *s, const char *name, Lay *L, uint32_t n, const void *dat
 // (subgroups: the mg_sg<op>_<type> a module calls, defined: the GPU's
 // subgroup ops in a kernel on a device with them, else a subgroup of one's;
 // the GPU's lane and size from main's built-ins)
+// (f16s: WGSL's enable f16 where the device has them, else f32s for them)
+static int is_word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+static char *with_f16(char *code) {
+  static const char *from[] = { "f16", "vec2h", "vec3h", "vec4h" }, *to[] = { "f32", "vec2f", "vec3f", "vec4f" };
+  int uses = 0;
+  for (int t = 0; t < 4; t++) for (const char *p = strstr(code, from[t]); p; p = strstr(p + 1, from[t]))
+    if ((p == code || !is_word(p[-1])) && !is_word(p[strlen(from[t])])) uses = 1;
+  if (!uses) return code;
+  SB out = { 0 };
+  if (hasF16) { sb_add(&out, "enable f16;\n"); sb_add(&out, code); free(code); return sb_take(&out); }
+  for (const char *p = code; *p; ) {
+    int done = 0;
+    if (p == code || !is_word(p[-1]))
+      for (int t = 0; t < 4 && !done; t++) { size_t n = strlen(from[t]); if (!strncmp(p, from[t], n) && !is_word(p[n])) { sb_add(&out, to[t]); p += n; done = 1; } }
+    if (!done) { sb_addn(&out, p, 1); p++; }
+  }
+  free(code); return sb_take(&out);
+}
 static char *with_subgroups(char *code, int compute) {
+  code = with_f16(code);
   if (!strstr(code, "mg_sg")) return code;
   int real = compute && hasSubgroups;
   SB defs = { 0 }; char seen[64][48]; int nseen = 0;
