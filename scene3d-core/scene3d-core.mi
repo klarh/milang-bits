@@ -490,7 +490,7 @@ _quad a w = [a, a + w, a + 1, a + 1, a + w, a + w + 1]
 kernel ins f = _kernelOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
 _kernelOf ins c = (wgsl = c.wgsl; out = _layout c.result; outTy = shader.typeName "wgsl" c.result; uniforms = _uniformsOf c \
   ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins \
-  ; outFields = _outFields c.result)
+  ; outFields = _outFields c.result; textures = _texturesOf c)
 -- (a record's fields, as separate writes them: each its buffer's)
 _outFields t = if (tag t == "TS") (map (\f -> (name = f.name; id = shader.safe f.name; member = "m" + shader.safe f.name; ty = shader.typeName "wgsl" f.ty; layout = _layout f.ty)) t.fields) []
 -- | A kernel updating its output in place: f i me b, me element i as it
@@ -594,7 +594,15 @@ _appendOf ins c = if (tag c.result /= "TS" || len c.result.fields /= 2 || not (a
   (error "scene.append: its function gives (keep; val)") (_appendWith ins c (_firstOf (filter (\f -> f.name == "keep") c.result.fields)).ty (_firstOf (filter (\f -> f.name == "val") c.result.fields)).ty)
 _appendWith ins c keep val = if (shader.typeName "wgsl" keep /= "bool") (error "scene.append: its keep is a bool") \
   (wgsl = c.wgsl; out = _layout val; outTy = shader.typeName "wgsl" val; uniforms = _uniformsOf c; outFields = [] \
-  ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins; kind = "append")
+  ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins; kind = "append"; textures = _texturesOf c)
+-- | A kernel painting a texture: f p b, p a pixel (an ivec2, from its top
+-- left), gives its colour (r g b, or r g b a); run with out the texture
+-- (rgba8, rgba16f, rgba32f, r32f or rg32f; made beforehand), each of its
+-- pixels. Kernels read textures too (sh.sample, sh.load), but not the
+-- one they paint.
+paint ins f = _paintOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.ivec 2, shader.buffers ins] f)
+_paintOf ins c = if (not (any (\t -> t == shader.typeName "wgsl" c.result) ["vec3f", "vec4f"])) (error "scene.paint: its function gives a colour: r g b, or r g b a") \
+  ((_kernelOf ins c) <- (kind = "paint"; outFields = []))
 -- | Item it drawn as many times as element at of buffer name (i32s or
 -- u32s) says, at most its instances' (GPU-sized)
 counted name at it = it <- (count = (buffer = name; at = at))
@@ -721,8 +729,8 @@ buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id =
 -- or the name of one defined (define): a kernel is sent whole with each
 -- run, its code and all, so a kernel run often (every frame) is defined
 -- once and run by name
-run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = opts.n \
-  ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default opts.n (getField opts "cap") \
+run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = default 0 (getField opts "n") \
+  ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default (default 0 (getField opts "n")) (getField opts "cap") \
   ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells")))
 -- | Kernel k kept on the GPU's side as name, for runs by name (run world
 -- id name opts); a name defined again is the new kernel

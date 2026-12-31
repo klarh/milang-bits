@@ -1148,6 +1148,11 @@ static WGPUTextureView view_level(WGPUTexture t, int level) {
 }
 // (how a texture is read: f filtered, u not (32-bit floats where the
 // device cannot filter them), d a depth texture's comparisons)
+// (a format kernels paint (paint): its WGSL name, or NULL)
+static const char *store_fmt(WGPUTextureFormat f) {
+  return f == WGPUTextureFormat_RGBA8Unorm ? "rgba8unorm" : f == WGPUTextureFormat_RGBA16Float ? "rgba16float" : f == WGPUTextureFormat_RGBA32Float ? "rgba32float"
+       : f == WGPUTextureFormat_R32Float ? "r32float" : f == WGPUTextureFormat_RG32Float ? "rg32float" : NULL;
+}
 static int is_f32(WGPUTextureFormat f) { return f == WGPUTextureFormat_RGBA32Float || f == WGPUTextureFormat_R32Float || f == WGPUTextureFormat_RG32Float; }
 static char tex_kind(Tex *t) { return t->fmt == WGPUTextureFormat_Depth32Float ? 'd' : is_f32(t->fmt) && !hasF32Filter ? 'u' : 'f'; }
 static WGPUSampler samplers[32]; static char samplerKeys[32][4]; static int nsamplers;
@@ -1181,6 +1186,7 @@ static Tex *tex_of(Scene *s, const char *name) {
     if (t->mips) while ((w >> levels) > 0 || (h >> levels) > 0) levels++;
     WGPUTextureUsage use = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
     if (t->fmt != WGPUTextureFormat_Depth32Float) use |= WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc;
+    if (store_fmt(t->fmt)) use |= WGPUTextureUsage_StorageBinding;
     t->tex = texture_mips(w, h, t->fmt, 1, use, levels);
     t->w = w; t->h = h; t->levels = levels;
   }
@@ -1738,6 +1744,11 @@ static void entry_of(SB *b, J *k, int S) {
   } else if (!strcmp(kind, "update")) {
     sb_add(b, "\n  if (i >= mg_n.x || i >= arrayLength(&mg_out)) { return; }"); touch(b, ins);
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i), mg_out[i]);\n}");
+  } else if (!strcmp(kind, "paint")) {
+    // (each pixel of the texture painted: its colour)
+    sb_add(b, "\n  let d = textureDimensions(mg_paint);\n  if (i >= d.x * d.y) { return; }"); touch(b, ins);
+    sb_addf(b, "\n  let p = vec2i(i32(i %% d.x), i32(i / d.x));\n  let c = mg_kernel(p);\n  textureStore(mg_paint, p, %s);\n}",
+            !strcmp(jstr(jget(k, "outTy")), "vec3f") ? "vec4f(c, 1.0)" : "c");
   } else if (!strcmp(kind, "append")) {
     sb_add(b, "\n  if (i >= mg_n.x) { return; }"); touch(b, ins);
     // (a subgroup's kept counted with one atomic: its first thread's)
@@ -1750,14 +1761,28 @@ static void entry_of(SB *b, J *k, int S) {
     sb_add(b, "\n  mg_out[i] = mg_kernel(i32(i));\n}");
   }
 }
-static char *kernel_wgsl(J *k) {
+// (whether a kernel's code samples texture id (mgtex_<name>), with its sampler)
+static int samples_tex(J *k, const char *id) {
+  char nm[300]; snprintf(nm, sizeof nm, "mgsamp_%s", id + 6);
+  return strstr(jstr(jget(k, "wgsl")), nm) != NULL;
+}
+// (a kernel's code: paint's texture of format store; the textures it
+// reads, of kinds (tex_kind), at 64 + 2i and their samplers after them)
+static char *kernel_wgsl(J *k, const char *store, const char *kinds) {
   SB b = { 0 };
-  J *ins = jget(k, "ins"), *un = jget(k, "uniforms");
+  J *ins = jget(k, "ins"), *un = jget(k, "uniforms"), *tx = jget(k, "textures");
   const char *kind = jstr(jget(k, "kind"));
   int S = (int)jnum(jget(k, "size"), 64);
   for (int j = 0; j < ins->len; j++)
     sb_addf(&b, "@group(0) @binding(%d) var<storage, read> mgb_%s: array<%s>;\n", j, jstr(jget(ins->items[j], "id")), jstr(jget(ins->items[j], "ty")));
-  if (!strcmp(kind, "accumulate")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<atomic<%s>>;\n", ins->len, jstr(jget(k, "outTy")));
+  for (int j = 0; j < tx->len; j++) {
+    const char *id = jstr(jget(tx->items[j], "id"));
+    sb_addf(&b, "@group(0) @binding(%d) var %s: texture_2d<f32>;\n", 64 + 2 * j, id);
+    if (samples_tex(k, id)) sb_addf(&b, "@group(0) @binding(%d) var mgsamp_%s: sampler;\n", 65 + 2 * j, id + 6);
+  }
+  (void)kinds;
+  if (!strcmp(kind, "paint")) sb_addf(&b, "@group(0) @binding(%d) var mg_paint: texture_storage_2d<%s, write>;\n", ins->len + 4, store);
+  else if (!strcmp(kind, "accumulate")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<atomic<%s>>;\n", ins->len, jstr(jget(k, "outTy")));
   else if (!strcmp(kind, "order")) sb_addf(&b, "@group(0) @binding(%d) var<storage, read_write> mg_out: array<vec2u>;\n", ins->len);
   else if (jget(k, "outs")->len) {
     J *outs = jget(k, "outs");
@@ -1946,6 +1971,21 @@ static const char *run(Scene *s, J *d) {
     if (cntBuf->layout->k != 'i' && cntBuf->layout->k != 'u') { snprintf(msg, sizeof msg, "scene.run: buffer %s (its count) holds %s, not i32s or u32s", cntName, cntBuf->sig); return msg; }
   }
   int into = !strcmp(kind, "scatter") || !strcmp(kind, "accumulate") || (upd && !outs->len);
+  // (a paint's texture, and the textures a kernel reads)
+  Tex *pt = NULL; J *tx = jget(k, "textures");
+  if (!strcmp(kind, "paint")) {
+    if (cntName[0]) return "scene.run: a paint paints each of its texture's pixels (no count)";
+    if (!(pt = tex_of(s, outName))) { snprintf(msg, sizeof msg, "scene.run: no texture %s (a paint paints a texture, made beforehand)", outName); return msg; }
+    if (!store_fmt(pt->fmt)) { snprintf(msg, sizeof msg, "scene.run: texture %s is not of a format kernels paint (rgba8, rgba16f, rgba32f, r32f, rg32f)", outName); return msg; }
+    n = (uint32_t)(pt->w * pt->h);
+  }
+  if (tx->len > 8) return "scene.run: more than 8 textures read";
+  for (int j = 0; j < tx->len; j++) {
+    const char *tn = jstr(jget(tx->items[j], "name")); Tex *x = tex_of(s, tn);
+    if (!x) { snprintf(msg, sizeof msg, "scene.run: no texture %s", tn); return msg; }
+    if (x == pt) { snprintf(msg, sizeof msg, "scene.run: texture %s is read and painted by one run: paint another", tn); return msg; }
+    if (tex_kind(x) != 'f') { snprintf(msg, sizeof msg, "scene.run: kernels read textures of colours, filtered (%s is not)", tn); return msg; }
+  }
   if (outs->len > 8) return "scene.run: more than 8 buffers written";
   uint32_t count = n;
   if (isScan) count = n + 1;
@@ -1956,7 +1996,8 @@ static const char *run(Scene *s, J *d) {
   WGPUBuffer outb; uint64_t outsz;
   WGPUBuffer outbs[8]; uint64_t outszs[8];
   Buf *res = NULL, *counts = NULL;
-  if (into) {
+  if (pt) { outb = NULL; outsz = 0; }
+  else if (into) {
     Buf *have = buf_find(s, outName);
     if (!have) { snprintf(msg, sizeof msg, "scene.run: buffer %s is made beforehand (a scatter, accumulate or update writes into it)", outName); return msg; }
     Lay *want = lay_of(jget(k, "out")); SB sg = { 0 }; lay_sig(want, &sg); lay_free(want);
@@ -1995,14 +2036,21 @@ static const char *run(Scene *s, J *d) {
     arena_free(ar);
     if (!counts) return err;
   }
-  char *code = with_subgroups(kernel_wgsl(k), 1);
+  char *code = with_subgroups(kernel_wgsl(k, pt ? store_fmt(pt->fmt) : "", ""), 1);
   int usesN = strstr(code, "var<uniform> mg_n") != NULL;
   WGPUComputePipeline pipe = pipe_of(s, code);
   WGPUBindGroupEntry e[48]; memset(e, 0, sizeof e);
   int ne = 0;
   for (int j = 0; j < ins->len; j++) e[ne++] = ent((uint32_t)j, inb[j], insz[j]);
-  if (outs->len) for (int o = 0; o < outs->len; o++) e[ne++] = ent((uint32_t)(ins->len + 4 + o), outbs[o], outszs[o]);
+  WGPUTextureView views[9]; int nviews = 0;
+  if (pt) { e[ne].binding = (uint32_t)ins->len + 4; e[ne].textureView = views[nviews++] = view_level(pt->tex, 0); ne++; }
+  else if (outs->len) for (int o = 0; o < outs->len; o++) e[ne++] = ent((uint32_t)(ins->len + 4 + o), outbs[o], outszs[o]);
   else e[ne++] = ent((uint32_t)ins->len, outb, outsz);
+  for (int j = 0; j < tx->len; j++) {
+    Tex *x = tex_of(s, jstr(jget(tx->items[j], "name")));
+    e[ne].binding = (uint32_t)(64 + 2 * j); e[ne].textureView = views[nviews++] = view_of(x->tex); ne++;
+    if (samples_tex(k, jstr(jget(tx->items[j], "id")))) { e[ne].binding = (uint32_t)(65 + 2 * j); e[ne].sampler = sampler_of(x); ne++; }
+  }
   if (un->len) {
     J *own[64]; int no = un->len < 64 ? un->len : 64;
     for (int i = 0; i < no; i++) own[i] = un->items[i];
@@ -2046,7 +2094,9 @@ static const char *run(Scene *s, J *d) {
       err = dispatch(enc, pipe_of(s, sb_take(&c)), f, 2, (n + 63) / 64);
     }
   }
+  if (!err && pt) make_mips(enc, pt);
   submit(enc);
+  for (int i = 0; i < nviews; i++) wgpuTextureViewRelease(views[i]);
   for (int i = 0; i < ntemps; i++) { wgpuBufferDestroy(temps[i]); wgpuBufferRelease(temps[i]); }
   ntemps = 0;
   return err;

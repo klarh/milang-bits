@@ -3,7 +3,8 @@
 -- 16-bit floats, keeping 2.0), an image of 2 x 2 pixels; and on screen, a
 -- pass over it all (post) reading each (sample, load, texSize); shadows
 -- (a depth texture, depthInto, sh.shadow); mipmaps (sampleLevel,
--- sampleGrad); wraps; a texture of 32-bit floats. (Needs a
+-- sampleGrad); wraps; a texture of 32-bit floats; textures painted by
+-- kernels (paint), one from another. (Needs a
 -- GPU and the renderer built: make -C scene3d-native; run from the
 -- repository's root.)
 scene = import "../scene3d-native.mi"
@@ -58,6 +59,14 @@ wrapped s =
 wraps = scene.frame cam [scene.post (\s -> wrapped s)] \
   |> scene.passes [scene.frame cam [scene.post (\s -> (color = (r = 2.5; g = 7.0; b = 0.0)))] |> scene.into "deep"]
 
+-- (painted: a texture of 8 x 8, red across and green down, blue from a
+-- buffer; another painted from it, its red turned about)
+painted p b = (r = float p.x / 7.0; g = float p.y / 7.0; b = b.k 0)
+turned p b =
+  c = sh.load "pt" p
+  (r = 1.0 - c.x; g = c.y; b = c.z; a = 1.0)
+showPainted = scene.frame cam [scene.post (\s -> sh.load "pt2" (sh.toIvec (x = s.uv.x * 8.0; y = s.uv.y * 8.0)))]
+
 app io world =
   _ = scene.open world (id = "s"; width = 200; height = 100)
   check "ready" (expect world "scene.ready").data.backend "webgpu" io
@@ -87,5 +96,15 @@ app io world =
   check "wrap: repeat" (pixel world 75 50) "255,0,0,255" io
   check "wrap: mirror" (pixel world 125 50) "0,255,0,255" io
   check "r32f: red alone, past 1" (pixel world 175 50) "127,0,127,255" io
+  _ = scene.buffer world "s" "k" sh.f32 [0.25]
+  _ = scene.texture world "s" "pt" (width = 8; height = 8; format = "rgba8")
+  _ = scene.texture world "s" "pt2" (width = 8; height = 8; format = "rgba8")
+  _ = scene.run world "s" (scene.paint [sh.field "k" sh.f32] painted) (from = (k = "k"); out = "pt")
+  _ = scene.run world "s" (scene.paint [] turned) (from = (); out = "pt2")
+  _ = scene.draw world "s" showPainted
+  check "painted, and painted from" (map (\p -> pixel world p.x p.y) [(x = 190; y = 5), (x = 10; y = 95)]) ["0,0,64,255", "255,255,64,255"] io
+  _ = scene.run world "s" (scene.kernel [] (\i b -> (sh.sample "pt" (x = 0.9375; y = 0.0625)).x + float i)) (from = (); out = "sampled"; n = 2)
+  _ = scene.read world "s" "sampled"
+  check "a kernel sampling a texture" (expect world "scene.data").data.data [1.0, 2.0] io
 
 main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

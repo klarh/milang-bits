@@ -163,19 +163,19 @@ _s = import "std/string"
 
 -- ── Types ───────────────────────────────────────────────────────
 
-Ty = {TF; TI; TU; TB; TV n; TM n; TS name tag fields; TBufs fields; TLI; TLF; TJ inner; TNone}
+Ty = {TF; TI; TU; TB; TV n e; TM n; TS name tag fields; TBufs fields; TLI; TLF; TJ inner; TNone}
 
 f32 = TF
 i32 = TI
 u32 = TU
 bool = TB
-vec n = if (n >= 2 && n <= 4) (TV n) (error "shader: a vector has 2 to 4 components")
+vec n = if (n >= 2 && n <= 4) (TV n "f") (error "shader: a vector has 2 to 4 components")
 -- | A vector of i32s (ivec n), of u32s (uvec n): made with toIvec,
 -- toUvec, or read (buffers, a function's parameters)
 ivec n = _vecE (vec n).n "i"
 uvec n = _vecE (vec n).n "u"
 -- (a vector of n: of floats (e "f"), i32s ("i") or u32s ("u"))
-_vecE n e = if (e == "f") (TV n) ((TV n) <- (e = e))
+_vecE n e = TV n e
 _elemOf t = default "f" (getField t "e")
 _elemTy t = t ->
   TV = _elemTyOf (_elemOf t)
@@ -509,7 +509,7 @@ _uniformCE id n v t = _ce t (\lang tt -> _out [] (_uniform lang id) [] [(name = 
 _valueTy n v = typeOf v ->
   "Float" = TF
   "Int" = TI
-  "Record" = if (_isVecValue v) (TV (len (fieldNames v))) (if (_isMatValue v) (TM (len (fieldNames v))) \
+  "Record" = if (_isVecValue v) (TV (len (fieldNames v)) "f") (if (_isMatValue v) (TM (len (fieldNames v))) \
     (error ("shader: " + n + ", from outside, is a record that is not a vector or matrix: uniforms are numbers, vectors and matrices")))
   _ = error ("shader: " + n + ", from outside, is a " + typeOf v + ": uniforms are numbers, vectors and matrices")
 _isMatValue v = _matNames (fieldNames v) && _p.all (\f -> _isVecOf (len (fieldNames v)) (getField v f)) (fieldNames v)
@@ -625,7 +625,7 @@ _matArith op a b ma mb = if (op == "*") (_matMul a b ma mb) \
   (if ((op == "+" || op == "-") && ma > 0 && ma == mb) (_mm op (TM ma) a b) \
    (error ("shader: " + op + " of a " + _show a.ty + " and a " + _show b.ty)))
 _matMul a b ma mb = if (ma > 0 && mb > 0) (if (ma == mb) (_mm "*" (TM ma) a b) (error "shader: matrices of different sizes")) \
-  (if (ma > 0) (if (_vecN b.ty == ma && _isFloatVec b.ty) (_mm "*" (TV ma) a b) (if (_isScalar b.ty) (_mm "*" (TM ma) a b) (error ("shader: a mat" + toString ma + " times a " + _show b.ty)))) \
+  (if (ma > 0) (if (_vecN b.ty == ma && _isFloatVec b.ty) (_mm "*" (TV ma "f") a b) (if (_isScalar b.ty) (_mm "*" (TM ma) a b) (error ("shader: a mat" + toString ma + " times a " + _show b.ty)))) \
    (if (_isScalar a.ty) (_mm "*" (TM mb) a b) (error ("shader: a " + _show a.ty + " times a matrix (a matrix times a vector is m * v)"))))
 _mm op t a b = _ce t (\lang tt -> _bin lang op a (_sideM a.ty) b (_sideM b.ty))
 _sideM t = if (_isScalar t) TF t
@@ -661,7 +661,7 @@ _access ce f = ce.ty ->
   TS = _fieldAccess ce f ce.ty
   _ = error ("shader: ." + f + " of a " + _show ce.ty)
 _column ce f n = if (_colOf f < 0 || _colOf f >= n) (error ("shader: a mat" + toString n + " has no " + f + " (its columns are c0 ..)")) \
-  (_ce (TV n) (\lang tt -> _sel (_gen ce lang ce.ty) ("[" + toString (_colOf f) + "]")))
+  (_ce (TV n "f") (\lang tt -> _sel (_gen ce lang ce.ty) ("[" + toString (_colOf f) + "]")))
 _colOf f = f ->
   "c0" = 0
   "c1" = 1
@@ -699,7 +699,7 @@ _recOf tg fs = if (tg == "" && _vecNames (map (\f -> f.name) fs) && _p.all (\f -
   (if (tg == "" && _matNames (map (\f -> f.name) fs) && _p.all (\f -> _vecN f.ce.ty == len fs) fs) (_matRec fs) \
   (if (len fs == 0) (error ("shader: the record " + tg + " has no fields: shader code has no empty records")) (_structRec tg fs)))
 _matRec fs = _ce (TM (len fs)) (\lang tt -> _callOf (typeName lang (TM (len fs))) (map (\f -> _gen f.ce lang f.ce.ty) fs))
-_vecRec fs = _ce (TV (len fs)) (\lang tt -> _callOf (typeName lang (TV (len fs))) (map (\f -> _genF lang f.ce TF) fs))
+_vecRec fs = _ce (TV (len fs) "f") (\lang tt -> _callOf (typeName lang (TV (len fs) "f")) (map (\f -> _genF lang f.ce TF) fs))
 _structRec tg fs = _structMade (_structOf tg (map (\f -> field f.name (_default f.ce.ty)) fs)) fs
 _structMade t fs = _ce t (\lang tt -> _typed t (_callOf t.name (map (\f -> _genF lang f.ce (_default f.ce.ty)) fs)))
 
@@ -808,7 +808,7 @@ _fxo o f = o <- (code = f o.code)
 -- (f lang n a of x's code made a let, v (n: its vector's size, or 0))
 _fxL v x f = _ce (_floatTy x.ty) (\lang tt -> _letIn1 lang v (_floatTy x.ty) (_genF lang x (_floatTy x.ty)) (f lang (_vecN x.ty)))
 _letIn1 lang v t o f = (_letOut lang v t o) <- (code = f v)
-_floatTy t = if (_vecN t > 0) (TV t.n) TF
+_floatTy t = if (_vecN t > 0) (TV t.n "f") TF
 _math2 v i a b = _m2 v (default "?" (_l.at ["atan2", "hypot", "fmod2", "fpow"] i)) a b
 _m2 v name a b = if (name == "?") (error "shader: a math function not known in shader code") \
   (_ce TF (\lang tt -> _f2 lang v name (_genF lang a TF) (_genF lang b TF)))
@@ -818,7 +818,7 @@ _f2 lang v name x y = _then (_letOut lang (v + "x") TF x) (_then (_letOut lang (
 -- as the CPU's)
 _f2text lang name x y = name ->
   "atan2" = _pick lang 0 ((if (lang == "glsl") "atan(" "atan2(") + x + ", " + y + ")") "0.0" ("(" + x + " == 0.0 && " + y + " == 0.0)")
-  "hypot" = "length(" + typeName lang (TV 2) + "(" + x + ", " + y + "))"
+  "hypot" = "length(" + typeName lang (TV 2 "f") + "(" + x + ", " + y + "))"
   "fmod2" = "(" + x + " - " + y + " * trunc(" + x + " / " + y + "))"
   _ = _pick lang 0 (_pick lang 0 (_pick lang 0 ("pow(" + x + ", " + y + ")") ("(pow(abs(" + x + "), " + y + ") * " + _pick lang 0 "1.0" "-1.0" ("(abs(" + y + " - 2.0 * trunc(0.5 * " + y + ")) == 1.0)") + ")") ("(" + x + " < 0.0 && " + y + " == trunc(" + y + "))")) \
     "0.0" ("(" + x + " == 0.0 && " + y + " > 0.0)")) "1.0" ("(" + y + " == 0.0)")
@@ -967,13 +967,13 @@ _gpuCall p name xs = name ->
   "inverseSqrt" = _cw xs 1 (\lang -> _fn (if (lang == "glsl") "inversesqrt" "inverseSqrt"))
   "select" = _selectCE (_truthyCE (_nth xs 0)) (_nth xs 1) (_nth xs 2)
   "dot" = _vfn "dot" xs TF
-  "cross" = if (_vw xs /= 3) (error "shader: cross of two vec3s") (_vfn "cross" xs (TV 3))
+  "cross" = if (_vw xs /= 3) (error "shader: cross of two vec3s") (_vfn "cross" xs (TV 3 "f"))
   "length" = _lenCE "length" xs
   "distance" = _lenCE "distance" xs
-  "normalize" = _vfn "normalize" xs (TV (_vw xs))
-  "reflected" = _vfn "reflect" xs (TV (_vw xs))
+  "normalize" = _vfn "normalize" xs (TV (_vw xs) "f")
+  "reflected" = _vfn "reflect" xs (TV (_vw xs) "f")
   "refract" = _refractCE xs
-  "faceForward" = _vfnL (\lang -> if (lang == "glsl") "faceforward" "faceForward") xs (TV (_vw xs))
+  "faceForward" = _vfnL (\lang -> if (lang == "glsl") "faceforward" "faceForward") xs (TV (_vw xs) "f")
   "transpose" = _matFn "transpose" (_nth xs 0) (_nth xs 0).ty
   "determinant" = _matFn "determinant" (_nth xs 0) TF
   "countOneBits" = _bitsFn p name (_nth xs 0)
@@ -1076,7 +1076,7 @@ _vfn name xs t = _vfnL (\lang -> name) xs t
 _vfnL name xs t = _ce t (\lang tt -> _textOf (_fn (name lang)) (map (\x -> _gen x lang x.ty) (_vecArgs xs)))
 -- (length, distance: of vectors or numbers, a float)
 _lenCE name xs = _ce TF (\lang tt -> _textOf (_fn name) (map (\x -> _cwArg lang (_cwTy xs 1) x) xs))
-_refractCE xs = _ce (TV (_vw [_nth xs 0, _nth xs 1])) (\lang tt -> _textOf (_fn "refract") \
+_refractCE xs = _ce (TV (_vw [_nth xs 0, _nth xs 1]) "f") (\lang tt -> _textOf (_fn "refract") \
   (concat (map (\x -> _gen x lang x.ty) (_vecArgs [_nth xs 0, _nth xs 1])) [_genF lang (_scalarArg (_nth xs 2)) TF]))
 _matFn name m t = if (_matN m.ty == 0) (error ("shader: " + name + " of a matrix, not a " + _show m.ty)) \
   (_ce t (\lang tt -> _textOf (_fn name) [_gen m lang m.ty]))
@@ -1139,7 +1139,7 @@ _packText name n v =
 _unpack p name n x = _unpackOf p name n (_uArg x)
 _uArg x = if (_same x.ty TI) (_ce TU (\lang tt -> _conv lang TU x)) \
   (if (_same x.ty TU || _same x.ty TLI) x (error ("shader: unpacking a u32, not a " + _show x.ty)))
-_unpackOf p name n x = _ce (TV n) (\lang tt -> if (lang == "wgsl" || name == "unpack2x16float") \
+_unpackOf p name n x = _ce (TV n "f") (\lang tt -> if (lang == "wgsl" || name == "unpack2x16float") \
   (_textOf (_fn (if (lang == "wgsl") name "unpackHalf2x16")) [_gen x lang TU]) \
   (_then (_letOut lang (p + "w") TU (_gen x lang TU)) (_pure (_unpackText name n (p + "w")))))
 _unpackText name n w =
