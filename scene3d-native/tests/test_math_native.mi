@@ -1,0 +1,55 @@
+-- Test the math functions shader code writes out (asinh, tanh, sinh,
+-- expm1, log1p, atanh, acosh, cbrt, pow, atan2: see shader's _m1), on the
+-- GPU, against the CPU's, where a textbook formula goes wrong: large
+-- negative asinh, tanh past 89, near 0, pow of 0 and of negative bases.
+-- (Needs a GPU and the renderer built: make -C scene3d-native; run from
+-- the repository's root.)
+scene = import "../scene3d-native.mi"
+sh = import "../../shader/shader.mi"
+m = import "std/math"
+_l = import "std/list"
+{(+); (-); (*); (/)} = scene.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+expect w kind = (w.page.recv 20.0) ->
+  Just {val} = if (val.kind == kind) val (expect w kind)
+  _ = (kind = kind; data = (backend = "none"; data = []; error = "no " + kind))
+readBack w name =
+  _ = scene.read w "s" name
+  d = expect w "scene.data"
+  if (d.data.error /= "") [d.data.error] d.data.data
+
+xs = [0.0 - 20000.0, 0.0 - 3000.0, 0.0 - 2.5, 0.0 - 0.3, 0.0 - 0.0001, 0.0, 0.000001, 0.001, 0.05, 0.5, 3.0, 100.0, 20000.0]
+names = ["asinh", "tanh", "sinh", "expm1", "log1p", "atanh", "acosh", "cbrt", "pow x 3", "pow x 2", "pow x 0", "pow 0 x", "pow |x| 0.5", "atan2 x 0", "atan2 0 x"]
+fns x =
+  a = m.abs x
+  c = m.max (0.0 - 50.0) (m.min x 50.0)
+  (v0 = m.asinh x; v1 = m.tanh x; v2 = m.sinh c; v3 = m.expm1 c; v4 = m.log1p a; v5 = m.atanh (0.9 * x / (1.0 + a)) \
+  ; v6 = m.acosh (1.25 + a); v7 = m.cbrt x; v8 = m.pow x 3.0; v9 = m.pow x 2.0; v10 = m.pow x 0.0; v11 = m.pow 0.0 (a + 0.5) \
+  ; v12 = m.pow a 0.5; v13 = m.atan2 x 0.0; v14 = m.atan2 0.0 x)
+vals r = [r.v0, r.v1, r.v2, r.v3, r.v4, r.v5, r.v6, r.v7, r.v8, r.v9, r.v10, r.v11, r.v12, r.v13, r.v14]
+at i b = fns (b.xs i)
+
+-- (f32 against f64: relatively within 3e-6, or both tiny; atanh's and
+-- acosh's arguments kept from 1, where an f32 argument's rounding alone
+-- is more)
+near g c = (g - c) * (g - c) <= 9.0e-12 * c * c || (g * g < 1.0e-60 && c * c < 1.0e-60)
+bad gs = _l.flatMap (\k -> _badAt k (vals (default (fns 0.0) (_l.at gs k)))) (range 0 (len xs))
+_badAt k gv =
+  cv = vals (fns (default 0.0 (_l.at xs k)))
+  map (\j -> default "?" (_l.at names j) + " of " + toString (default 0.0 (_l.at xs k)) + ": " + toString (default 0.0 (_l.at gv j)) + " not " + toString (default 0.0 (_l.at cv j))) \
+    (filter (\j -> not (near (default 0.0 (_l.at gv j)) (default 0.0 (_l.at cv j)))) (range 0 (len cv)))
+
+app io world =
+  _ = scene.open world (id = "s"; width = 16; height = 16)
+  check "ready" (expect world "scene.ready").data.backend "webgpu" io
+  _ = scene.buffer world "s" "xs" sh.f32 xs
+  _ = scene.run world "s" (scene.kernel [sh.field "xs" sh.f32] at) (from = (xs = "xs"); out = "out"; n = len xs)
+  check "safe math, as the CPU's" (bad (readBack world "out")) [] io
+
+main world = app world (scene.worldWith world (renderer = "scene3d-native/milang-scene3d"; offscreen = True))

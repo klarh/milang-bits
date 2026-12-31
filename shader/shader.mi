@@ -697,8 +697,8 @@ _afterUnderscore n i = if (i >= len n) n (if (byteAt n i == Just 95) (slice n (i
 
 _builtin c n args = n ->
   "_truthy" = _truthyCE (_arg c args 0)
-  "_fmath1" = _math1 (_nth args 0).val (_arg c args 1)
-  "_fmath2" = _math2 (_nth args 0).val (_arg c args 1) (_arg c args 2)
+  "_fmath1" = _math1 ("v" + c.p + "m") (_nth args 0).val (_arg c args 1)
+  "_fmath2" = _math2 ("v" + c.p + "m") (_nth args 0).val (_arg c args 1) (_arg c args 2)
   "_opOr" = _opOr c args
   "float" = _floatCE (_arg c args 0)
   "toFloat" = _floatCE (_arg c args 0)
@@ -722,27 +722,61 @@ _truthyCE ce = if (_same ce.ty TB) ce (if (_isScalar ce.ty) \
   (error ("shader: a " + _show ce.ty + " where a condition is needed")))
 
 _math1Names = ["sqrt", "exp", "log", "log10", "log2", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt", "expm1", "log1p", "trunc", "asinh", "acosh", "atanh"]
-_math1 i x = _m1 (default "?" (_l.at _math1Names i)) x
-_m1 name x = name ->
+-- (the functions WGSL defines loosely, or that a GPU computes by their
+-- textbook formulas (Metal's fast math): each written out here, as the
+-- CPU's: asinh without cancelling (log (x + sqrt (x^2 + 1)) is log 0
+-- below about -2000), tanh not NaN past 89, sinh, expm1, log1p and atanh
+-- by series near 0, cbrt, pow and atan2 of 0 as the CPU's, pow of a
+-- negative base to an integer power; their argument a let, v)
+_math1 v i x = _m1 v (default "?" (_l.at _math1Names i)) x
+_m1 v name x = name ->
   "log10" = _fxWith x (\a -> "(log(" + a + ") * 0.4342944819032518)")
-  "cbrt" = _fxWith x (\a -> "(sign(" + a + ") * pow(abs(" + a + "), 1.0 / 3.0))")
-  "expm1" = _fxWith x (\a -> "(exp(" + a + ") - 1.0)")
-  "log1p" = _fxWith x (\a -> "log(1.0 + " + a + ")")
+  "cbrt" = _fxL v x (\l n a -> _pick l n ("(sign(" + a + ") * pow(abs(" + a + "), " + _k l n "0.3333333333" + "))") (_k l n "0.0") (_eq l n a (_k l n "0.0")))
+  "expm1" = _fxL v x (\l n a -> _pick l n ("(exp(" + a + ") - 1.0)") ("(" + a + " * (1.0 + " + a + " * (0.5 + " + a + " * (0.16666667 + " + a + " * 0.041666667))))") (_lt l n ("abs(" + a + ")") (_k l n "0.01")))
+  "log1p" = _fxL v x (\l n a -> _pick l n ("log(1.0 + " + a + ")") ("(" + a + " * (1.0 - " + a + " * (0.5 - " + a + " * (0.33333333 - " + a + " * 0.25))))") (_lt l n ("abs(" + a + ")") (_k l n "0.01")))
+  "sinh" = _fxL v x (\l n a -> _pick l n ("(0.5 * (exp(" + a + ") - exp(-" + a + ")))") ("(" + a + " * (1.0 + " + a + " * " + a + " * (0.16666667 + " + a + " * " + a + " * 0.0083333333)))") (_lt l n ("abs(" + a + ")") (_k l n "0.1")))
+  "tanh" = _fxL v x (\l n a -> _tanhText l n a)
+  "asinh" = _fxL v x (\l n a -> _asinhText l n a)
+  "acosh" = _fxL v x (\l n a -> "log(" + a + " + sqrt((" + a + " - 1.0) * (" + a + " + 1.0)))")
+  "atanh" = _fxL v x (\l n a -> _pick l n ("(0.5 * log((1.0 + " + a + ") / (1.0 - " + a + ")))") ("(" + a + " * (1.0 + " + a + " * " + a + " * (0.33333333 + " + a + " * " + a + " * (0.2 + " + a + " * " + a + " * 0.14285714))))") (_lt l n ("abs(" + a + ")") (_k l n "0.01")))
   "?" = error "shader: a math function not known in shader code"
   _ = _fx name x
+_asinhText l n a =
+  ax = "abs(" + a + ")"
+  big = "(log(" + ax + ") + 0.6931471806)"
+  mid = "log(" + ax + " + sqrt(" + ax + " * " + ax + " + 1.0))"
+  small = "(" + ax + " * (1.0 - " + ax + " * " + ax + " * (0.16666667 - " + ax + " * " + ax + " * (0.075 - " + ax + " * " + ax + " * 0.044642857))))"
+  "(sign(" + a + ") * " + _pick l n (_pick l n mid big (_lt l n (_k l n "1.0e18") ax)) small (_lt l n ax (_k l n "0.125")) + ")"
+_tanhText l n a =
+  c = "clamp(" + a + ", " + _k l n "-20.0" + ", " + _k l n "20.0" + ")"
+  e = "exp(2.0 * " + c + ")"
+  _pick l n ("((" + e + " - 1.0) / (" + e + " + 1.0))") ("(" + a + " * (1.0 - " + a + " * " + a + " * 0.33333333))") (_lt l n ("abs(" + a + ")") (_k l n "0.01"))
+-- (text of: a constant c as a number, or a vector of n of it; a < b, a ==
+-- b, of each; f, or t where c is (select: each component by c's))
+_k l n c = if (n == 0) c ((if (l == "glsl") "vec" "vec") + toString n + (if (l == "glsl") "" "f") + "(" + c + ")")
+_lt l n a b = if (n > 0 && l == "glsl") ("lessThan(" + a + ", " + b + ")") ("(" + a + " < " + b + ")")
+_eq l n a b = if (n > 0 && l == "glsl") ("equal(" + a + ", " + b + ")") ("(" + a + " == " + b + ")")
+_pick l n f t c = if (l == "glsl") (if (n == 0) ("(" + c + " ? " + t + " : " + f + ")") ("mix(" + f + ", " + t + ", " + c + ")")) ("select(" + f + ", " + t + ", " + c + ")")
 _fx name x = _fxWith x (\a -> name + "(" + a + ")")
 _fxWith x f = _ce (_floatTy x.ty) (\lang tt -> _fxo (_genF lang x (_floatTy x.ty)) f)
 _fxo o f = o <- (code = f o.code)
+-- (f lang n a of x's code made a let, v (n: its vector's size, or 0))
+_fxL v x f = _ce (_floatTy x.ty) (\lang tt -> _letIn1 lang v (_floatTy x.ty) (_genF lang x (_floatTy x.ty)) (f lang (_vecN x.ty)))
+_letIn1 lang v t o f = (_letOut lang v t o) <- (code = f v)
 _floatTy t = if (_vecN t > 0) (TV t.n) TF
-_math2 i a b = _m2 (default "?" (_l.at ["atan2", "hypot", "fmod2", "fpow"] i)) a b
-_m2 name a b = if (name == "?") (error "shader: a math function not known in shader code") \
-  (_ce TF (\lang tt -> _f2 lang name (_genF lang a TF) (_genF lang b TF)))
-_f2 lang name x y = _then x (_then y (_pure (_f2text lang name x.code y.code)))
+_math2 v i a b = _m2 v (default "?" (_l.at ["atan2", "hypot", "fmod2", "fpow"] i)) a b
+_m2 v name a b = if (name == "?") (error "shader: a math function not known in shader code") \
+  (_ce TF (\lang tt -> _f2 lang v name (_genF lang a TF) (_genF lang b TF)))
+_f2 lang v name x y = _then (_letOut lang (v + "x") TF x) (_then (_letOut lang (v + "y") TF y) (_pure (_f2text lang name (v + "x") (v + "y"))))
+-- (atan2 0 0 is 0; pow: 1 to the 0th, 0 of 0 to a positive power, of a
+-- negative base to an integer power that of |x|, negated for an odd one;
+-- as the CPU's)
 _f2text lang name x y = name ->
-  "atan2" = (if (lang == "glsl") "atan(" "atan2(") + x + ", " + y + ")"
+  "atan2" = _pick lang 0 ((if (lang == "glsl") "atan(" "atan2(") + x + ", " + y + ")") "0.0" ("(" + x + " == 0.0 && " + y + " == 0.0)")
   "hypot" = "length(" + typeName lang (TV 2) + "(" + x + ", " + y + "))"
   "fmod2" = "(" + x + " - " + y + " * trunc(" + x + " / " + y + "))"
-  _ = "pow(" + x + ", " + y + ")"
+  _ = _pick lang 0 (_pick lang 0 (_pick lang 0 ("pow(" + x + ", " + y + ")") ("(pow(abs(" + x + "), " + y + ") * " + _pick lang 0 "1.0" "-1.0" ("(abs(" + y + " - 2.0 * trunc(0.5 * " + y + ")) == 1.0)") + ")") ("(" + x + " < 0.0 && " + y + " == trunc(" + y + "))")) \
+    "0.0" ("(" + x + " == 0.0 && " + y + " > 0.0)")) "1.0" ("(" + y + " == 0.0)")
 _floatCE x = _ce (_floatTy x.ty) (\lang tt -> _genF lang x (_floatTy x.ty))
 _absCE x = _ce x.ty (\lang tt -> _callOf "abs" [_gen x lang tt])
 -- (toInt x: Just an integer, always (a float toward zero), as TJ, which
