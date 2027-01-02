@@ -135,10 +135,8 @@ foldRight fn acc dq = fold fn (fold fn acc dq.b) (oqRev dq.f)
 dqMap :? "The deque of `fn` applied to each element, in the same order."
 dqMap fn dq = oqMk (map fn dq.f) (map fn dq.b) dq.fs dq.bs
 
-dqFilter :? "The deque of the elements for which `pred` is true, in the same order."
-dqFilter pred dq = oqMk filtF filtB (len filtF) (len filtB)
-  filtF = filter pred dq.f
-  filtB = filter pred dq.b
+dqFilter :? "The deque of the elements for which `pred` is true, in the same order (split in half between the two sides again, as `fromList` does)."
+dqFilter pred dq = fromList (filter pred (toList dq))
 
 contains :? "1 when some element equals `x` (by `==`), otherwise 0. O(n)."
 contains dq x = fold (\acc e -> if (acc == 1) 1 (if (e == x) 1 0)) 0 (toList dq)
