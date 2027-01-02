@@ -1,16 +1,28 @@
--- function: small combinators
---
---   fn = import "function/function.mi"
---   fn.on (\a b -> a - b) len "ab" "cde"    -- -1: compare by length
---   fn.uncurry (\a b -> a * b) (3, 4)       -- 12
+module :? """
+  Small combinators: functions that make, reorder or adapt functions.
 
+      fn = import "function/function.mi"
+      fn.on (\a b -> a - b) len "ab" "cde"    -- -1: compare by length
+      fn.uncurry (\a b -> a * b) (3, 4)       -- 12
+  """
+
+id :? "Its argument, unchanged."
 id x = x
+
+const :? "A function of two arguments giving the first: `const x` ignores what it is given."
 const x y = x
+
+flip :? "`f` with its first two arguments swapped: `flip f a b` is `f b a`."
 flip f a b = f b a
 
--- Apply a binary function to the results of g on each argument
+on :? (
+  summary = "Apply `f` to the results of `g` on each argument: `on f g a b` is `f (g a) (g b)`."
+  params = (f = "A function of two arguments."; g = "Applied to `a` and to `b` first."; a = "The first argument."; b = "The second argument.")
+)
 on f g a b = f (g a) (g b)
 
--- A function of a pair (tuple) as a two-argument function, and back
+curry :? "A function of a pair as a function of two arguments: `curry f a b` is `f (a, b)`. The inverse of `uncurry`."
 curry f a b = f (a, b)
+
+uncurry :? "A function of two arguments as a function of a pair: `uncurry f (a, b)` is `f a b`. The inverse of `curry`."
 uncurry f pair = f pair._0 pair._1

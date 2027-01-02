@@ -1,0 +1,301 @@
+module :? """
+  A static documentation site for milang modules, from the data
+  `milang doc --json` writes: a page for each module, an index of them
+  all, and a search over every name, docstring and comment.
+
+  Pages show official docstrings only: a module's `module :? ...` and each
+  public name's `:?`. Comments are searched, not shown: a comment found
+  links to its line in the source. Inline code in a docstring naming
+  something links to it, as the module that docstring is in sees it: a
+  name of its own (`site`), one of a module it imports (`json.parse`), the
+  import itself (`json`), or a phrase starting with one (`site opts data`).
+
+      docs = import "docsite/docsite.mi"
+      main world = docs.build world (
+        input = "docs.json"; output = "_site"; title = "milang-bits"
+        source = "https://github.com/klarh/milang-bits/blob/v0.12.0")
+  """
+json = import "../json/json.mi"
+md = import "../markdown/markdown.mi"
+_l = import "std/list"
+
+build :? (
+  summary = "Write the site: read the modules' data, then write each page, the stylesheet, the script and the search index."
+  params = (
+    world = "The program's world: reads with `world.fs.read`, writes with `world.fs.write`, reports with `world.io`."
+    opts = "`input` (the file `milang doc --json` wrote), `output` (the site's directory), `title`, and `source` (where a file's lines are read: a URL the path and #L<line> are added to; empty for none)."
+  )
+  returns = "0 once every file is written; a failure is reported and the program stops."
+)
+build world opts =
+  text = world.fs.read.file opts.input
+  data = text ->
+    Ok {value = t} = t
+    Err {msg = e} = error ("docsite: cannot read " + opts.input + ": " + e)
+  files = site opts data
+  written = map (\f -> _write world opts.output f) files
+  world.io.println ("docsite: " + toString (len written) + " files in " + opts.output)
+  0
+
+site :? (
+  summary = "The site's files for the modules' data: a list of records of `path` (relative to the site's root) and `text`."
+  params = (
+    opts = "`title` and `source`, as `build` takes them."
+    data = "The text `milang doc --json` wrote."
+  )
+)
+site opts data =
+  mods = modules data
+  pages = map (\m -> (path = pageOf m.path; text = modulePage opts mods m)) mods
+  concat [(path = "index.html"; text = indexPage opts mods), \
+    (path = "style.css"; text = style), (path = "search.js"; text = script), \
+    (path = "search-index.js"; text = searchIndex opts mods)] pages
+
+modules :? "The modules in the text `milang doc --json` wrote, as records: `path`, `name`, `doc` (a docstring, as JSON, or `json.JNull`), `bindings`, `imports` and `comments`, sorted by path."
+modules data =
+  v = (json.parse data) ->
+    Ok {value = x} = x
+    Err {msg = e} = error ("docsite: the data is not JSON: " + e)
+  ms = map _module (json.asList (_field "modules" v))
+  _l.sortBy (\a b -> if (a.path < b.path) (0 - 1) (if (a.path > b.path) 1 0)) ms
+
+pageOf :? "The page of the module at a path: its path with `.html` for `.mi`."
+pageOf path = (if (_endsWith path ".mi") (slice path 0 (len path - 3)) path) + ".html"
+
+-- ── Reading the data ────────────────────────────────────────────
+
+_field k v = default json.JNull (json.get k v)
+_str k v = json.asStr "" (_field k v)
+_module v = (
+  path = _str "path" v
+  name = _str "name" v
+  doc = _field "doc" v
+  bindings = map (\b -> (name = _str "name" b; head = _str "head" b; type = _str "type" b; traits = _str "traits" b; \
+    doc = _field "doc" b; line = json.asNum 0 (_field "line" b))) (json.asList (_field "bindings" v))
+  imports = map (\i -> (alias = _str "alias" i; path = _str "path" i; field = _str "field" i)) (json.asList (_field "imports" v))
+  comments = map (\c -> (line = json.asNum 0 (_field "line" c); text = _str "text" c)) (json.asList (_field "comments" v))
+)
+
+-- ── Pages ───────────────────────────────────────────────────────
+
+-- (a page: its root (the relative path up to the site's root), title and body)
+_page opts root title body = join "" [
+  "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">",
+  "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+  "<title>", md.escapeHtml title, " · ", md.escapeHtml opts.title, "</title>",
+  "<link rel=\"stylesheet\" href=\"", root, "style.css\"></head>\n",
+  "<body data-root=\"", root, "\"><header><a class=\"home\" href=\"", root, "index.html\">", md.escapeHtml opts.title, "</a>",
+  "<input id=\"search\" type=\"search\" placeholder=\"Search names, docs and comments\" autocomplete=\"off\">",
+  "<ol id=\"results\"></ol></header>\n<main>", body, "</main>\n",
+  "<script src=\"", root, "search-index.js\"></script><script src=\"", root, "search.js\"></script></body></html>\n"]
+
+indexPage :? "The index: every module, by path, with the first paragraph of its docstring."
+indexPage opts mods =
+  row m = join "" ["<li><a href=\"", pageOf m.path, "\"><code>", md.escapeHtml (_dirOf m.path), "</code></a> ",
+    _summary (_linker mods m "") m.doc, "</li>\n"]
+  _page opts "" "Modules" (join "" ["<h1>", md.escapeHtml opts.title, "</h1>\n<ul class=\"modules\">\n", join "" (map row mods), "</ul>\n"])
+
+modulePage :? "A module's page: its docstring, the documented modules it imports, then each public name with its head, annotations and docstring."
+modulePage opts mods m =
+  root = join "" (map (\_ -> "../") (_l.drop 1 (split m.path "/")))
+  link = _linker mods m root
+  src line = if (opts.source == "") "" \
+    (join "" [" <a class=\"src\" href=\"", opts.source, "/", m.path, "#L", toString line, "\">source</a>"])
+  entry b = join "" ["<section class=\"name\" id=\"", md.escapeHtml b.name, "\"><h3><a href=\"#", md.escapeHtml b.name, "\"><code>",
+    md.escapeHtml b.head, "</code></a>", src b.line, "</h3>",
+    (if (b.type == "") "" ("<div class=\"ann\"><code>:: " + md.escapeHtml b.type + "</code></div>")),
+    (if (b.traits == "") "" ("<div class=\"ann\"><code>:~ " + md.escapeHtml b.traits + "</code></div>")),
+    _docHtml link b.doc, "</section>\n"]
+  -- (the modules it imports that are documented: its parts, or what it builds on)
+  uses = filter (\i -> i.field == "" && _find mods i.path /= Nothing) m.imports
+  usesHtml = if (len uses == 0) "" (join "" ["<p class=\"uses\">Imports: ", \
+    join ", " (map (\i -> join "" ["<a href=\"", root, pageOf i.path, "\"><code>", md.escapeHtml i.alias, "</code></a>"]) uses), "</p>\n"])
+  body = join "" ["<h1><code>", md.escapeHtml (_dirOf m.path), "</code>", src 1, "</h1>\n",
+    _docHtml link m.doc, usesHtml, join "" (map entry m.bindings)]
+  _page opts root (_dirOf m.path) body
+
+-- (what a module is named by: its directory, when it is the package's own
+-- module (kernels/lazy for kernels/lazy/lazy.mi), else its path)
+_dirOf path =
+  parts = split (slice path 0 (len path - 3)) "/"
+  n = len parts
+  if (n >= 2 && default "" (_l.at parts (n - 1)) == default "" (_l.at parts (n - 2))) (join "/" (_l.take (n - 1) parts)) \
+    (slice path 0 (len path - 3))
+
+-- ── Docstrings ──────────────────────────────────────────────────
+
+-- (a docstring as HTML: a string, or a record of summary, params, returns
+-- and any other fields, in the order written, each Markdown)
+_docHtml link d = d ->
+  JStr = "<div class=\"doc\">" + link (md.toHtmlSafe d.s) + "</div>\n"
+  JObj =
+    fs = _fields d
+    summary = _mdOf link (_get "summary" d)
+    params = _fields (_get "params" d)
+    paramsHtml = if (len params == 0) "" (join "" ["<dl class=\"params\">", \
+      join "" (map (\p -> join "" ["<dt><code>", md.escapeHtml p.key, "</code></dt><dd>", _mdOf link p.val, "</dd>"]) params), "</dl>"])
+    ret = _get "returns" d
+    retHtml = if (ret == json.JNull) "" ("<div class=\"returns\"><span>Returns</span> " + _mdOf link ret + "</div>")
+    others = filter (\f -> not (_l.contains ["summary", "params", "returns"] f.key)) fs
+    othersHtml = join "" (map (\f -> join "" ["<div class=\"field\"><span>", md.escapeHtml f.key, "</span> ", _mdOf link f.val, "</div>"]) others)
+    join "" ["<div class=\"doc\">", summary, paramsHtml, retHtml, othersHtml, "</div>\n"]
+  _ = ""
+_mdOf link v = v ->
+  JStr = link (md.toHtmlSafe v.s)
+  JNull = ""
+  _ = "<code>" + md.escapeHtml (json.stringify v) + "</code>"
+
+-- (a docstring record's fields, in order: key and val; none for another value)
+_fields d = map (\p -> (key = json.asStr "" (_field0 p); val = default json.JNull (json.at 1 p))) (json.asList (_field "record" d))
+_field0 p = default json.JNull (json.at 0 p)
+_get k d = _firstJust (map (\f -> if (f.key == k) (Just f.val) Nothing) (_fields d)) |> default json.JNull
+
+-- (the first paragraph of a docstring, inline: for the index)
+_summary link d =
+  s = d ->
+    JStr = d.s
+    JObj = json.asStr "" (_get "summary" d)
+    _ = ""
+  if (s == "") "" (link (md.inline (default "" (_l.at (split (trim s) "\n\n") 0))))
+
+-- ── Links ───────────────────────────────────────────────────────
+
+-- (HTML with each <code>…</code> naming something, as module m sees it,
+-- made a link to it; root: the way from m's page to the site's root)
+_linker mods m root html =
+  parts = split html "<code>"
+  linkOne part =
+    ends = split part "</code>"
+    if (len ends < 2) ("<code>" + part) (_linked mods m root (default "" (head ends)) + join "</code>" (_l.drop 1 ends))
+  default "" (head parts) + join "" (map linkOne (_l.drop 1 parts))
+_linked mods m root code =
+  target = _resolve mods m (default "" (head (split code " ")))
+  target ->
+    Just {val = url} = join "" ["<a href=\"", root, url, "\"><code>", code, "</code></a>"]
+    Nothing = "<code>" + code + "</code>"
+
+_resolve :? "Where a word names something, as module m sees it: a URL from the site's root, or Nothing."
+_resolve mods m word =
+  dot = split word "."
+  own n = _l.contains (map (\b -> b.name) m.bindings) n
+  here = pageOf m.path
+  -- (an import of m: its documented module, by alias)
+  imported a = _firstJust (map (\i -> if (i.alias == a && i.field == "") (_find mods i.path) Nothing) m.imports)
+  picked a = _firstJust (map (\i -> if (i.alias == a && i.field /= "") (_find mods i.path) Nothing) m.imports)
+  if (len dot == 2) ((imported (default "" (head dot)))->
+      Just {val = t} = if (_l.contains (map (\b -> b.name) t.bindings) (default "" (_l.at dot 1))) (Just (pageOf t.path + "#" + default "" (_l.at dot 1))) (Just (pageOf t.path))
+      Nothing = Nothing) \
+    (if (len dot == 1 && own word) (Just (here + "#" + word)) \
+    (if (len dot == 1) ((imported word) ->
+        Just {val = t} = Just (pageOf t.path)
+        Nothing = (picked word) ->
+          Just {val = t} = Just (pageOf t.path + "#" + word)
+          -- (a module by its path: kernels/lazy)
+          Nothing = if (indexOf word "/" < 0) Nothing \
+            (_firstJust (map (\t -> if (_dirOf t.path == word) (Just (pageOf t.path)) Nothing) mods))) Nothing))
+
+_find mods path = _firstJust (map (\t -> if (t.path == path) (Just t) Nothing) mods)
+_firstJust xs = fold (\acc x -> if (acc == Nothing) x acc) Nothing xs
+_endsWith s suffix = len s >= len suffix && slice s (len s - len suffix) (len s) == suffix
+
+-- ── Search ──────────────────────────────────────────────────────
+
+searchIndex :? "The search index, as a script: every module, each public name with its docstring's text, and every comment, with the URL each opens."
+searchIndex opts mods =
+  q s = json.quote s
+  entry kind mpath name text url = join "" ["[", q kind, ",", q (_dirOf mpath), ",", q name, ",", q text, ",", q url, "]"]
+  modEntry m = entry "module" m.path "" (_plain m.doc) (pageOf m.path)
+  nameEntry m b = entry "name" m.path b.name (b.head + " " + _plain b.doc) (pageOf m.path + "#" + b.name)
+  commentUrl m c = if (opts.source == "") (pageOf m.path) (join "" [opts.source, "/", m.path, "#L", toString c.line])
+  commentEntry m c = entry "comment" m.path "" c.text (commentUrl m c)
+  es = _l.flatMap (\m -> concat (concat [modEntry m] (map (nameEntry m) m.bindings)) (map (commentEntry m) m.comments)) mods
+  "window.DOCS_INDEX = [\n" + join ",\n" es + "\n];\n"
+
+-- (a docstring's text, for searching)
+_plain d = d ->
+  JStr = d.s
+  JObj = join " " (map (\f -> _plain f.val) (_fields d))
+  _ = ""
+
+_write world dir f =
+  path = dir + "/" + f.path
+  parts = split path "/"
+  made = world.fs.write.mkdir (join "/" (_l.take (len parts - 1) parts))
+  (world.fs.write.file path f.text) ->
+    Ok = f.path
+    Err {msg = e} = error ("docsite: cannot write " + path + ": " + e)
+
+-- ── The stylesheet and the script ───────────────────────────────
+
+style = """
+  :root { --fg: #1d2127; --bg: #fdfdfc; --muted: #667; --line: #e3e3df; --link: #1a5fb4; --code: #f2f2ee; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6e6e3; --bg: #17191c; --muted: #999; --line: #30333a; --link: #8ab4f8; --code: #23262b; } }
+  body { margin: 0; color: var(--fg); background: var(--bg); font: 16px/1.55 system-ui, sans-serif; }
+  header { position: sticky; top: 0; display: flex; gap: 1rem; align-items: center; padding: .6rem 1.5rem;
+    background: var(--bg); border-bottom: 1px solid var(--line); z-index: 1; }
+  header .home { font-weight: 600; color: var(--fg); text-decoration: none; }
+  #search { flex: 1; max-width: 30rem; padding: .35rem .6rem; font: inherit; color: var(--fg); background: var(--code);
+    border: 1px solid var(--line); border-radius: 6px; }
+  #results { position: absolute; top: 100%; left: 1.5rem; right: 1.5rem; max-width: 46rem; max-height: 70vh; overflow: auto;
+    margin: 0; padding: 0; list-style: none; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  #results:empty { display: none; }
+  #results li a { display: block; padding: .4rem .7rem; color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
+  #results li a:hover, #results li a:focus { background: var(--code); }
+  #results .kind { font-size: .75rem; color: var(--muted); margin-right: .5rem; text-transform: uppercase; }
+  #results .text { display: block; font-size: .85rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  main { max-width: 52rem; margin: 0 auto; padding: 1rem 1.5rem 4rem; }
+  a { color: var(--link); }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+  code { background: var(--code); padding: .05em .3em; border-radius: 4px; }
+  pre { background: var(--code); padding: .8rem 1rem; border-radius: 6px; overflow: auto; }
+  pre code { padding: 0; background: none; }
+  h1 code { font-size: 1em; background: none; padding: 0; }
+  .name { border-top: 1px solid var(--line); padding-top: .3rem; margin-top: 1.5rem; }
+  .name h3 { margin: .4rem 0; } .name h3 a { color: var(--fg); text-decoration: none; }
+  .name h3 code { background: none; padding: 0; font-size: 1em; }
+  .src { font-size: .75rem; font-weight: normal; margin-left: .6rem; }
+  .ann { color: var(--muted); } .ann code { background: none; padding: 0; }
+  .params { display: grid; grid-template-columns: max-content 1fr; gap: .2rem 1rem; }
+  .params dd { margin: 0; } .params dd p { margin: 0; }
+  .returns span, .field span { font-weight: 600; margin-right: .4rem; }
+  .returns p, .field p { display: inline; }
+  .uses { color: var(--muted); }
+  .modules { list-style: none; padding: 0; } .modules li { padding: .35rem 0; border-bottom: 1px solid var(--line); }
+  """
+
+script = """
+  // Search over window.DOCS_INDEX: [kind, module, name, text, url] entries.
+  // Names first, then modules, then docs and comments; each word of the
+  // query must appear in the entry.
+  (function () {
+    var input = document.getElementById("search"), list = document.getElementById("results");
+    var root = document.body.getAttribute("data-root") || "";
+    var rank = {name: 0, module: 1, comment: 2};
+    function esc(s) { return s.replace(/[&<>"]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
+    function search(q) {
+      var words = q.toLowerCase().split(/\s+/).filter(Boolean), hits = [];
+      if (!words.length) return hits;
+      (window.DOCS_INDEX || []).forEach(function (e) {
+        var hay = (e[1] + " " + e[2] + " " + e[3]).toLowerCase();
+        if (!words.every(function (w) { return hay.indexOf(w) >= 0; })) return;
+        var exact = e[2].toLowerCase() === words[0] ? -1 : 0;
+        hits.push([rank[e[0]] + exact, e]);
+      });
+      hits.sort(function (a, b) { return a[0] - b[0]; });
+      return hits.slice(0, 60).map(function (h) { return h[1]; });
+    }
+    input.addEventListener("input", function () {
+      list.innerHTML = search(input.value).map(function (e) {
+        var url = /^[a-z]+:/.test(e[4]) ? e[4] : root + e[4];
+        var title = e[2] ? e[1] + "." + e[2] : e[1];
+        return '<li><a href="' + esc(url) + '"><span class="kind">' + e[0] + "</span><code>" + esc(title) +
+          '</code><span class="text">' + esc(e[3]) + "</span></a></li>";
+      }).join("");
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { input.value = ""; list.innerHTML = ""; }
+      if (ev.key === "Enter") { var a = list.querySelector("a"); if (a) location.href = a.href; }
+    });
+  })();
+  """

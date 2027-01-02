@@ -1,14 +1,19 @@
--- kernels: milang functions as compiled kernels, run over a range of
--- indices without boxed values, and arrays fused into them. Its modules,
--- each importable on its own (github:klarh/milang-bits/kernels/cpu@...):
---
---   cpu   kernels, reductions and scans in C++ (backends serial and
---         OpenMP), imported with the program through import'
---   lazy  arrays described, not computed (map, zipWith, stencil, scan,
---         fold, ...), each pipeline fused into one kernel
---
---   k = import "kernels/kernels.mi"
---   x = k.lazy.input "x" sh.f32
---   ks = k.lazy.bundle "sim" (y = k.lazy.map (\v -> v * 2.0) x)
+module :? """
+  Milang functions as compiled kernels, run over a range of indices
+  without boxed values, and arrays fused into them. Each module can be
+  imported on its own (`github:klarh/milang-bits/kernels/cpu@...`), or
+  both through this one.
+
+  - `cpu` (`kernels/cpu`): kernels, reductions and scans in C++, on the
+    serial and OpenMP backends, imported with the program through
+    `import'`.
+  - `lazy` (`kernels/lazy`): arrays described, not computed (`lazy.map`,
+    `lazy.zipWith`, `lazy.stencil`, `lazy.scan`, `lazy.fold`, ...), each
+    pipeline fused into one kernel.
+
+      k = import "kernels/kernels.mi"
+      x = k.lazy.input "x" sh.f32
+      ks = k.lazy.bundle "sim" (y = k.lazy.map (\v -> v * 2.0) x)
+  """
 cpu = import "cpu/cpu.mi"
 lazy = import "lazy/lazy.mi"

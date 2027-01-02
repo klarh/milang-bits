@@ -1,0 +1,49 @@
+# The documentation site (docsite), on GitHub Pages: built for each
+# version tag from that tag's files, with the newest milang release.
+name: Documentation site
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch milang (the newest release, checked against its SHA256SUMS)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/milang"
+          cd "$RUNNER_TEMP/milang"
+          gh release download --repo klarh/milang --pattern milang-linux-x86_64 --pattern SHA256SUMS
+          grep ' milang-linux-x86_64$' SHA256SUMS | sha256sum -c -
+          chmod +x milang-linux-x86_64
+          echo "MILANG=$RUNNER_TEMP/milang/milang-linux-x86_64" >> "$GITHUB_ENV"
+          ./milang-linux-x86_64 --version
+      - name: Build the site
+        run: docsite/site.sh _site "https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

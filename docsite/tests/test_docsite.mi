@@ -1,0 +1,44 @@
+-- Test docsite: a site from two small modules' data
+docs = import "../docsite.mi"
+_l = import "std/list"
+
+check :~ [console]
+check label ok world = world.io.println (if ok (("PASS: " + label)) ("FAIL: " + label))
+has s sub = indexOf s sub >= 0
+
+data = """
+  {"modules": [
+    {"path": "a/a.mi", "name": "a",
+     "doc": "Module a: see `b.g`, `f`, `b`, `kernels/x` and `nothing`.",
+     "bindings": [
+       {"name": "f", "head": "f x", "type": "Num : Num", "traits": null, "line": 3,
+        "doc": {"record": [["summary", "Calls `b.g`."], ["params", {"record": [["x", "The second param, first."], ["a", "Another."]]}], ["returns", "A number."]]}},
+       {"name": "h", "head": "h", "type": null, "traits": null, "line": 5, "doc": null}],
+     "imports": [{"alias": "b", "target": "../b/b.mi", "path": "b/b.mi"}],
+     "comments": [{"line": 4, "text": "a secret note about frobnication"}]},
+    {"path": "b/b.mi", "name": "b", "doc": null,
+     "bindings": [{"name": "g", "head": "g y", "type": null, "traits": null, "line": 1, "doc": "G."}],
+     "imports": [], "comments": []}
+  ]}
+  """
+
+files = docs.site (title = "T"; source = "https://example.org/blob/v1") data
+page p = default "" ((_l.at (filter (\f -> f.path == p) files) 0) -> 
+  Just {val = f} = Just f.text
+  Nothing = Nothing)
+
+main world =
+  a = page "a/a.html"
+  idx = page "index.html"
+  search = page "search-index.js"
+  check "a page for each module, the index, the assets" (len files == 6 && len (page "b/b.html") > 0) world
+  check "a link to an imported module's name" (has a "<a href=\"../b/b.html#g\"><code>b.g</code></a>") world
+  check "a link to the module's own name" (has a "<a href=\"../a/a.html#f\"><code>f</code></a>") world
+  check "a link to an import" (has a "<a href=\"../b/b.html\"><code>b</code></a>") world
+  check "no link for an unknown name" (has a "<code>nothing</code>" && has a "<code>kernels/x</code>") world
+  check "params in the order written" (indexOf a "<code>x</code></dt>" < indexOf a "<code>a</code></dt>" && indexOf a "<code>a</code></dt>" > 0) world
+  check "annotations and source links" (has a ":: Num : Num" && has a "https://example.org/blob/v1/a/a.mi#L3") world
+  check "an undocumented name is still listed" (has a "id=\"h\"") world
+  check "comments are not on the page" (not (has a "frobnication")) world
+  check "comments are searched, linking to their line" (has search "frobnication" && has search "https://example.org/blob/v1/a/a.mi#L4") world
+  check "the index lists modules with their summary" (has idx "a/a.html" && has idx "Module a") world

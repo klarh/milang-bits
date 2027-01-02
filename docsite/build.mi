@@ -1,0 +1,11 @@
+-- Build the site: milang run docsite/build.mi DATA OUT TITLE [SOURCE]
+-- (DATA: what milang doc --json wrote; SOURCE: the URL of the files at a
+-- tag, e.g. https://github.com/klarh/milang-bits/blob/v0.12.0)
+docs = import "docsite.mi"
+
+main world =
+  arg i = default "" (_at world.argv i)
+  _ = if (len world.argv < 4) (error "usage: milang run docsite/build.mi DATA OUT TITLE [SOURCE]") 0
+  docs.build world (input = arg 1; output = arg 2; title = arg 3; source = arg 4)
+_at xs i = _l.at xs i
+_l = import "std/list"

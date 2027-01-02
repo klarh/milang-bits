@@ -83,6 +83,7 @@ Libraries for particular platforms live in their own repositories:
 | **[os](os/)** | Capability-scoped OS helpers: environment (`getEnvOr`, `envInt`, `envFlag`, `expandVars`), directory trees (`walk`, `findFiles`, `isDir`, `isFile`, `fileSize`, `copyFile`, `removeTree`, `tempDir`) and processes (`exec`, `execLines`, `which`). |
 | **[logging](logging/)** | Leveled, structured logging to any sink (`stderr`, `stdout`, `file`, or a function): `debug`/`info`/`warn`/`error` and `*With` key-value fields, `named` loggers, `withFields`, timestamps (`withClock`), JSON-lines output (`json`). |
 | **[datetime](datetime/)** | Calendar dates and times (UTC): `fromUnix`/`toUnix`, `now`, `addDays`/`addMonths`/..., `diffDays`, `weekday`, `dayOfYear`, strftime-style `format`, `toIso`, and `parseIso` (with offsets and fractional seconds). |
+| **[docsite](docsite/)** | A static documentation site from `milang doc --json`: a page for each module with its docstrings, links made from the names they mention, an index, and a search over names, docstrings and comments. `docsite/site.sh OUT [SOURCE]` builds this repository's; the Pages workflow publishes it for each version tag. Needs milang 0.13.0 or newer. |
 | **[curl](curl/)** | HTTP(S) and other URL transfers via libcurl: `get`, `post`, `put`, `delete`, `send` for custom requests; responses carry `status`, `headers`, `body`, `url`. Also `header`, `escape`/`unescape`, `query`, `fileUrl`. |
 | **[net](net/)** | TCP sockets (`connect`, `listen`, `accept`, `send`, `recv`, `recvLine`, `recvUntil`, `recvAll`, timeouts) and a small HTTP/1.1 server (`serve`, `serveN`, request parsing with headers and query, `text`/`html`/`json` responses). |
 | **[sqlite](sqlite/)** | SQLite databases via libsqlite3: `open`, `exec`, `run` and `query` with `?` parameters (typed `Sql` values, including blobs), `records`, `transaction`, `lastInsertRowid`. |
@@ -157,6 +158,37 @@ milang test --exclude sdl --exclude tk --interpret
 
 `tests/run.py -m path/to/milang` does the same for older milang versions
 (it skips SDL and Tk by default, and also runs the files in `bugs/`).
+
+## Documenting a package
+
+The documentation site shows docstrings only; comments are searched but
+never shown as documentation. Give each module a docstring, and each
+public name one of its own:
+
+```milang
+module :? """
+  What the module is for, in a sentence or two.
+
+  More about it, in Markdown: `name` and `alias.name` in backticks
+  become links (to this module's names and those of what it imports).
+
+      m = import "pkg/pkg.mi"
+      m.f 3
+  """
+
+f :? "What `f x` gives, in one sentence."
+f x = x + 1
+
+g :? (
+  summary = "What `g` does."
+  params = (a = "The first argument."; b = "The second.")
+  returns = "What it gives."
+)
+g a b = a * b
+```
+
+Build the site with `docsite/site.sh _site` (with `MILANG` set to the
+compiler to use) and open `_site/index.html`.
 
 ## Releasing
 
