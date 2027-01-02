@@ -34,6 +34,8 @@ main world =
   check "first view" (l.view l.firstLens xs) 10 world
   xs2 = l.set l.firstLens xs 99
   check "first set" (l.view l.firstLens xs2) 99 world
+  check "first set keeps the rest" xs2 [99, 20, 30] world
+  check "first set, empty" (l.set l.firstLens [] 7) [7] world
   check "last view" (l.view l.lastLens xs) 30 world
 
   -- setIf

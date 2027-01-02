@@ -18,7 +18,7 @@ module :? """
   Some lenses are read-only: setting through `constant`, `pair` or
   `lastLens` gives the record back unchanged.
   """
-{drop; last; push} = import "std/list"
+{drop; last} = import "std/list"
 
 fieldGet :? "The field `name` of the record `r`, which must have it (the getter of `field`)."
 fieldGet name r = (getField r name).val
@@ -60,8 +60,8 @@ pair l1 l2 = (get = (\r -> [l1.get r, l2.get r]); \
 mapped :? "`lens` with `f` applied to what `get` gives; `set` is `lens`'s own, so it stores the value given, untransformed."
 mapped f lens = (get = (\r -> f (lens.get r)); set = lens.set)
 
-firstLens :? "A lens on the first element of a list: `get` gives it, or 0 for an empty list. Setting `v` in `xs` gives `v` followed by the rest of `xs` nested as one element (`[v, drop 1 xs]`), not `xs` with its head replaced."
-firstLens = (get = (\xs -> default 0 (head xs)); set = (\xs v -> push [v] (drop 1 xs)))
+firstLens :? "A lens on the first element of a list: `get` gives it, or 0 for an empty list; setting `v` replaces it (in an empty list, `[v]`)."
+firstLens = (get = (\xs -> default 0 (head xs)); set = (\xs v -> concat [v] (drop 1 xs)))
 
 lastLens :? "A read-only lens on the last element of a list: `get` gives it, or 0 for an empty list; `set` gives the list back unchanged."
 lastLens = (get = (\xs -> default 0 (last xs)); set = (\xs v -> xs))
