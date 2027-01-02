@@ -104,7 +104,7 @@ shrinkInt n = if (n == 0) ([]) (if (n > 0) (siPos n) (siNeg n))
   siNeg n = if (n >= (0 - 3)) (concat [0] (map (\x -> 0 - x) (range 1 (abs n)))) (concat [0] (concat [n / 2] [n + 1]))
 
 shrinkList :? "Smaller lists to try for `xs`: `[[]]` when it has at most one element; otherwise the empty list, `xs` without its first element, and `init xs`."
-shrinkList xs = if (len xs <= 1) ([[]]) (concat [[]] (concat [default [] (tail xs)] [init xs]))
+shrinkList xs = if (len xs <= 1) ([[]]) (concat [[]] (concat [default [] (tail xs)] [default [] (init xs)]))
 
 shrinkPair :? (
   summary = "Smaller pairs to try for the pair `p`: each of `sa`'s candidates for `p.fst` with `p.snd`, then each of `sb`'s for `p.snd` with `p.fst`."
