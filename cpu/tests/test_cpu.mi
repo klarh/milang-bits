@@ -110,6 +110,24 @@ big b i = i % 7
 kBig = cpu.reduceWith (backend = "openmp") "big" [sh.buffers [], sh.i32] big (\a c -> a + c) 0
 mBig = import' "big" kBig.options
 
+-- scans: inclusive (serial, openmp), exclusive, vectors, long ints
+kScan = cpu.scan "scan" [bufsP, sh.i32] sq (\a c -> a + c) 0.0
+mScan = import' "scan" kScan.options
+kScanP = cpu.scanWith (backend = "openmp") "scanp" [bufsP, sh.i32] sq (\a c -> a + c) 0.0
+mScanP = import' "scanp" kScanP.options
+kScanX = cpu.scanWith (exclusive = True) "scanx" [sh.buffers [], sh.i32] spread (\a c -> a + c) 0
+mScanX = import' "scanx" kScanX.options
+kScanV = cpu.scanWith (backend = "openmp") "scanv" [bufsP, sh.i32] vsum (\a c -> a + c) (x = 0.0; y = 0.0; z = 0.0)
+mScanV = import' "scanv" kScanV.options
+kScanB = cpu.scanWith (backend = "openmp"; exclusive = True) "scanb" [sh.buffers [], sh.i32] big (\a c -> a + c) 0
+mScanB = import' "scanb" kScanB.options
+-- (acc, then acc combined with each x in turn)
+scanl f acc xs = reverse (fold (\r x -> concat [f (_hd r acc) x] r) [acc] xs)
+_hd r d = default d (_l.at r 0)
+-- (running sums of f over 0 .. n-1; exclusive: from the identity)
+runs f n = _l.drop 1 (scanl (\a i -> a + f i) 0 (range 0 n))
+runsX f n = _l.take n (scanl (\a i -> a + f i) 0 (range 0 n))
+
 main world =
   n = len xs + len world.argv - 1
   closeTo "arith" (p.toList (cpu.launch kArith mArith n given)) (expectNum (arith mil) n) world
@@ -132,3 +150,12 @@ main world =
     [fold (\a i -> a + scaled mil 2.5 i) 0.0 (range 0 n)] world
   check "reduce: empty gives the identity" (cpu.launch kSum mSum 0 given) 0.0 world
   check "reduce: a long int sum, openmp" (cpu.launch kBig mBig 1000003 ()) (fold (\a i -> a + i % 7) 0 (range 0 1000003)) world
+  closeTo "scan: a prefix sum" (p.toList (cpu.launch kScan mScan n given)) (_l.drop 1 (scanl (\a i -> a + sq mil i) 0.0 (range 0 n))) world
+  closeTo "scan: openmp" (p.toList (cpu.launch kScanP mScanP n given)) (_l.drop 1 (scanl (\a i -> a + sq mil i) 0.0 (range 0 n))) world
+  check "scan: exclusive" (p.toList (cpu.launch kScanX mScanX 40 ())) (runsX (spread ()) 40) world
+  vrun = _l.drop 1 (scanl (\a i -> (x = a.x + (vsum mil i).x; y = a.y + (vsum mil i).y; z = a.z + 1.0)) (x = 0.0; y = 0.0; z = 0.0) (range 0 n))
+  closeTo "scan: vectors, openmp" (p.toList (cpu.launch kScanV mScanV n given)) (_l.flatMap comps vrun) world
+  long = p.toList (cpu.launch kScanB mScanB 1000003 ())
+  check "scan: long, exclusive, openmp" [len long, default 0 (_l.at long 0), default 0 (_l.at long 500000), default 0 (_l.at long 1000002)] \
+    [1000003, 0, fold (\a i -> a + i % 7) 0 (range 0 500000), fold (\a i -> a + i % 7) 0 (range 0 1000002)] world
+  check "scan: empty" (p.toList (cpu.launch kScan mScan 0 given)) [] world

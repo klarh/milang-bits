@@ -37,10 +37,16 @@
 -- (each thread of a parallel backend starts from it); a float sum may then
 -- differ in its last bits from the order a serial one adds in.
 --
--- kernelWith, compileWith, reduceWith opts: opts.backend, "serial" (the
--- default) or "openmp" (the range split over OpenMP's threads: needs the C
--- compiler's -fopenmp). A backend is two primitives, parallel_for and
--- parallel_reduce (cpu/prelude.hpp), so another (TBB's) is one more.
+-- scan name params f combine identity: as reduce, but launch gives all n
+-- running combinations, element i that of elements 0 .. i (an inclusive
+-- scan: a prefix sum); scanWith (exclusive = True) of elements 0 .. i-1,
+-- element 0 the identity.
+--
+-- kernelWith, compileWith, reduceWith, scanWith opts: opts.backend,
+-- "serial" (the default) or "openmp" (the range split over OpenMP's
+-- threads: needs the C compiler's -fopenmp). A backend is three
+-- primitives, parallel_for, parallel_reduce and parallel_scan
+-- (cpu/prelude.hpp), so another (TBB's) is one more namespace of them.
 sh = import "../shader/shader.mi"
 packed = import "../packed/packed.mi"
 _pre = import "prelude.mi"
@@ -69,7 +75,14 @@ reduce name params f combine identity = reduceWith (backend = "serial") name par
 reduceWith opts name params f combine identity =
   k = _made opts name params (sh.compileFor "cpp" "mgmain" params f) True
   c = sh.compileFor "cpp" "mgmain" [k.result, k.result] combine
-  _reduction opts k c identity
+  _reduction opts k c identity "reduction"
+
+scan name params f combine identity = scanWith (backend = "serial"; exclusive = False) name params f combine identity
+scanWith opts name params f combine identity =
+  o = (backend = default "serial" (getField opts "backend"); exclusive = default False (getField opts "exclusive"))
+  k = _made o name params (sh.compileFor "cpp" "mgmain" params f) True
+  c = sh.compileFor "cpp" "mgmain" [k.result, k.result] combine
+  _reduction o k c identity (if o.exclusive "exclusive" "inclusive")
 
 _made opts name params c isKernel =
   bufs = _bufFields params
@@ -174,8 +187,10 @@ _indent code = join "" (map (\l -> "  " + l + "\n") (filter (\l -> l /= "") (spl
 -- (a reduction: the kernel k's elements combined by c, a function of two of
 -- them compiled on its own (its struct C, beside the kernel's K, so their
 -- helpers' names do not meet), from identity. The identity is packed after
--- both's uniforms; the C function gives the one result's bytes.)
-_reduction opts k c identity =
+-- both's uniforms; the C function gives the one result's bytes. mode:
+-- "reduction", or a scan's, "inclusive" or "exclusive", whose C function
+-- gives all n.)
+_reduction opts k c identity mode =
   r = _tyName k.result
   ns = "k_" + k.fname
   idU = (id = "identity"; ty = k.result; val = identity)
@@ -193,16 +208,21 @@ _reduction opts k c identity =
   kargs = join "" (map (\q -> "a" + toString q.i + ", ") k.params)
   body = "extern \"C\" unsigned char *" + k.fname + "(long n, " + strs + ", size_t *outlen) {\n" + \
     "  using namespace mg; " + ns + "::K k; " + ns + "::C c; long off = 0;\n" + setBufs + setUnis + setId + setExtra + \
-    "  if (n < 0) n = 0;\n" + \
-    "  " + r + " res = " + _be opts.backend + "parallel_reduce(n, id, [&](long i) { return k.mgmain(" + kargs + "int(i)); }, [&](" + r + " a, " + r + " b) { return c.mgmain(a, b); });\n" + \
-    "  " + r + " *out = (" + r + " *)std::malloc(sizeof(" + r + ")); *out = res;\n" + \
-    "  *outlen = sizeof(" + r + "); return (unsigned char *)out;\n}\n"
+    "  if (n < 0) n = 0;\n" + run + "}\n"
+  fn = "[&](long i) { return k.mgmain(" + kargs + "int(i)); }, [&](" + r + " a, " + r + " b) { return c.mgmain(a, b); }"
+  run = if (mode == "reduction") \
+    ("  " + r + " res = " + _be opts.backend + "parallel_reduce(n, id, " + fn + ");\n" + \
+     "  " + r + " *out = (" + r + " *)std::malloc(sizeof(" + r + ")); *out = res;\n" + \
+     "  *outlen = sizeof(" + r + "); return (unsigned char *)out;\n") \
+    ("  " + r + " *out = (" + r + " *)std::malloc(n * sizeof(" + r + ") + 1);\n" + \
+     "  " + _be opts.backend + "parallel_scan(n, id, " + fn + ", out, " + (if (mode == "exclusive") "true" "false") + ");\n" + \
+     "  *outlen = n * sizeof(" + r + "); return (unsigned char *)out;\n")
   unit = "namespace mg { namespace " + ns + " {\nstruct K {\n" + members + _indent k.code + "};\n" + \
     "struct C {\n" + cmembers + _indent c.code + "};\n} }\n" + body
   source = _head + unit
-  made = k <- (kind = "reduction"; uniforms = concat (concat k.uniforms c.uniforms) [idU]; unit = unit; source = source; \
+  made = k <- (kind = if (mode == "reduction") "reduction" "scan"; uniforms = concat (concat k.uniforms c.uniforms) [idU]; unit = unit; source = source; \
     options = k.options <- (source = source))
-  if (_tyName c.result /= r) (error ("cpu: a reduction's combine gives a " + _tyName c.result + ", not the " + r + " its elements are")) made
+  if (_tyName c.result /= r) (error ("cpu: a " + (if (mode == "reduction") "reduction" "scan") + "'s combine gives a " + _tyName c.result + ", not the " + r + " its elements are")) made
 
 -- | Many kernels (kernels, reductions, compiled functions) as one import:
 -- import' name (cpu.bundle ks).options, then each launched (or called)

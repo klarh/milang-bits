@@ -213,15 +213,18 @@ template<class T> struct Buf {
 };
 
 // ── Running a kernel over 0 .. n-1 ─────────────────────────────────
-// The backends, each a namespace of two primitives: parallel_for(n, f)
-// calls f(i) for each i in 0 .. n-1, and parallel_reduce(n, id, f, c)
-// combines f(0) .. f(n-1) with c, associative with identity id. A kernel
+// The backends, each a namespace of three primitives: parallel_for(n, f)
+// calls f(i) for each i in 0 .. n-1, parallel_reduce(n, id, f, c)
+// combines f(0) .. f(n-1) with c, associative with identity id, and
+// parallel_scan(n, id, f, c, out, excl) writes out[i], the combination of
+// f(0) .. f(i) (excl: of f(0) .. f(i-1), id for out[0]). A kernel
 // calls its backend's (be_serial::, be_openmp::), so kernels of different
 // backends can be compiled together. be_openmp (compiled with -fopenmp):
 // the range split over OpenMP's threads, each folding a share of it in
 // order from id, the shares then combined in order (the same result for
-// the same number of threads). Another backend is another namespace of
-// the same two.
+// the same number of threads); a scan scans each share, then adds to it
+// what the shares before it combine to. Another backend is another
+// namespace of the same three.
 namespace be_serial {
 template<class F> void parallel_for(long n, F f) {
   for (long i = 0; i < n; i++) f(i);
@@ -230,6 +233,13 @@ template<class T, class F, class C> T parallel_reduce(long n, T id, F f, C c) {
   T acc = id;
   for (long i = 0; i < n; i++) acc = c(acc, f(i));
   return acc;
+}
+template<class T, class F, class C> void parallel_scan(long n, T id, F f, C c, T *out, bool excl) {
+  T acc = id;
+  for (long i = 0; i < n; i++) {
+    T v = f(i);
+    if (excl) { out[i] = acc; acc = c(acc, v); } else { acc = c(acc, v); out[i] = acc; }
+  }
 }
 }
 #if defined(_OPENMP)
@@ -252,6 +262,30 @@ template<class T, class F, class C> T parallel_reduce(long n, T id, F f, C c) {
   T acc = id;
   for (int t = 0; t < nt; t++) acc = c(acc, part[t]);
   return acc;
+}
+template<class T, class F, class C> void parallel_scan(long n, T id, F f, C c, T *out, bool excl) {
+  int nt = n > 0 ? omp_get_max_threads() : 1;
+  std::vector<T> part(nt + 1, id);
+  _Pragma("omp parallel num_threads(nt)")
+  {
+    int t = omp_get_thread_num(), m = omp_get_num_threads();
+    long lo = n * t / m, hi = n * (t + 1) / m;
+    // (each share scanned from id, its total kept)
+    T acc = id;
+    for (long i = lo; i < hi; i++) {
+      T v = f(i);
+      if (excl) { out[i] = acc; acc = c(acc, v); } else { acc = c(acc, v); out[i] = acc; }
+    }
+    part[t + 1] = acc;
+    _Pragma("omp barrier")
+    _Pragma("omp single")
+    {
+      for (int u = 1; u <= m; u++) part[u] = c(part[u - 1], part[u]);
+    }
+    // (then what the shares before it combine to, put before each)
+    T off = part[t];
+    if (t > 0) for (long i = lo; i < hi; i++) out[i] = c(off, out[i]);
+  }
 }
 }
 #endif

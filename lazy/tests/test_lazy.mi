@@ -65,11 +65,19 @@ vs = lz.fold (\a b -> (x = a.x + b.x; y = a.y + b.y)) (x = 0.0; y = 0.0) (lz.zip
 ints = lz.generate (\i -> (i * 37) % 11)
 isum = lz.sum ints
 
+-- scans: a running sum of the fused pipeline, its differences (the
+-- pipeline again), an exclusive int scan
+cum = lz.scan "cum" (\a b -> a + b) 0.0 fused
+diff = lz.zipWith (\a b -> a - b) cum (lz.shift (0 - 1) cum)
+xs = lz.scanWith (exclusive = True) "xs" (\a b -> a + b) 0 ints
+scanl f acc l = reverse (fold (\r v -> concat [f (default acc (_l.at r 0)) v] r) [acc] l)
+
 ks = lz.bundle "t" (fused = fused; sZero = sZero; sClamp = sClamp; sWrap = sWrap; staged = staged; unstaged = unstaged; \
-  twice = twice; evens = evens; gen = gen; idx = idx; three = three; total = total; biggest = biggest; vs = vs; isum = isum)
+  twice = twice; evens = evens; gen = gen; idx = idx; three = three; total = total; biggest = biggest; vs = vs; isum = isum; \
+  cum = cum; diff = diff; xs = xs)
 mod = import' "t" ks.options
 -- the same pipelines on OpenMP's threads, in a bundle of their own
-kp = lz.bundleWith (backend = "openmp") "tp" (fused = fused; staged = staged; total = total; isum = isum)
+kp = lz.bundleWith (backend = "openmp") "tp" (fused = fused; staged = staged; total = total; isum = isum; cum = cum)
 modp = import' "tp" kp.options
 
 run e n = p.toList (lz.run e mod n given)
@@ -100,4 +108,8 @@ main world =
   closeTo "openmp: a sum" [lz.run kp.total modp n given] [fold (\a v -> a + v) 0.0 (fusedL n)] world
   check "openmp: ints, long" (lz.run kp.isum modp 1000003 ()) (fold (\a i -> a + (i * 37) % 11) 0 (range 0 1000003)) world
   -- (one kernel for each entry and each stage: the pipeline fused)
-  check "one kernel each" (len (split ks.source "extern \"C\"") - 1) 17 world
+  closeTo "scan: a running sum" (run ks.cum n) (_l.drop 1 (scanl (\a v -> a + v) 0.0 (fusedL n))) world
+  closeTo "scan: its differences" (run ks.diff n) (fusedL n) world
+  check "scan: exclusive ints" (p.toList (lz.run ks.xs mod 30 ())) (_l.take 30 (scanl (\a i -> a + (i * 37) % 11) 0 (range 0 30))) world
+  closeTo "openmp: a scan" (p.toList (lz.run kp.cum modp n given)) (_l.drop 1 (scanl (\a v -> a + v) 0.0 (fusedL n))) world
+  check "one kernel each" (len (split ks.source "extern \"C\"") - 1) 22 world

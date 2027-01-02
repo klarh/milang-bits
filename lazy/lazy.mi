@@ -16,7 +16,8 @@
 -- An array is fused into what uses it: used twice (d in smooth's three
 -- reads), it is computed twice, unless it is made a stage of its own with
 -- compute name a, a kernel run first, its result read by name as an input
--- is. (Read outside its elements, a stage gives its edge, zeros by
+-- is. scan name combine identity a, a running combination (a prefix sum),
+-- is always a stage. (Read outside its elements, a stage gives its edge, zeros by
 -- default; fused, the same array is computed there from its inputs'
 -- edges: the two can differ at the ends.) Arrays are one-dimensional, of n elements, n given when they are run
 -- (a stage's too); a grid's element (x, y) is element y * w + x. The
@@ -72,7 +73,18 @@ stencil f a = _arr (\b i -> f (\k -> a.at b (i + k))) a.reads a.stages
 -- name) by what uses it: computed once, however many reads of it there are
 compute name a = computeWith (edge = "zero") name a
 computeWith opts name a = _arr (\b i -> read b name i) [(name = name; ty = (); edge = opts.edge; stage = True)] \
-  (_unionStages a.stages [(name = name; arr = a)])
+  (_unionStages a.stages [(name = name; arr = a; scan = False)])
+
+-- | Element i is a's elements 0 .. i combined by combine (associative, with
+-- identity its identity): a running sum, scan "c" (\x y -> x + y) 0.0 a.
+-- Each element depends on those before it, so a scan is a stage (see
+-- compute), its name the stage's. scanWith (exclusive = True) combines
+-- elements 0 .. i-1 (element 0 the identity); (edge = ..) as computeWith's.
+scan name combine identity a = scanWith () name combine identity a
+scanWith opts name combine identity a =
+  edge = default "zero" (getField opts "edge")
+  st = (name = name; arr = a; scan = True; combine = combine; identity = identity; exclusive = default False (getField opts "exclusive"))
+  _arr (\b i -> read b name i) [(name = name; ty = (); edge = edge; stage = True)] (_unionStages a.stages [st])
 
 -- | a's elements combined into one by combine, associative, with identity
 -- its identity (see cpu.reduce)
@@ -107,7 +119,10 @@ bundleWith opts name entries =
 
 -- (a stage's kernel, given the stages made before it)
 _stageKernel opts bname made st =
-  k = cpu.kernelWith opts (bname + "_s_" + st.name) [sh.buffers (_fields made st.arr.reads), sh.i32] st.arr.at
+  kname = bname + "_s_" + st.name
+  params = [sh.buffers (_fields made st.arr.reads), sh.i32]
+  k = if st.scan (cpu.scanWith (backend = opts.backend; exclusive = st.exclusive) kname params st.arr.at st.combine st.identity) \
+    (cpu.kernelWith opts kname params st.arr.at)
   (name = st.name; kernel = k; result = k.result)
 -- (an entry: its kernel and the stages it runs first, in order)
 _entryRun opts bname made en =
