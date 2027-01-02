@@ -81,6 +81,7 @@ cross = _g.mgGpu_cross
 length = _g.mgGpu_length
 distance = _g.mgGpu_distance
 normalize = _g.mgGpu_normalize
+read = _g.mgGpu_read
 reflected = _g.mgGpu_reflected
 refract = _g.mgGpu_refract
 faceForward = _g.mgGpu_faceForward
@@ -949,7 +950,7 @@ _gpuOf u = if (_s.startsWith u "M_") (_gpuKnown (_gpuAfter (slice u 2 (len u))))
 _gpuAfter u = if (_s.startsWith u "mgGpu_") (slice u 6 (len u)) u
 _gpuKnown n = if (_p.any (\k -> k == n) _gpuNames) n ""
 _gpuNames = ["min", "max", "clamp", "saturate", "sign", "fract", "step", "smoothstep", "mix", "fma", "inverseSqrt", "select" \
-  , "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
+  , "read", "dot", "cross", "length", "distance", "normalize", "reflected", "refract", "faceForward", "transpose", "determinant" \
   , "countOneBits", "reverseBits", "firstLeadingBit", "firstTrailingBit", "bitcastU32", "bitcastI32", "bitcastF32" \
   , "pack4x8unorm", "pack4x8snorm", "pack2x16unorm", "pack2x16snorm", "pack2x16float" \
   , "dpdx", "dpdy", "fwidth", "table", "sample", "load", "texSize", "sampleLevel", "sampleGrad", "shadow", "toIvec", "toUvec", "toVecf", "unpack4x8unorm", "unpack4x8snorm", "unpack2x16unorm", "unpack2x16snorm", "unpack2x16float" \
@@ -979,9 +980,13 @@ _gpuArity name = name ->
   "shadow" = 2
   "subgroupShuffle" = 2
   _ = 1
-_gpu c name args = if (name == "table") (_tableCE c args) \
+_gpu c name args = if (name == "read") (_readBuf c args) (if (name == "table") (_tableCE c args) \
   (if (name == "subgroupElect" || name == "subgroupLane" || name == "subgroupSize") (_sgNullary name) \
-  (if (any (\t -> t == name) ["sample", "load", "texSize", "sampleLevel", "sampleGrad", "shadow"]) (_texArity c name args) (_gpuArgs c name args)))
+  (if (any (\t -> t == name) ["sample", "load", "texSize", "sampleLevel", "sampleGrad", "shadow"]) (_texArity c name args) (_gpuArgs c name args))))
+-- (read b name i: b.name i, name a string literal once reduced)
+_readBuf c args = if (len args /= 3) (error "shader: read b name i: a buffer by its name, at an index") \
+  (if (tag (_nth args 1) /= "String") (error "shader: read's buffer name must be known when the code is made") \
+  (_bufRead (_accessR (_compile (_sub c "x") (_nth args 0)) (_nth args 1).val) (_arg c args 2) 1))
 -- (subgroups: in WGSL, calls of mg_sg<op>_<type>, each defined by whoever
 -- puts the module together: the GPU's, or a subgroup of one's; in GLSL a
 -- subgroup of one's, written out)

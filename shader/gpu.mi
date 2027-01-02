@@ -76,6 +76,12 @@ mgGpu_cross = runtime (\a b -> a <- (x = a.y * b.z - a.z * b.y; y = a.z * b.x - 
 mgGpu_length = runtime (\a -> _len a)
 mgGpu_distance = runtime (\a b -> _len (_sub a b))
 mgGpu_normalize = runtime (\a -> _scale a (1.0 / _len a))
+-- (buffer name of b, read at i: b.name i, the name a string known when the
+-- code is made, as a library builds it)
+mgGpu_read = runtime (\b name i -> _readAt (getField b name) name i)
+_readAt m name i = m ->
+  Just {val = f} = f i
+  Nothing = error ("shader: no buffer " + name)
 mgGpu_reflected = runtime (\i n -> _sub i (_scale n (2.0 * _dot n i)))
 mgGpu_refract = runtime _refract
 _refract i n eta =
