@@ -29,6 +29,7 @@ main world =
   -- Replace
   check "replace" (te.eq (rx.reReplace re "abc123def456" "X") "abcXdef456") world
   check "replace_all" (te.eq (rx.reReplaceAll re "abc123def456" "X") "abcXdefX") world
+  check "replace_all, empty matches" (te.eq (rx.reReplaceAll (rx.reCompile "x*") "abc" "-") "-a-b-c-") world
   check "replace no match" (te.eq (rx.reReplace re "abcdef" "X") "abcdef") world
 
   -- Find all

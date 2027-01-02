@@ -161,7 +161,11 @@ char* mi_re_replace_all(MiRegex* re, char* subject, char* replacement) {
         memcpy(result + rpos, replacement, rlen);
         rpos += rlen;
         offset = ov[1];
-        if (ov[0] == ov[1]) offset++;
+        /* after an empty match, keep the character it stopped at */
+        if (ov[0] == ov[1]) {
+            if (offset < (PCRE2_SIZE)slen) result[rpos++] = subject[offset];
+            offset++;
+        }
     }
     long remaining = slen - offset;
     if (remaining > 0) {
