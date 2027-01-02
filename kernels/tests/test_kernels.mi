@@ -1,0 +1,14 @@
+-- Test kernels: its modules through the package's own module
+k = import "../kernels.mi"
+sh = import "../../shader/shader.mi"
+p = import "../../packed/packed.mi"
+
+x = k.lazy.input "x" sh.f32
+ks = k.lazy.bundle "tk" (y = k.lazy.map (\v -> v * 2.0) x; s = k.lazy.sum x)
+mod = import' "tk" ks.options
+
+main world =
+  n = 3 + len world.argv - 1
+  given = (x = p.f32s [1.0, 2.0, 3.5])
+  got = [p.toList (k.lazy.run ks.y mod n given), [k.lazy.run ks.s mod n given]]
+  world.io.println (if (toString got == "[[2, 4, 7], [6.5]]") "PASS: kernels: lazy through the package" ("FAIL: kernels: " + toString got))

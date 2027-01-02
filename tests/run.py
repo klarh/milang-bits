@@ -43,18 +43,28 @@ parser.add_argument(
 )
 
 
+def _dirs(d):
+    """The directories in d (none if d is not one), but tests"""
+    if not os.path.isdir(d):
+        return []
+    return [e for e in os.listdir(d) if e != "tests" and not e.startswith(".") and os.path.isdir(os.path.join(d, e))]
+
+
 def find_tests(root, exclude):
     """Find all test_*.mi files in */tests/ directories."""
     tests = []
     for entry in sorted(os.listdir(root)):
         if entry in exclude or entry.startswith("."):
             continue
-        test_dir = os.path.join(root, entry, "tests")
-        if not os.path.isdir(test_dir):
-            continue
-        for item in sorted(os.listdir(test_dir)):
-            if item.startswith("test_") and item.endswith(".mi"):
-                tests.append(os.path.join(test_dir, item))
+        # (a package's tests, and those of the packages nested in it,
+        # kernels/cpu's)
+        for sub in [entry] + sorted(os.path.join(entry, s) for s in _dirs(os.path.join(root, entry))):
+            test_dir = os.path.join(root, sub, "tests")
+            if not os.path.isdir(test_dir):
+                continue
+            for item in sorted(os.listdir(test_dir)):
+                if item.startswith("test_") and item.endswith(".mi"):
+                    tests.append(os.path.join(test_dir, item))
     # Also check bugs/
     for extra in ["bugs"]:
         extra_dir = os.path.join(root, extra)

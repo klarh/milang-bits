@@ -1,7 +1,7 @@
 -- Test cpu: each kernel's results against the same function run as milang
 cpu = import "../cpu.mi"
-sh = import "../../shader/shader.mi"
-p = import "../../packed/packed.mi"
+sh = import "../../../shader/shader.mi"
+p = import "../../../packed/packed.mi"
 m = import "std/math"
 _l = import "std/list"
 {(+); (-); (*); (/)} = sh.ops

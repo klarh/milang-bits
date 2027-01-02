@@ -1,8 +1,8 @@
--- lazy: arrays described, not computed, until they are run: each a way to
--- compute element i, so a pipeline of them is fused into one kernel (cpu's)
+-- kernels/lazy: arrays described, not computed, until they are run: each a way to
+-- compute element i, so a pipeline of them is fused into one kernel (kernels/cpu's)
 -- that computes each element from the inputs, with no arrays in between
 --
---   lz = import "lazy/lazy.mi"
+--   lz = import "kernels/lazy/lazy.mi"
 --   sh = import "shader/shader.mi"
 --   x = lz.input "x" sh.f32
 --   y = lz.input "y" sh.f32
@@ -33,7 +33,7 @@
 -- each stage they compute one, all compiled together: the program imports
 -- them once (import' name ks.options) and runs each entry by its name.
 -- bundleWith (backend = "openmp") runs them on OpenMP's threads.
-sh = import "../shader/shader.mi"
+sh = import "../../shader/shader.mi"
 cpu = import "../cpu/cpu.mi"
 _l = import "std/list"
 

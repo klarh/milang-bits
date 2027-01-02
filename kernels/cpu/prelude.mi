@@ -1,9 +1,9 @@
--- The C++ prelude of the code cpu.mi makes: cpu/prelude.hpp as a string
--- (made by cpu/gen_prelude.sh from it: change that file, then run this)
+-- The C++ prelude of the code cpu.mi makes: kernels/cpu/prelude.hpp as a string
+-- (made by kernels/cpu/gen_prelude.sh from it: change that file, then run this)
 text = """
   // cpu: GLSL's types and functions in C++, for the code the shader package
   // writes as GLSL (compileFor "cpp"). Generated kernels live in namespace mg.
-  // (cpu/prelude.mi holds this file as a string: cpu/gen_prelude.sh)
+  // (kernels/cpu/prelude.mi holds this file as a string: kernels/cpu/gen_prelude.sh)
   #include <cmath>
   #include <cstdint>
   #include <cstring>

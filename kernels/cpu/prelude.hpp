@@ -1,6 +1,6 @@
 // cpu: GLSL's types and functions in C++, for the code the shader package
 // writes as GLSL (compileFor "cpp"). Generated kernels live in namespace mg.
-// (cpu/prelude.mi holds this file as a string: cpu/gen_prelude.sh)
+// (kernels/cpu/prelude.mi holds this file as a string: kernels/cpu/gen_prelude.sh)
 #include <cmath>
 #include <cstdint>
 #include <cstring>

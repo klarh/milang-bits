@@ -1,7 +1,7 @@
--- cpu: milang functions compiled to C++ and run on the CPU, without boxed
+-- kernels/cpu: milang functions compiled to C++ and run on the CPU, without boxed
 -- values or allocation: a kernel launched over a range, as a GPU's is
 --
---   cpu = import "cpu/cpu.mi"
+--   cpu = import "kernels/cpu/cpu.mi"
 --   sh = import "shader/shader.mi"
 --   packed = import "packed/packed.mi"
 --   step b i = b.pos i + b.vel i * 0.01
@@ -15,7 +15,7 @@
 -- helpers inlined and tail-recursive ones loops; what it uses that is
 -- known only at run time is passed to it when it is launched (a uniform).
 -- The code is C++, written as the GLSL the shader package writes, with a
--- prelude giving C++ GLSL's types and functions (cpu/prelude.hpp).
+-- prelude giving C++ GLSL's types and functions (kernels/cpu/prelude.hpp).
 --
 -- The program imports the code itself (import' name k.options): an import
 -- in a package cannot compute its options, and a file importing C vouches
@@ -46,14 +46,14 @@
 -- "serial" (the default) or "openmp" (the range split over OpenMP's
 -- threads: needs the C compiler's -fopenmp). A backend is three
 -- primitives, parallel_for, parallel_reduce and parallel_scan
--- (cpu/prelude.hpp), so another (TBB's) is one more namespace of them.
-sh = import "../shader/shader.mi"
-packed = import "../packed/packed.mi"
+-- (kernels/cpu/prelude.hpp), so another (TBB's) is one more namespace of them.
+sh = import "../../shader/shader.mi"
+packed = import "../../packed/packed.mi"
 _pre = import "prelude.mi"
 _l = import "std/list"
 
 -- (the backends: each a namespace of the same two primitives,
--- parallel_for and parallel_reduce, in cpu/prelude.hpp (be_serial,
+-- parallel_for and parallel_reduce, in kernels/cpu/prelude.hpp (be_serial,
 -- be_openmp); a new one is another there, and its flags in _flags)
 _backends = ["serial", "openmp"]
 _flags backend = if (backend == "openmp") "-fopenmp" ""

@@ -1,7 +1,7 @@
 -- Test lazy: each pipeline's results against the same computed on lists
 lz = import "../lazy.mi"
-sh = import "../../shader/shader.mi"
-p = import "../../packed/packed.mi"
+sh = import "../../../shader/shader.mi"
+p = import "../../../packed/packed.mi"
 m = import "std/math"
 _l = import "std/list"
 
