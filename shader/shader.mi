@@ -1,161 +1,243 @@
--- shader: milang functions as GPU shader code (GLSL and WGSL)
---
---   sh = import "shader/shader.mi"
---   surface = sh.struct "Surface" [sh.field "pos" (sh.vec 3), sh.field "t" sh.f32]
---   stripes s = if (sin (s.pos.y * 10.0 + s.t) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.2; g = 0.1; b = 0.0)
---   c = sh.compile "shade" [surface] stripes
---   c.glsl    -- struct Surface {...}; vec3 shade(Surface p0) {...}
---   c.wgsl    -- struct Surface {...} fn shade(p0: Surface) -> vec3f {...}
---   c.result  -- the type it gives: vec 3
---
--- compile name params f gives a function, name, of parameters of the
--- types params (as GLSL and as WGSL source), computing f. It reads f's
--- code after partial evaluation (reflect), so what is known when the
--- program is compiled is already folded in, and helpers are inlined.
--- What f uses that is only known at run time becomes a uniform: c.uniforms
--- lists them (name; ty; val), and the code reads uniform n as mgu_n in
--- GLSL and mgu.u_n in WGSL (n made safe: see safe), for the program
--- drawing with it to declare and fill.
---
--- The code is of numbers (f32, i32, u32), bools, vectors, matrices and
--- structs:
--- - a record of numbers with the fields x y (z (w)), or r g b (a), is a
---   vector (vec2 .. vec4 of f32): the records of the vector package are
---   vectors, and .x (or .r) reads one;
--- - a record of vectors c0 c1 (c2 (c3)), its columns, is a matrix (mat2
---   .. mat4), and .c0 reads a column;
--- - + - * / of vectors and matrices are the GPU's own: the extensions of
---   them in ops (import "shader/ops.mi"), which compute the same on the
---   CPU, or any others, are taken to mean that (m * v: v a column);
--- - other records are structs, named by their fields' names and types;
---   r <- (f = v) of a struct or a vector is made again with f's value v;
--- - literals take the type of what they meet (x * 2 is f32 for an f32 x),
---   and alone are i32 or f32;
--- - integers: int x (i32) and uint x (u32) of a float (toward zero), as
---   toInt does; UInt' 32 n and Int' 32 n convert between them (as on the
---   CPU, wrapping); bitAnd, bitOr and bitXor of integers, and shl x k,
---   shr x k (x * 2 ** k, x / 2 ** k: << and, of a u32, >>);
--- - lets, if and matches (of bools, numbers, and a struct's fields),
---   lambdas and helpers (inlined), std/math, float, and the extended
---   operators (of vectors: their own operations);
--- - a tail-recursive helper is a loop: its variables keep the types they
---   start with (start a float sum at 0.0, not 0).
--- A parameter of type buffers fields is the buffers a compute kernel
--- reads: b.pos j is element j of buffer pos (j an integer), read as
--- mgb_pos[j] in both languages (the program running the kernel declares
--- the buffers); the function's own parameters leave it out.
--- What GPU code cannot do is an error: strings, lists, functions as
--- values that are not inlined, recursion that is not a tail call, and
--- records with different shapes from one if's branches.
+module :? """
+  Milang functions as GPU shader code: GLSL (ES 3.00 and desktop) and
+  WGSL.
 
--- | The operators of vectors and matrices (see ops.mi):
--- {(+); (-); (*); (/)} = sh.ops
+  `compile name params f` gives a function, `name`, of parameters of the
+  types `params`, computing `f`, as GLSL and as WGSL source:
+
+      sh = import "shader/shader.mi"
+      m = import "std/math"
+      surface = sh.struct "Surface" [sh.field "pos" (sh.vec 3), sh.field "t" sh.f32]
+      stripes s = if (m.sin (s.pos.y * 10.0 + s.t) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.2; g = 0.1; b = 0.0)
+      c = sh.compile "shade" [surface] stripes
+      c.glsl    -- struct Surface {...}; vec3 shade(Surface p0) {...}
+      c.wgsl    -- struct Surface {...} fn shade(p0: Surface) -> vec3f {...}
+      c.result  -- the type it gives: vec 3
+
+  It reads `f`'s code after partial evaluation (`reflect`), so what is
+  known when the program is compiled is already folded in. What `f` uses
+  that is only known at run time becomes a uniform: `c.uniforms` lists
+  them, and the code reads uniform `n` as `mgu_n` in GLSL and `mgu.u_n` in
+  WGSL (`n` made safe: see `safe`), for the program drawing with it to
+  declare and fill. This module only makes the code: a graphics library
+  (scene3d, say) declares the uniforms and draws.
+
+  ## What shader code is
+
+  The code is of numbers (f32, i32, u32), bools, vectors, matrices and
+  structs:
+
+  - A record of numbers with the fields `x y` (`z` (`w`)), or `r g b`
+    (`a`), is a vector (`vec2` to `vec4` of f32): the records of the
+    vector package are vectors, and `.x` (or `.r`) reads one.
+  - A record of vectors `c0 c1` (`c2` (`c3`)), its columns, is a matrix
+    (`mat2` to `mat4`), and `.c0` reads a column.
+  - `+ - * /` of vectors and matrices are the GPU's own: the extensions of
+    them in `ops` (which compute the same on the CPU), or any others, are
+    taken to mean that (`m * v`: `v` a column).
+  - Other records are structs, named by their fields' names and types;
+    `r <- (f = v)` of a struct or a vector is made again with `f`'s value
+    `v`.
+  - Literals take the type of what they meet (`x * 2` is f32 for an f32
+    `x`), and alone are i32 or f32.
+  - Integers: `int x` (i32) and `uint x` (u32) of a float (toward zero),
+    as `toInt` does; `UInt' 32 n` and `Int' 32 n` convert between them (as
+    on the CPU, wrapping); `bitAnd`, `bitOr` and `bitXor` of integers, and
+    `shl x k`, `shr x k` (`x * 2 ** k`, `x / 2 ** k`: `<<` and, of a u32,
+    `>>`).
+  - Lets, `if` and matches (of bools, numbers, and a struct's fields),
+    lambdas and helpers, std/math, `float`, and the extended operators (of
+    vectors: their own operations). A lambda is put where it is called.
+    A helper defined at the top level and given all its arguments, values
+    or buffers, becomes a function of its own in the code, made once for
+    each kind of argument; given a function, an integer literal or a value
+    the GPU cannot pass (a `Maybe`), it is put where it is called.
+  - A tail-recursive helper is a loop: its variables keep the types they
+    start with (start a float sum at `0.0`, not `0`).
+  - The GPU's built-in functions (`mix`, `clamp`, `dot`, `sample`,
+    `subgroupAdd`, ...), re-exported from gpu.mi: in shader code the
+    GPU's own, on the CPU the same computed, so the same function runs on
+    both.
+
+  A parameter of type `buffers fields` is the buffers a compute kernel
+  reads: `b.pos j` is element `j` of buffer `pos` (`j` an integer), read
+  as `mgb_pos[j]` in both languages (the program running the kernel
+  declares the buffers); the function's own parameters leave it out.
+
+  What GPU code cannot do is an error: strings, lists, functions as values
+  that are not inlined, recursion that is not a tail call, and records
+  with different shapes from one `if`'s branches.
+  """
+
+ops :? """
+  The operators of vectors and matrices (ops.mi), for shader code and the
+  CPU:
+
+      {(+); (-); (*); (/)} = sh.ops
+  """
 ops = import "ops.mi"
 
--- | The GPU's built-in functions (gpu.mi): in shader code its own, on the
--- CPU the same computed. Of numbers and vectors (a number given with
--- vectors: a vector of it), component by component: min max clamp (lo
--- hi x: its bounds first, so clamp 0.0 1.0 is a function) saturate sign fract step (edge x) smoothstep (lo hi x) mix (a b t) fma
--- inverseSqrt; select c a b (a if c, else b: without a branch); of
--- vectors: dot cross length distance normalize reflected (reflect) refract
--- faceForward; of matrices: transpose determinant; of integers (i32,
--- u32): countOneBits reverseBits firstLeadingBit firstTrailingBit;
--- bitcastU32 bitcastI32 (an f32's bits) bitcastF32; pack4x8unorm
--- pack4x8snorm pack2x16unorm pack2x16snorm pack2x16float (a vector's
--- components in a u32) and their unpack...
+-- ── GPU built-ins (gpu.mi) ──────────────────────────────────────
+-- Of numbers and vectors, component by component (a number given with
+-- vectors taken as a vector of it); in shader code the GPU's own, on the
+-- CPU the same computed.
 _g = import "gpu.mi"
+min :? "The smaller of `a` and `b` (`min a b`), a component at a time."
 min = _g.mgGpu_min
+max :? "The larger of `a` and `b` (`max a b`), a component at a time."
 max = _g.mgGpu_max
+clamp :? "`x` kept between `lo` and `hi` (`clamp lo hi x`), a component at a time: the bounds first, so `clamp 0.0 1.0` is a function."
 clamp = _g.mgGpu_clamp
+saturate :? "`x` kept between 0.0 and 1.0 (`saturate x`), a component at a time."
 saturate = _g.mgGpu_saturate
+sign :? "The sign of `x` (`sign x`), a component at a time: 1 above 0, -1 below (1.0 and -1.0 of a float), 0 at 0."
 sign = _g.mgGpu_sign
+fract :? "The fractional part of `x`, `x - floor x` (`fract x`), a component at a time."
 fract = _g.mgGpu_fract
+step :? "0.0 where `x` is below `edge`, 1.0 elsewhere (`step edge x`), a component at a time."
 step = _g.mgGpu_step
+smoothstep :? "0.0 at or below `lo`, 1.0 at or above `hi`, a smooth (Hermite) curve between them (`smoothstep lo hi x`), a component at a time."
 smoothstep = _g.mgGpu_smoothstep
+mix :? "`a` blended toward `b` by `t`, `a + (b - a) * t` (`mix a b t`), a component at a time."
 mix = _g.mgGpu_mix
+fma :? "`a * b + c` (`fma a b c`), a component at a time."
 fma = _g.mgGpu_fma
+inverseSqrt :? "`1.0 / sqrt x` (`inverseSqrt x`), a component at a time."
 inverseSqrt = _g.mgGpu_inverseSqrt
+select :? "`a` if `c`, else `b` (`select c a b`): without a branch, of numbers, vectors or bools."
 select = _g.mgGpu_select
+dot :? "The dot product of two vectors (`dot a b`), a float."
 dot = _g.mgGpu_dot
+cross :? "The cross product of two 3-vectors (`cross a b`)."
 cross = _g.mgGpu_cross
+length :? "The length of a vector, or the absolute value of a number (`length a`), a float."
 length = _g.mgGpu_length
+distance :? "The distance between two vectors or numbers (`distance a b`), a float."
 distance = _g.mgGpu_distance
+normalize :? "A vector scaled to length 1 (`normalize a`)."
 normalize = _g.mgGpu_normalize
+read :? "Element `i` of buffer `name` of the buffers `b`, `b.name i` (`read b name i`): `name` a string known when the code is made, as a library builds it."
 read = _g.mgGpu_read
+reflected :? "Direction `i` reflected off a surface of normal `n`, a unit vector (`reflected i n`): GLSL's and WGSL's `reflect`."
 reflected = _g.mgGpu_reflected
+refract :? "Direction `i` refracted through a surface of normal `n`, `eta` the ratio of the indices of refraction (`refract i n eta`); a vector of zeros where it is totally reflected."
 refract = _g.mgGpu_refract
+faceForward :? "`n` if `dot nref i` is below 0, else `n` negated (`faceForward n i nref`): a normal facing against `i`."
 faceForward = _g.mgGpu_faceForward
+transpose :? "A matrix's transpose, its columns made its rows (`transpose m`)."
 transpose = _g.mgGpu_transpose
+determinant :? "A matrix's determinant (`determinant m`), a float."
 determinant = _g.mgGpu_determinant
+countOneBits :? "How many of an i32's or a u32's 32 bits are 1 (`countOneBits x`), of its type."
 countOneBits = _g.mgGpu_countOneBits
+reverseBits :? "An i32's or a u32's 32 bits in reverse order (`reverseBits x`)."
 reverseBits = _g.mgGpu_reverseBits
+firstLeadingBit :? "The index of an i32's or a u32's highest bit set (of a negative i32, its highest bit clear), 0 the lowest (`firstLeadingBit x`); all ones (-1 as an i32) of 0 and of -1."
 firstLeadingBit = _g.mgGpu_firstLeadingBit
+firstTrailingBit :? "The index of an i32's or a u32's lowest bit set, 0 the lowest (`firstTrailingBit x`); all ones (-1 as an i32) of 0."
 firstTrailingBit = _g.mgGpu_firstTrailingBit
+bitcastU32 :? "An f32's bits as a u32 (`bitcastU32 x`; on the CPU a float is rounded to the nearest f32 first); of an i32, the same bits as a u32."
 bitcastU32 = _g.mgGpu_bitcastU32
+bitcastI32 :? "An f32's bits as an i32 (`bitcastI32 x`; on the CPU a float is rounded to the nearest f32 first); of a u32, the same bits as an i32."
 bitcastI32 = _g.mgGpu_bitcastI32
+bitcastF32 :? "The f32 whose bits are an i32's or a u32's (`bitcastF32 x`)."
 bitcastF32 = _g.mgGpu_bitcastF32
+pack4x8unorm :? "A `vec4`'s components, each kept in 0.0 to 1.0 and made a byte (times 255, rounded), in a u32, `x` in the lowest byte (`pack4x8unorm v`)."
 pack4x8unorm = _g.mgGpu_pack4x8unorm
+pack4x8snorm :? "A `vec4`'s components, each kept in -1.0 to 1.0 and made a signed byte (times 127, rounded), in a u32, `x` in the lowest byte (`pack4x8snorm v`)."
 pack4x8snorm = _g.mgGpu_pack4x8snorm
+pack2x16unorm :? "A `vec2`'s components, each kept in 0.0 to 1.0 and made 16 bits (times 65535, rounded), in a u32, `x` in the low half (`pack2x16unorm v`)."
 pack2x16unorm = _g.mgGpu_pack2x16unorm
+pack2x16snorm :? "A `vec2`'s components, each kept in -1.0 to 1.0 and made 16 signed bits (times 32767, rounded), in a u32, `x` in the low half (`pack2x16snorm v`)."
 pack2x16snorm = _g.mgGpu_pack2x16snorm
+pack2x16float :? "A `vec2`'s components as f16s, in a u32, `x` in the low half (`pack2x16float v`)."
 pack2x16float = _g.mgGpu_pack2x16float
+unpack4x8unorm :? "The `vec4` that `pack4x8unorm` packed in a u32 (`unpack4x8unorm u`): each byte over 255."
 unpack4x8unorm = _g.mgGpu_unpack4x8unorm
+unpack4x8snorm :? "The `vec4` that `pack4x8snorm` packed in a u32 (`unpack4x8snorm u`): each signed byte over 127, at least -1.0."
 unpack4x8snorm = _g.mgGpu_unpack4x8snorm
+unpack2x16unorm :? "The `vec2` that `pack2x16unorm` packed in a u32 (`unpack2x16unorm u`): each half over 65535."
 unpack2x16unorm = _g.mgGpu_unpack2x16unorm
+unpack2x16snorm :? "The `vec2` that `pack2x16snorm` packed in a u32 (`unpack2x16snorm u`): each signed half over 32767, at least -1.0."
 unpack2x16snorm = _g.mgGpu_unpack2x16snorm
+unpack2x16float :? "The `vec2` that `pack2x16float` packed in a u32 (`unpack2x16float u`): each half an f16."
 unpack2x16float = _g.mgGpu_unpack2x16float
--- Subgroups (the threads a GPU runs together: 32 on most), in kernels:
--- subgroupAdd Min Max InclusiveAdd ExclusiveAdd BroadcastFirst x (of the
--- threads still running, of a number or vector), subgroupShuffle x lane
--- (lane's x), subgroupAll Any b, subgroupElect () (True in one thread),
--- subgroupLane () and subgroupSize () (i32s). Where a device has none
--- (and in drawing, and on the CPU) a subgroup is one thread: x its own
--- sum, ExclusiveAdd 0, Elect True, Lane 0, Size 1; so code right for any
--- size is right there too. (Which threads are a subgroup is the GPU's:
--- not, say, 32 in a row of a workgroup's.)
+
+-- ── Subgroups ───────────────────────────────────────────────────
+-- (the GPU's in kernels, where the device has them; elsewhere a subgroup
+-- of one thread: see subgroupAdd's docstring)
+subgroupAdd :? """
+  The sum of `x`, a number or a vector, over the threads of this thread's
+  subgroup that are still running (`subgroupAdd x`).
+
+  A subgroup is the threads a GPU runs together (32 on most); which
+  threads they are is the GPU's (not, say, 32 in a row of a workgroup's).
+  Where a device has none (and in drawing, and on the CPU) a subgroup is
+  one thread: each `x` its own sum, `subgroupExclusiveAdd` 0,
+  `subgroupElect` `True`, `subgroupLane` 0 and `subgroupSize` 1; so code
+  right for any size is right there too.
+  """
 subgroupAdd = _g.mgGpu_subgroupAdd
+subgroupMin :? "The least `x`, a number or a vector, of the subgroup's running threads (`subgroupMin x`)."
 subgroupMin = _g.mgGpu_subgroupMin
+subgroupMax :? "The greatest `x`, a number or a vector, of the subgroup's running threads (`subgroupMax x`)."
 subgroupMax = _g.mgGpu_subgroupMax
+subgroupInclusiveAdd :? "The sum of `x`, a number or a vector, over the subgroup's running threads up to and including this one (`subgroupInclusiveAdd x`)."
 subgroupInclusiveAdd = _g.mgGpu_subgroupInclusiveAdd
+subgroupExclusiveAdd :? "The sum of `x`, a number or a vector, over the subgroup's running threads before this one (`subgroupExclusiveAdd x`): 0 in the first."
 subgroupExclusiveAdd = _g.mgGpu_subgroupExclusiveAdd
+subgroupBroadcastFirst :? "The `x` of the subgroup's first running thread (`subgroupBroadcastFirst x`)."
 subgroupBroadcastFirst = _g.mgGpu_subgroupBroadcastFirst
+subgroupShuffle :? "The `x` of the subgroup's thread `lane` (`subgroupShuffle x lane`)."
 subgroupShuffle = _g.mgGpu_subgroupShuffle
+subgroupAll :? "Whether `b` holds in all of the subgroup's running threads (`subgroupAll b`)."
 subgroupAll = _g.mgGpu_subgroupAll
+subgroupAny :? "Whether `b` holds in any of the subgroup's running threads (`subgroupAny b`)."
 subgroupAny = _g.mgGpu_subgroupAny
+subgroupElect :? "`True` in one of the subgroup's running threads, `False` in the others (`subgroupElect ()`)."
 subgroupElect = _g.mgGpu_subgroupElect
+subgroupLane :? "This thread's index in its subgroup, an i32 (`subgroupLane ()`)."
 subgroupLane = _g.mgGpu_subgroupLane
+subgroupSize :? "How many threads a subgroup has, an i32 (`subgroupSize ()`)."
 subgroupSize = _g.mgGpu_subgroupSize
--- | A vector as one of i32s, u32s or floats (toward zero, wrapping)
+
+-- ── Conversions, tables, derivatives ────────────────────────────
+toIvec :? "A vector as one of i32s (`toIvec v`), each component toward zero, wrapping."
 toIvec = _g.mgGpu_toIvec
+toUvec :? "A vector as one of u32s (`toUvec v`), each component toward zero, wrapping."
 toUvec = _g.mgGpu_toUvec
+toVecf :? "A vector as one of floats (`toVecf v`)."
 toVecf = _g.mgGpu_toVecf
--- | Element i of the list xs (known when compiling: numbers or vectors):
--- in shader code a constant array, read at i (an integer)
+table :? "Element `i` (an integer) of the list `xs`, known when compiling, of numbers or vectors (`table xs i`): in shader code a constant array, read at `i`."
 table = _g.mgGpu_table
--- | How a value (a number or a vector) changes from pixel to pixel, in a
--- fragment's code (dFdx, dFdy, fwidth); on the CPU, 0
+dpdx :? "How a value (a number or a vector) changes from pixel to pixel across the screen, in a fragment's code (`dpdx x`: `dFdx`); on the CPU, 0."
 dpdx = _g.mgGpu_dpdx
+dpdy :? "How a value (a number or a vector) changes from pixel to pixel down the screen, in a fragment's code (`dpdy x`: `dFdy`); on the CPU, 0."
 dpdy = _g.mgGpu_dpdy
+fwidth :? "How much a value (a number or a vector) changes from pixel to pixel in all, in a fragment's code (`fwidth x`); on the CPU, 0."
 fwidth = _g.mgGpu_fwidth
--- | Textures (scene3d's, by name: a name written, or one from outside):
--- sample name uv its colour at uv (a vec2: 0 0 its top left, 1 1 its
--- bottom right; filtered and wrapped as the texture says), a vec4, of its
--- largest image; sampleLevel name uv lod of its mipmap lod (0 the
--- largest, each next half the size; between them, blended); sampleGrad
--- name uv dx dy of the mipmaps of the size dx and dy say (how uv changes
--- from pixel to pixel: sh.dpdx uv, sh.dpdy uv, called before any if);
--- load name ij its texel ij (an ivec2, from its top left), a vec4;
--- texSize name its width and height (in pixels, a vec2 of floats: uv =
--- (x = s.frag.x; y = s.frag.y) / size); shadow name p, of a depth texture
--- (a frame's depth, drawn by depthInto), how much point p (x y z) is
--- the nearest thing its frame's camera saw there, 0 to 1: 1 lit, 0 in
--- shadow, between them at shadows' edges; 1 off the texture. On the
--- CPU: zeros (shadow: 1)
+
+-- ── Textures ────────────────────────────────────────────────────
+-- (scene3d's, by name: a name written, or one from outside, known when
+-- compiling; on the CPU, zeros (shadow: 1))
+sample :? """
+  A texture's color at `uv` (`sample name uv`), a `vec4`, of its largest
+  image: `uv` a `vec2`, 0 0 its top left and 1 1 its bottom right,
+  filtered and wrapped as the texture says.
+
+  Textures are scene3d's, by name: a string written, or one from outside,
+  known when compiling. On the CPU every texture read gives zeros.
+  """
 sample = _g.mgGpu_sample
+load :? "A texture's texel `ij` (`load name ij`), an `ivec2` from its top left: a `vec4`."
 load = _g.mgGpu_load
+texSize :? "A texture's width and height in pixels (`texSize name`), a `vec2` of floats: `uv = (x = s.frag.x; y = s.frag.y) / size`."
 texSize = _g.mgGpu_texSize
+sampleLevel :? "A texture's color at `uv` in its mipmap `lod` (`sampleLevel name uv lod`), a `vec4`: 0 the largest, each next half the size; between two, blended."
 sampleLevel = _g.mgGpu_sampleLevel
+sampleGrad :? "A texture's color at `uv` in the mipmaps of the size `dx` and `dy` say (`sampleGrad name uv dx dy`), a `vec4`: how `uv` changes from pixel to pixel, `dpdx uv` and `dpdy uv`, called before any `if`."
 sampleGrad = _g.mgGpu_sampleGrad
+shadow :? "Of a depth texture (a frame's depth, drawn by scene3d's `depthInto`), how much point `p` (`x y z`) is the nearest thing its frame's camera saw there (`shadow name p`), 0.0 to 1.0: 1 lit, 0 in shadow, between them at shadows' edges; 1 off the texture, and on the CPU."
 shadow = _g.mgGpu_shadow
 
 _p = import "prelude"
@@ -164,16 +246,43 @@ _s = import "std/string"
 
 -- ── Types ───────────────────────────────────────────────────────
 
+Ty :? """
+  The types of shader code, as the compiler tracks them: what `f32`,
+  `vec`, `struct` and the others give, what `compile` gives as its
+  `result`, and what `typeName` names. Other libraries read them by tag
+  (`tag t == "TV"`, `t.n`, `t.fields`).
+
+  - `TF`, `TI`, `TU`, `TB`: f32, i32, u32 and bool.
+  - `TV n e`: a vector of `n` components (2 to 4), `e` their kind: `"f"`
+    floats, `"i"` i32s, `"u"` u32s.
+  - `TM n`: an `n` x `n` matrix of floats, its columns `vec n`.
+  - `TS name tag fields`: a struct, `name` its name in the code, `tag` the
+    constructor of the records it is made from (`""` for a plain record,
+    and for a type from `struct`), and `fields` its fields, each
+    `(name; ty)` (as `field` and `halfField` make them).
+  - `TBufs fields`: the buffers a kernel reads (`buffers`).
+  - `TLI`, `TLF`: an integer or a float literal, not yet given the type of
+    what it meets (alone, i32 or f32).
+  - `TJ inner`: the `Just` of an `inner` that `toInt` gives, matched only
+    as `Just`.
+  - `TNone`: no type yet (where the types of a match's alternatives are
+    joined, the start); where a type is needed, f32.
+  """
 Ty = {TF; TI; TU; TB; TV n e; TM n; TS name tag fields; TBufs fields; TLI; TLF; TJ inner; TNone}
 
+f32 :? "The type f32, a 32-bit float (float in GLSL, f32 in WGSL)."
 f32 = TF
+i32 :? "The type i32, a 32-bit signed integer (int in GLSL, i32 in WGSL)."
 i32 = TI
+u32 :? "The type u32, a 32-bit unsigned integer (uint in GLSL, u32 in WGSL)."
 u32 = TU
+bool :? "The type bool."
 bool = TB
+vec :? "The type of a vector of `n` floats, 2 to 4 (`vec3` in GLSL, `vec3f` in WGSL); any other `n` is an error."
 vec n = if (n >= 2 && n <= 4) (TV n "f") (error "shader: a vector has 2 to 4 components")
--- | A vector of i32s (ivec n), of u32s (uvec n): made with toIvec,
--- toUvec, or read (buffers, a function's parameters)
+ivec :? "The type of a vector of `n` i32s, 2 to 4 (`ivec3`, `vec3i`): made with `toIvec`, or read from a buffer or a parameter."
 ivec n = _vecE (vec n).n "i"
+uvec :? "The type of a vector of `n` u32s, 2 to 4 (`uvec3`, `vec3u`): made with `toUvec`, or read from a buffer or a parameter."
 uvec n = _vecE (vec n).n "u"
 -- (a vector of n: of floats (e "f"), i32s ("i") or u32s ("u"))
 _vecE n e = TV n e
@@ -184,41 +293,53 @@ _elemTy t = t ->
 _elemTyOf e = if (e == "i") TI (if (e == "u") TU TF)
 _elemKey t = if (_same t TI) "i" (if (_same t TU) "u" "f")
 _isFloatVec t = _vecN t > 0 && _elemOf t == "f"
--- | A square matrix, n x n (its columns vec n)
+mat :? "The type of a square matrix of floats, `n` x `n` (2 to 4), its columns `vec n`."
 mat n = if (n >= 2 && n <= 4) (TM n) (error "shader: a matrix has 2 to 4 columns")
--- | Buffers a kernel reads, by name, each of elements of a type: fields
--- from field (see compile)
+buffers :? (
+  summary = "The type of the buffers a compute kernel reads, as a parameter: `b.pos j` is element `j` of buffer `pos`, read as `mgb_pos[j]`."
+  params = (fields = "The buffers, each a `field` of its name and its elements' type.")
+  returns = "A `TBufs`: the function's own parameters leave it out; the program running the kernel declares the buffers."
+)
 buffers fields = TBufs fields
--- | A struct type, its fields from field
+struct :? (
+  summary = "A struct type."
+  params = (name = "Its name in the code."; fields = "Its fields, each from `field` or `halfField`.")
+  returns = "A `TS`; in the code each field is a member named `m` and its name made safe (`pos` is `mpos`)."
+)
 struct name fields = TS name "" fields
+field :? "A struct's field (or a buffer), named `n`, of type `t`."
 field n t = (name = n; ty = t)
--- | A struct's field of floats (an f32 or a vector of them) kept as f16s
--- in its buffer, half the bytes: in code an f32 as any other (each read
--- made an f32, each write an f16; 11 bits of precision kept, to 65504).
--- Where the device has no f16 (and WebGL2's), an f32.
+halfField :? """
+  A struct's field `n` of floats, `t` an f32 or a vector of them, kept as
+  f16s in its buffer, half the bytes. In code it is an f32 as any other:
+  each read made an f32, each write an f16 (11 bits of precision kept, up
+  to 65504). Where the device has no f16 (and in WebGL2), an f32. Of any
+  other type, an error.
+  """
 halfField n t = if (_same t TF || (tag t == "TV" && _elemOf t == "f")) (name = n; ty = t; half = True) \
   (error ("shader: a half field is an f32 or a vector of them, not a " + _show t))
 _isHalf f = default False (getField f "half")
 -- (a half field's WGSL type: f16, vec<n>h)
 _halfTy t = if (_same t TF) "f16" ("vec" + toString t.n + "h")
 
--- | A number as an integer (i32 in shader code), toward zero, as toInt
--- does (an integer stays as it is)
+int :? "A number as an integer (an i32 in shader code), toward zero, as `toInt` does; an integer stays as it is."
 int x = default 0 (toInt x)
--- | A number as a u32, toward zero (0 for a negative one, as WGSL's u32();
--- of a float below 2 ** 31)
+uint :? "A number as a u32, toward zero; 0 of a negative one, as WGSL's `u32()`. Of a float, one below `2 ** 31`."
 uint x = UInt' 32 (if (x < 0) 0 (int x))
--- | x shifted left by k bits, x * 2 ** k: x << k in shader code
+shl :? "`x` shifted left by `k` bits, `x * 2 ** k`: `x << k` in shader code."
 shl x k = x * (2 ** k)
--- | x shifted right by k bits, x / 2 ** k: of a u32, x >> k in shader
--- code (of an i32, a division, as on the CPU: toward zero)
+shr :? "`x` shifted right by `k` bits, `x / 2 ** k`: of a u32, `x >> k` in shader code; of an i32, a division, toward zero as on the CPU."
 shr x k = x / (2 ** k)
 
 -- (GLSL, or C++ written as GLSL is: see cpu.mi, whose prelude gives C++
 -- GLSL's types and functions)
 _gl lang = lang == "glsl" || lang == "cpp"
 
--- | A type's name in "glsl", "wgsl" or "cpp"
+typeName :? (
+  summary = "A type's name in the code, as a program using the code declares its uniforms and buffers."
+  params = (lang = "`\"glsl\"`, `\"wgsl\"`, or `\"cpp\"` (C++ written as GLSL is: GLSL's names)."; t = "A type (a `Ty`).")
+  returns = "Its name, as `vec3` in GLSL and `vec3f` in WGSL, or a struct's own name; of `buffers`, an error."
+)
 typeName lang t = t ->
   TF = if (_gl lang) "float" "f32"
   TI = if (_gl lang) "int" "i32"
@@ -301,8 +422,7 @@ _show t = t ->
 
 -- ── Names ───────────────────────────────────────────────────────
 
--- | A milang name as a GLSL/WGSL one: letters and digits kept, the rest
--- as _xNNNx (so never two _ in a row)
+safe :? "A milang name as a GLSL or WGSL one: ASCII letters and digits kept, each other byte as `_xNNNx` (its value), so never two `_` in a row."
 safe n = join "" (map (\i -> _safeByte (default 0 (byteAt n i))) (range 0 (len n)))
 _safeByte b = if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) (fromByte b) ("_x" + toString b + "x")
 
@@ -333,15 +453,25 @@ _needs t = t ->
 _isOwn t = tag t /= "TBufs"
 _typed t o = o <- (decls = concat (_needs t) o.decls)
 
--- A compiled value: its type, and its code at a type (its own, or what a
--- literal's turns into) in a language
+CE :? "A value compiled to shader code (internal): `CE ty gen`, `ty` its type and `gen lang t` its code in `lang` at type `t` (its own, or what a literal's turns into): statements before it, the expression, and the structs and uniforms it uses."
 CE = {CE ty gen}
 _ce t g = CE t g
 _gen ce lang t = ce.gen lang t
 
--- What a name is: a value, or a function (inlined where called), or a
--- recursive helper (a loop: from reflect's defs, or a block's, with the
--- block's scope)
+CR :? """
+  What a name stands for while shader code is compiled (internal):
+
+  - `RVal ce`: a value, compiled (a `CE`).
+  - `RFn param body env`: a function, put where it is called.
+  - `RDef name`: a helper defined at the top level (one of `reflect`'s
+    defs).
+  - `RRec name lam env`: a recursive helper of a block, made a loop, with
+    the block's scope.
+  - `RBuiltin name`: a builtin.
+  - `RBufs name fields`: a `buffers` parameter.
+  - `RBuf name ty`: one of its buffers, of elements of type `ty`, read at
+    an index.
+  """
 CR = {RVal ce; RFn param body env; RDef name; RRec name lam env; RBuiltin name; RBufs name fields; RBuf name ty}
 
 -- ── Compiling ───────────────────────────────────────────────────
@@ -350,12 +480,29 @@ CR = {RVal ce; RFn param body env; RDef name; RRec name lam env; RBuiltin name; 
 -- for names); loops (the helpers being made loops); loop (Nothing, or the
 -- loop being made: name, vars, arity, result))
 
--- | The function name of parameters params (types) computing f, in GLSL
--- and WGSL: (glsl; wgsl; result; uniforms), each uniform (name; id; ty;
--- val), read as mgu_<id> (GLSL) or mgu.u_<id> (WGSL)
+compile :? (
+  summary = "The function `name` of parameters of the types `params`, computing `f`, in GLSL and WGSL."
+  params = (name = "The function's name in the code."; params = "Its parameters' types (`f32`, `vec 3`, `struct ...`, `buffers ...`)."; f = "A milang function of that many parameters, in what shader code can do (see the module's docstring).")
+  returns = """
+    A record:
+
+    - `glsl`, `wgsl`: the function's source, the structs it needs
+      declared before it;
+    - `result`: the type it gives;
+    - `uniforms`: what `f` uses from outside, each `(name; id; ty; val)`,
+      read as `mgu_<id>` (GLSL) or `mgu.u_<id>` (WGSL), `val` a number
+      or the list of a vector's or matrix's numbers;
+    - `textures`: the names of the textures it reads.
+
+    What shader code cannot do is an error.
+    """
+)
 compile name params f = _compileR "" name params (reflect f)
--- | compile, with options: prefix, put before each uniform's id (for
--- functions in one program: a vertex stage's and a fragment stage's)
+compileWith :? (
+  summary = "`compile`, with options."
+  params = (opts = "`(prefix = ..)`: a string put before each uniform's id (and the names of helpers made functions), to keep apart the uniforms of functions in one program, as a vertex stage's and a fragment stage's."; name = "As `compile`'s."; params = "As `compile`'s."; f = "As `compile`'s.")
+  returns = "What `compile` gives."
+)
 compileWith opts name params f = _compileR opts.prefix name params (reflect f)
 _compileR up name params r = _finish name params (_bodyOfR up name params r)
 _bodyOfR up name params r =
@@ -364,9 +511,11 @@ _bodyOfR up name params r =
   ps = _lamParams code n
   if (len ps < n) (error ("shader: " + name + " takes " + toString n + " parameters")) \
     (_bodyOf up r params ps (_lamBody code n))
--- | compile, for one language (lang: "glsl", "wgsl", or "cpp", C++ written
--- as GLSL is, for the CPU: see cpu/cpu.mi): (code; result; uniforms;
--- names, the function's parameters' names)
+compileFor :? (
+  summary = "`compile`, for one language."
+  params = (lang = "`\"glsl\"`, `\"wgsl\"`, or `\"cpp\"`: C++ written as GLSL is, for the CPU (kernels' cpu module)."; name = "As `compile`'s."; params = "As `compile`'s."; f = "As `compile`'s.")
+  returns = "A record: `code`, the function's source in `lang`; `result`; `uniforms` (as `compile`'s); and `names`, the function's parameters' names in `f`."
+)
 compileFor lang name params f =
   r = reflect f
   _finishFor lang name params (_bodyOfR "" name params r) (_lamParams (_hoisted r.code) (len params))
@@ -422,8 +571,7 @@ _structCpp s =
     " " + s.name + "() = default; " + s.name + "(" + join ", " (map (\x -> typeName "glsl" (_default x.f.ty) + " a" + toString x.i) fs) + ") : " + \
     join ", " (map (\x -> _member x.f.name + "(a" + toString x.i + ")") fs) + " {} };"
 
--- | The declarations type t needs in lang (its structs, those of their
--- fields first): for a program using values of it from elsewhere
+declsOf :? "The declarations type `t` needs in `lang` (`\"glsl\"`, `\"wgsl\"` or `\"cpp\"`): its structs, those of their fields first, one to a line, for a program that uses values of it from elsewhere (as a buffer's elements)."
 declsOf lang t = join "\n" (map (\d -> _structText lang d) (_uniqueBy (\d -> d.name) (_needs t)))
 
 _uniqueBy key xs = _uniqueFrom key xs []
@@ -1251,9 +1399,10 @@ _unpackText name n w =
 
 -- ── Matches ─────────────────────────────────────────────────────
 
--- A match's alternatives, each as tests of the value, names bound, a
--- guard and a body; one that cannot match its type is left out. value:
--- the match gives a value (r<path>); else each body is a loop's step.
+M :? "How one of a match's patterns meets the value's type (internal): `MNever`, it cannot match (the alternative is left out); `MOk tests binds`, the tests of the value it makes and the names it binds."
+-- (A match's alternatives, each as tests of the value, names bound, a
+-- guard and a body. value: the match gives a value (r<path>); else each
+-- body is a loop's step.)
 M = {MNever; MOk tests binds}
 _caseWith c ast body value = _caseOf c ast body value (_scrutinee (_sub c "s") ast.scrutinee)
 -- (if's test, cond -> {False = 0; Nil = 0; Nothing = 0; v = _truthy v}:

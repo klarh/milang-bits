@@ -1,16 +1,29 @@
--- Example usage of the argparse library
+module :? """
+  An example of argparse (`argparse/argparse.mi`, imported as `ap`): a
+  program with one flag and one option that prints its help text and then
+  the result of parsing its own arguments.
+
+  It shows a spec made with `ap.flag` and `ap.opt`, `ap.helpText`, and
+  `ap.parseWorld` reading the program's arguments. Run it from its
+  directory with arguments to see them parsed:
+
+      milang run sample_usage.mi -- -v --output=out.txt file.mi
+  """
 ap = import "argparse.mi"
 
+spec :? "The example's options: a `-v`/`--verbose` flag and a `-o`/`--output` option that defaults to `\"a.out\"`."
 spec = [
   ap.flag "v" "verbose" "increase verbosity",
   ap.opt "o" "output" "output file" "a.out"
 ]
 
+handleOk :? "Print `\"verbose mode on\"` when the parsed `result` has the verbose flag set; 0 otherwise. (Not called by `main`.)"
 handleOk result world = \
   if (result.options.verbose == 1) \
     (world.io.println "verbose mode on") \
     (0)
 
+main :? "Print the help text for `spec`, a blank line, and the result of parsing the program's arguments."
 main world =
   world.io.println (ap.helpText "myapp" "example app" spec)
   world.io.println ""

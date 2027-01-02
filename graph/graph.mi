@@ -1,93 +1,118 @@
--- graph: directed graph data structure
---
--- Edge-list representation with string-encoded adjacency for fast lookup.
--- Provides construction, querying, and basic analysis.
--- Note: traversal algorithms (BFS/DFS/topo sort) require recursion
--- and are not yet supported due to milang module import constraints.
+module :? """
+  Directed graphs as values: building them, and asking about nodes,
+  edges, neighbors and degrees.
+
+  A graph is a record `(nodes = …; edges = …; adj = …)`: `nodes` is the
+  list of nodes in the order they were added, `edges` the list of edges as
+  records `(from = …; to = …)`, also in order, and `adj` the edges written
+  as text (`"|a>b|b>c|"`) so that `hasEdge` is one search. Nodes can be
+  any values; they are compared by `toString`, so `1` and `"1"` are the
+  same node. Every operation gives a new graph.
+
+      g = import "graph/graph.mi"
+      gr = g.fromEdges ["a", "b", "c"] [["a", "b"], ["b", "c"]]
+      g.neighbors gr "a"    -- ["b"]
+      g.sources gr          -- ["a"]
+      g.hasEdge gr "b" "a"  -- 0
+
+  Caveats:
+
+  - Nothing is checked: `addEdge` does not add its nodes, `addNode` adds a node that is already there again, and an edge added twice is there twice.
+  - `hasEdge` can be wrong for nodes whose text holds `|` or `>`.
+  - There are no traversals (breadth-first, depth-first, topological sort) yet.
+  """
 {at; push} = import "std/list"
 
--- Create an empty graph
+empty :? "The graph with no nodes and no edges."
 empty = (nodes = []; edges = []; adj = "|")
 
--- Add a node
+addNode :? "The graph with node `n` added at the end of its nodes (even when it is there already)."
 addNode g n = setField g "nodes" (push g.nodes n)
 
--- Helper to build edge record
+makeEdge :? "The edge record `(from = from; to = to)`."
 makeEdge from to = (from = from; to = to)
 
--- Add a directed edge
+addEdgeInner :? "Internal: the graph with `edge_rec` added to its edges and `adj_str` as its `adj` text."
 addEdgeInner g edge_rec adj_str = \
   setField (setField g "edges" (push g.edges edge_rec)) "adj" adj_str
+addEdge :? "The graph with an edge from `from` to `to` added. The nodes are not added: add them with `addNode`."
 addEdge g from to = \
   addEdgeInner g (makeEdge from to) \
     (g.adj + toString from + ">" + toString to + "|")
 
--- Add an undirected edge (both directions)
+addEdgeU :? "The graph with an edge each way between `a` and `b`: `a` to `b`, then `b` to `a`."
 addEdgeU g a b = addEdge (addEdge g a b) b a
 
--- Check if a directed edge exists
+hasEdge :? "1 when the graph has an edge from `from` to `to`, otherwise 0 (see the module's caveat on `|` and `>`)."
 hasEdge g from to = \
   indexOf g.adj ("|" + toString from + ">" + toString to + "|") >= 0
 
--- Get successor nodes (outgoing neighbors)
+neighbors :? "The nodes the edges from `n` go to (its successors), in the order the edges were added."
 neighbors g n = \
   map (\e -> e.to) (filter (\e -> toString e.from == toString n) g.edges)
 
--- Get predecessor nodes (incoming neighbors)
+inNeighbors :? "The nodes the edges to `n` come from (its predecessors), in the order the edges were added."
 inNeighbors g n = \
   map (\e -> e.from) (filter (\e -> toString e.to == toString n) g.edges)
 
--- Out-degree (number of outgoing edges)
+outDegree :? "The number of edges from `n`."
 outDegree g n = len (neighbors g n)
 
--- In-degree (number of incoming edges)
+inDegree :? "The number of edges to `n`."
 inDegree g n = len (inNeighbors g n)
 
--- Total degree (in + out)
+degree :? "The number of edges to and from `n`: `inDegree` plus `outDegree` (a loop counts twice)."
 degree g n = (inDegree g n) + (outDegree g n)
 
--- Number of nodes
+nodeCount :? "The number of nodes (a node added twice counts twice)."
 nodeCount g = len g.nodes
 
--- Number of edges
+edgeCount :? "The number of edges."
 edgeCount g = len g.edges
 
--- Check if node exists
+hasNode :? "1 when `n` is one of the graph's nodes, otherwise 0."
 hasNode g n = any (\x -> toString x == toString n) g.nodes
 
--- Get all edges from a node
+edgesFrom :? "The edges from `n`, as records `(from = …; to = …)`."
 edgesFrom g n = filter (\e -> toString e.from == toString n) g.edges
 
--- Get all edges to a node
+edgesTo :? "The edges to `n`, as records `(from = …; to = …)`."
 edgesTo g n = filter (\e -> toString e.to == toString n) g.edges
 
--- Remove all edges from a node (returns new graph)
+rebuildAdjStep :? "Internal: the `adj` text `acc` with edge `e` written after it."
 rebuildAdjStep acc e = acc + toString e.from + ">" + toString e.to + "|"
+rebuildAdj :? "Internal: the `adj` text of a list of edges."
 rebuildAdj edges_list = fold rebuildAdjStep "|" edges_list
+removeEdgesFrom :? "The graph without the edges from `n`; its nodes stay."
 removeEdgesFrom g n = \
   setField (setField g \
     "edges" (filter (\e -> toString e.from /= toString n) g.edges)) \
     "adj" (rebuildAdj (filter (\e -> toString e.from /= toString n) g.edges))
 
--- Remove all edges to a node
+removeEdgesTo :? "The graph without the edges to `n`; its nodes stay."
 removeEdgesTo g n = \
   setField (setField g \
     "edges" (filter (\e -> toString e.to /= toString n) g.edges)) \
     "adj" (rebuildAdj (filter (\e -> toString e.to /= toString n) g.edges))
 
--- Get source nodes (nodes with in-degree 0)
+sources :? "The nodes no edge goes to (in-degree 0), in the order of `nodes`."
 sources g = filter (\n -> inDegree g n == 0) g.nodes
 
--- Get sink nodes (nodes with out-degree 0)
+sinks :? "The nodes no edge comes from (out-degree 0), in the order of `nodes`."
 sinks g = filter (\n -> outDegree g n == 0) g.nodes
 
--- Check if graph has no edges
+isEmpty :? "1 when the graph has no edges (it may still have nodes), otherwise 0."
 isEmpty g = len g.edges == 0
 
--- Build graph from node list and edge pair list
--- fromEdges ["a", "b", "c"] [["a", "b"], ["b", "c"]]
+feNodeStep :? "Internal: `addNode acc n`, one step of `fromEdges`."
 feNodeStep acc n = addNode acc n
+feEdgeStep :? "Internal: `acc` with the edge a pair `[from, to]` gives (a missing end is `\"\"`), one step of `fromEdges`."
 feEdgeStep acc pair = addEdge acc (default "" (head pair)) (default "" (at pair 1))
 
+fromEdges :? (
+  summary = "A graph of a list of nodes and a list of edges."
+  params = (nodes = "The nodes, in order."; edge_pairs = "The edges, each a two-element list `[from, to]`; a missing element is taken as `\"\"`.")
+  example = "`fromEdges [\"a\", \"b\", \"c\"] [[\"a\", \"b\"], [\"b\", \"c\"]]`"
+)
 fromEdges nodes edge_pairs = \
   fold feEdgeStep (fold feNodeStep empty nodes) edge_pairs

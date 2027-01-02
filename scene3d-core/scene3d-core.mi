@@ -1,39 +1,58 @@
--- scene3d-core: 3-D scenes as values, and the messages that draw them
---
--- A program draws through world.page, and what is behind it draws:
--- scene3d-web (milang-bits-web) on a page, with WebGPU or WebGL2;
--- scene3d-native (this repository) in a window of its own, with
--- wgpu-native. Both re-export this module, so a program imports one of
--- them, and the same program draws with either:
---
---   scene = import "scene3d-native/scene3d-native.mi"   -- or scene3d-web
---   main world =
---     _ = scene.open world (id = "s"; width = 640; height = 360)
---     _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
---     _ = scene.draw world "s" (scene.frame (scene.camera [0.0, 1.0, 5.0] [0.0, 0.0, 0.0]) \
---       [scene.item "ring" |> scene.colored 1.0 0.8 0.2 |> scene.turned 0.0 0.5 0.0])
---
--- (scene3d-native's programs take their world from scene.world world:
--- see there.)
---
--- A mesh is sent once (mesh world id name m): positions, normals (none:
--- computed), colours (rgb a vertex; none: white) and triangles (indices).
--- box, sphere, torus and grid (a height field: terrain) make them. Each
--- frame then draws items: a mesh at a place (at), turned (yaw about y,
--- pitch about x, roll about z: radians), scaled, coloured (rgba times the
--- vertices' colours), lit or unlit, as seen by a camera (eye, target, up,
--- fov in degrees, near and far), lit by a light (a direction, colour and
--- ambient), in fog (a colour from near to far: none unless given), on a
--- clear colour. Change a frame or item with <-, or the helpers:
---
---   scene.frame cam items <- (light = scene.light [0.3, -1.0, 0.2] [1.0, 1.0, 0.9] 0.25; fog = scene.fog [0.6, 0.7, 0.9] 40.0 120.0)
---
--- When the scene is ready, a (kind = "scene.ready"; data = (id; backend;
--- error)) message says which backend draws it: "webgpu" (on a page, or
--- wgpu-native), "webgl2" (a page without WebGPU), or "none", and error
--- why not the others. frames and pointer messages: "frame" messages
--- (name; t; dt), the next after the program draws; "pointer" messages
--- (name; type; x; y; buttons; pointerId) in the scene's units.
+module :? """
+  3D scenes as values, and the messages that draw them through
+  `world.page`.
+
+  A program draws through `world.page`, and what is behind it draws:
+  scene3d-web (milang-bits-web) on a page, with WebGPU or WebGL2;
+  scene3d-native (this repository) in a window of its own, with
+  wgpu-native. Both re-export this module, so a program imports one of
+  them, and the same program draws with either:
+
+      scene = import "scene3d-native/scene3d-native.mi"   -- or scene3d-web
+      main world =
+        _ = scene.open world (id = "s"; width = 640; height = 360)
+        _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
+        _ = scene.draw world "s" (scene.frame (scene.camera [0.0, 1.0, 5.0] [0.0, 0.0, 0.0]) \
+          [scene.item "ring" |> scene.colored 1.0 0.8 0.2 |> scene.turned 0.0 0.5 0.0])
+
+  (scene3d-native's programs take their world from `scene.world world`:
+  see there.)
+
+  A mesh is sent once (`mesh world id name m`): positions, normals (none:
+  computed), colors (r g b for each vertex; none: white) and triangles
+  (indices). `box`, `sphere`, `torus` and `grid` (a height field: terrain)
+  make them, and `meshOf` any other. Each frame (`frame`, drawn with
+  `draw`) then draws items (`item`): a mesh at a place (`at`), turned
+  (`turned`: yaw about y, pitch about x, roll about z, in radians),
+  scaled, colored (r g b a times the vertices' colors), lit or `unlit`, as
+  seen by a `camera` (eye, target, up, field of view in degrees, near and
+  far), lit by a `light` (a direction, a color and the ambient light), in
+  `fog` (a color from near to far: none unless given), on a clear color.
+  Change a frame or an item with `<-`, or the helpers:
+
+      scene.frame cam items <- (light = scene.light [0.3, -1.0, 0.2] [1.0, 1.0, 0.9] 0.25; fog = scene.fog [0.6, 0.7, 0.9] 40.0 120.0)
+
+  Beyond that, milang functions run on the GPU (through the shader
+  package): an item's surface can be computed per pixel (`shaded`) and
+  its vertices placed (`vertex`); frames can draw into textures
+  (`texture`, `into`, `post`) and shadows (`depthInto`); and buffers kept
+  on the GPU are computed by kernels (`kernel`, `buffer`, `run`, `read`),
+  an item drawn once for each element of one (`instances`).
+
+  Messages come back to the program as the page's:
+
+  - `(kind = "scene.ready"; data = (id; backend; error))` when the scene
+    is ready: `backend` is the one that draws it, `"webgpu"` (on a page, or
+    wgpu-native), `"webgl2"` (a page without WebGPU) or `"none"`, and
+    `error` why not the others.
+  - `"frame"` messages `(name; t; dt)`, after `frames`: the next one after
+    the program draws (or skips, `skip`).
+  - `"pointer"` messages `(name; type; x; y; buttons; pointerId)`, after
+    `pointer`, in the scene's units.
+  - `"scene.data"` messages, after `read`.
+
+  Needs milang 0.7.1 or newer.
+  """
 
 shader = import "../shader/shader.mi"
 _m = import "std/math"
@@ -41,119 +60,154 @@ _l = import "std/list"
 
 -- ── Frames ──────────────────────────────────────────────────────
 
--- A frame's blend says how what it draws is laid over what is there:
--- "alpha" (unless given: by its alpha), "premultiplied" (its colour
--- already times its alpha), "none" (replaced), or "add", "subtract",
--- "multiply", "min" or "max" of the colours (these last neither hidden
--- behind what is nearer nor hiding what is further):
---
---   scene.frame cam glows <- (blend = "add")
+frame :? (
+  summary = """
+    What to draw: `items` seen by `camera`, lit by `defaultLight`, with
+    no fog (`noFog`), on black (its clear color, r g b). A record of the
+    fields camera, light, fog, clear and items, changed with `<-` or with
+    `lights`, `into`, `intoAll`, `depthInto` and `passes`.
 
--- | What to draw: items seen by camera, with the default light, no fog,
--- on black
+    Its `blend` (none unless given) says how what it draws is laid over
+    what is there: `"alpha"` (by its alpha, the default),
+    `"premultiplied"` (its color already times its alpha), `"none"`
+    (replaced), or `"add"`, `"subtract"`, `"multiply"`, `"min"` or
+    `"max"` of the colors (these last neither hidden behind what is
+    nearer nor hiding what is further):
+
+        scene.frame cam glows <- (blend = "add")
+    """
+  params = (camera = "A `camera`."; items = "The items to draw (`item`), a list.")
+)
 frame camera items = (camera = camera; light = defaultLight; fog = noFog; clear = [0.0, 0.0, 0.0]; items = items)
--- | A frame drawn into a texture (see Textures) rather than on screen
+into :? "The frame `fr` drawn into the texture `name` (see `texture`) rather than on screen."
 into name fr = fr <- (target = [name])
--- | A frame whose depth is drawn into a texture (of format "depth"; see
--- Textures), for shadows
+depthInto :? (
+  summary = """
+    The frame `fr` with its depth drawn into the texture `name`, of
+    format `"depth"` (see `texture`), for shadows; no colors are drawn
+    unless `into` says where.
+
+    Shadows: the frame drawing the depth is seen from the light (its
+    camera the light's, `orthographic` for a light from far away), a pass
+    (`passes`) before the frame that reads it with `sh.shadow name p`:
+
+        _ = scene.texture world "s" "sun" (width = 2048; height = 2048; format = "depth")
+        sunCam = scene.camera [10.0, 20.0, 5.0] [0.0, 0.0, 0.0] |> scene.orthographic 15.0
+        shade s = scene.lit s (r = 1.0; g = 1.0; b = 1.0) * (0.3 + 0.7 * sh.shadow "sun" s.pos)
+        scene.frame cam items |> scene.passes [scene.frame sunCam items |> scene.depthInto "sun"]
+    """
+)
 depthInto name fr = if (_has fr "target") (fr <- (depthTarget = name)) (fr <- (depthTarget = name; target = []))
--- | A frame drawn into textures, names, at once: a shading function's
--- color into the first, its color1, color2 and color3 into the others
+intoAll :? "The frame `fr` drawn into the textures `names` (one to four; more or fewer is an error) at once: a shading function's `color` into the first, and its `color1`, `color2` and `color3` into the others (see `shaded`)."
 intoAll names fr = if (len names < 1 || len names > 4) (error "scene.intoAll: one to four textures") (fr <- (target = names))
--- | A frame with frames drawn before it, frs, in turn, each into its
--- textures (into): drawn and redrawn together
+passes :? "The frame `fr` with the frames `frs` drawn before it, in turn, each into its own textures (`into`, `intoAll`, `depthInto`): all of them drawn together, each time `fr` is."
 passes frs fr = fr <- (passes = frs)
--- | A camera at eye looking at target (up y; 60 degrees; 0.1 to 1000)
+camera :? "A camera at `eye` looking at `target` (lists x y z), up along y, seeing 60 degrees (`fov`) from 0.1 (`near`) to 1000 (`far`): a record of `eye`, `target`, `up`, `fov`, `near` and `far`, changed with `<-`."
 camera eye target = (eye = eye; target = target; up = [0.0, 1.0, 0.0]; fov = 60.0; near = 0.1; far = 1000.0)
--- | A camera seeing without perspective: h above and below where it looks
--- (and as far either side as the picture's shape says)
+orthographic :? "The camera `cam` seeing without perspective: `h` above and below where it looks, and as far either side as the picture's shape says."
 orthographic h cam = cam <- (ortho = h)
--- | A light from a direction (it shines along dir), its colour, and the
--- ambient light (0 to 1)
+light :? (
+  summary = "A frame's one light: from a direction, with its color, and the ambient light."
+  params = (dir = "The way it shines, a list x y z."; color = "Its color, a list r g b."; ambient = "The ambient light, 0 to 1.")
+)
 light dir color ambient = (dir = dir; color = color; ambient = ambient)
+defaultLight :? "The light a `frame` has unless given: white, shining along `[0.4, -1.0, 0.3]`, with ambient light 0.3."
 defaultLight = light [0.4, -1.0, 0.3] [1.0, 1.0, 1.0] 0.3
--- | A frame lit by lights, one to four (sunLight, pointLight), and the
--- ambient light (0 to 1), instead of its one light
+lights :? "The frame `fr` lit by the lights `ls` (one to four: `sunLight`, `pointLight`; more or fewer is an error), and the ambient light `ambient` (0 to 1), instead of its one `light`."
 lights ls ambient fr = if (len ls < 1 || len ls > 4) (error "scene.lights: one to four lights") (fr <- (lights = ls; ambient = ambient))
--- | A light from far away, shining along dir, of a colour
+sunLight :? "A light from far away, for `lights`: shining along `dir` (x y z), of the color `color` (r g b)."
 sunLight dir color = (kind = "dir"; dir = dir; pos = [0.0, 0.0, 0.0]; color = color; range = 0.0)
--- | A light at pos shining every way, of a colour: as bright as color at
--- a distance of 1, falling off as 1/r^2, and smoothly to none at range
--- (0: no end)
+pointLight :? (
+  summary = "A light at a point shining every way, for `lights`: as bright as its color at a distance of 1, falling off as 1/r², and smoothly to none at `range`."
+  params = (pos = "Where it is, a list x y z."; color = "Its color, a list r g b."; range = "Where it ends (0: no end).")
+)
 pointLight pos color range = (kind = "point"; dir = [0.0, -1.0, 0.0]; pos = pos; color = color; range = range)
--- | Fog: colour, from near (none) to far (all)
+fog :? "Fog of the color `color` (r g b), none at the distance `near` and all of it at `far`."
 fog color near far = (color = color; near = near; far = far)
+noFog :? "No fog: a frame's unless given."
 noFog = fog [0.0, 0.0, 0.0] 0.0 0.0
 
--- | An item: a mesh, at 0 0 0, not turned, scale 1, white, lit
+item :? "An item: the mesh named `mesh`, at 0 0 0, not turned, scale 1, white and lit. A record of the fields mesh, pos, rot, scale, color and lit, changed with `<-` or the helpers (`at`, `turned`, `colored`, ...)."
 item mesh = (mesh = mesh; pos = [0.0, 0.0, 0.0]; rot = [0.0, 0.0, 0.0]; scale = [1.0, 1.0, 1.0]; color = [1.0, 1.0, 1.0, 1.0]; lit = True)
+at :? "The item `it` placed at `x` `y` `z`."
 at x y z it = it <- (pos = [x, y, z])
+turned :? "The item `it` turned, in radians: `yaw` about y, `pitch` about x and `roll` about z."
 turned yaw pitch roll it = it <- (rot = [yaw, pitch, roll])
+scaled :? "The item `it` scaled by `s` in every direction."
 scaled s it = it <- (scale = [s, s, s])
+scaled3 :? "The item `it` scaled by `sx`, `sy` and `sz` along x, y and z."
 scaled3 sx sy sz it = it <- (scale = [sx, sy, sz])
+colored :? "The item `it` colored `r` `g` `b` (0 to 1, opaque), times its vertices' colors."
 colored r g b it = it <- (color = [r, g, b, 1.0])
+coloredA :? "The item `it` colored `r` `g` `b` with alpha `a` (0 to 1), times its vertices' colors."
 coloredA r g b a it = it <- (color = [r, g, b, a])
+unlit :? "The item `it` drawn in its colors as they are, not lit."
 unlit it = it <- (lit = False)
 
 -- ── Shading ─────────────────────────────────────────────────────
-
--- An item's surface can be computed by a milang function of its own:
--- shaded f item draws item with f s as the colour of each of its points
--- (pixels), r g b (a) from 0 to 1, of s, what is known there:
---
---   pos         where the point is (x y z, in the scene)
---   normal      the surface's direction there (x y z, unit length)
---   color       the item's colour times its vertices' (r g b a)
---   eye         where the camera is (x y z)
---   lightDir    the direction the light shines along (x y z, unit length)
---   lightColor  the light's colour (r g b)
---   ambient     the ambient light (0 to 1)
---   light0, light1, light2, light3: each light here (dir: the way it
---               shines here, unit length; color: its colour here, fallen
---               off; a frame's lights past its last, black). lightDir and
---               lightColor are light0's
---   front       whether the triangle faces the camera (a bool)
---   frag        the pixel: x y (from the top left, in pixels) and its
---               depth z (0 near, 1 far)
---   view        the camera's view (a matrix)
---   proj        the camera's projection (a matrix)
---
--- f gives the colour, or a record of it, color, and of either of
---
---   depth       the point's depth instead (0 near, 1 far: proj's, a
---               clip position's z / w): for shapes drawn on stand-ins,
---               spheres on squares, say
---   discard     a bool: when true the point is not drawn at all
---   color1, color2, color3: colours for a frame's other textures (intoAll)
---
--- sh.sample "name" uv reads a texture (see Textures) at uv (0 0 its top
--- left, 1 1 its bottom right), sh.load "name" ij a texel of it, and
--- sh.texSize "name" its size, in shading functions and vertex functions
--- alike.
---
--- sh.dpdx, sh.dpdy and sh.fwidth give how a value changes from pixel to
--- pixel (on the CPU: 0); call them before any if.
---
--- f runs on the GPU: it is translated into WGSL or GLSL (the shader
--- package), so it computes with numbers, vectors (records x y z, or
--- r g b) and records of them, with lets, ifs and helpers; values it uses
--- from outside (the time, say) are sent with each frame. Fog is applied
--- after it. lit s rgb lights a colour as an item is lit without f:
---
---   stripes s = scene.lit s (if (m.sin (s.pos.y * 12.0) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.3; g = 0.1; b = 0.1))
---   scene.item "ring" |> scene.shaded stripes
-
--- An item given a vertex function first (see Vertices) has the fields
--- that function gives beyond clip, pos, normal and color in s too.
 
 _surfaceStd = [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
   shader.field "color" (shader.vec 4), shader.field "eye" (shader.vec 3), shader.field "lightDir" (shader.vec 3), \
   shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32, shader.field "front" shader.bool, \
   shader.field "frag" (shader.vec 3), shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4), \
   shader.field "light0" lightAt, shader.field "light1" lightAt, shader.field "light2" lightAt, shader.field "light3" lightAt]
--- (a light, where a point is: the way it shines and its colour there)
+lightAt :? "The shader struct `Light` of a light where a point is: `dir` (the way it shines there) and `color` (its color there, fallen off); the type of a `surface`'s `light0` to `light3`."
 lightAt = shader.struct "Light" [shader.field "dir" (shader.vec 3), shader.field "color" (shader.vec 3)]
+surface :? "The shader struct `Surface` of what a shading function is given (`s`, see `shaded`), without the fields a vertex function adds."
 surface = shader.struct "Surface" _surfaceStd
+shaded :? (
+  summary = """
+    The item `it` with its surface computed by a milang function: each
+    of its points (pixels) is colored `f s`, r g b (a) from 0 to 1, of
+    `s`, what is known there:
+
+    - `pos`: where the point is (x y z, in the scene)
+    - `normal`: the surface's direction there (x y z, unit length)
+    - `color`: the item's color times its vertices' (r g b a)
+    - `eye`: where the camera is (x y z)
+    - `lightDir`: the direction the light shines along (x y z, unit length)
+    - `lightColor`: the light's color (r g b)
+    - `ambient`: the ambient light (0 to 1)
+    - `light0`, `light1`, `light2`, `light3`: each light here (`dir`: the
+      way it shines here, unit length; `color`: its color here, fallen
+      off; a frame's lights past its last, black). `lightDir` and
+      `lightColor` are `light0`'s
+    - `front`: whether the triangle faces the camera (a bool)
+    - `frag`: the pixel: x y (from the top left, in pixels) and its depth
+      z (0 near, 1 far)
+    - `view`: the camera's view (a matrix)
+    - `proj`: the camera's projection (a matrix)
+
+    An item given a vertex function first (`vertex`) has the fields that
+    function gives beyond `clip`, `pos`, `normal` and `color` in `s` too.
+
+    `f` gives the color, or a record of it, `color`, and of any of:
+
+    - `depth`: the point's depth instead (0 near, 1 far: `proj`'s, a clip
+      position's z / w): for shapes drawn on stand-ins, spheres on
+      squares, say
+    - `discard`: a bool: when true the point is not drawn at all
+    - `color1`, `color2`, `color3`: colors for a frame's other textures
+      (`intoAll`)
+
+    Anything else is an error. `sh.sample "name" uv` reads a texture (see
+    `texture`) at `uv` (0 0 its top left, 1 1 its bottom right),
+    `sh.load "name" ij` a texel of it, and `sh.texSize "name"` its size,
+    in shading functions and vertex functions alike. `sh.dpdx`, `sh.dpdy`
+    and `sh.fwidth` give how a value changes from pixel to pixel (on the
+    CPU: 0); call them before any `if`.
+
+    `f` runs on the GPU: it is translated into WGSL or GLSL (the shader
+    package), so it computes with numbers, vectors (records x y z, or
+    r g b) and records of them, with lets, ifs and helpers; values it uses
+    from outside (the time, say) are sent with each frame. Fog is applied
+    after it. `lit s rgb` lights a color as an item is lit without `f`:
+
+        stripes s = scene.lit s (if (m.sin (s.pos.y * 12.0) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.3; g = 0.1; b = 0.1))
+        scene.item "ring" |> scene.shaded stripes
+    """
+  params = (f = "The shading function, of `s`."; it = "An item (`item`).")
+)
 shaded f it =
   extras = _extrasOf it
   it <- (shade = _shadeOf extras (shader.compileWith (prefix = "f") "mg_shade" [_surfaceWith extras] f))
@@ -184,8 +238,7 @@ _more acc f k = _colorOk f.ty (acc <- (more = concat acc.more [(k = k; n = f.ty.
 _uniformsOf c = map (\u -> (name = u.id; ty = _uniformTy u.ty; val = u.val)) c.uniforms
 _uniformTy t = shader.typeName "glsl" t
 
--- | A colour (r g b) lit at s as an unshaded item is: the ambient light,
--- and each light where the surface faces it
+lit :? "The color `rgb` (r g b) lit at `s` (a shading function's, see `shaded`) as an item without a shading function is: times the ambient light plus each light's color, where the surface faces it, by how squarely."
 lit s rgb =
   a = _lightOn s.normal s.light0
   b = _lightOn s.normal s.light1
@@ -199,46 +252,53 @@ _lightOn n l =
 
 -- ── Vertices ────────────────────────────────────────────────────
 
--- An item's vertices can be placed by a milang function of its own:
--- vertex f item draws item with each vertex where f v says, v what is
--- known of it:
---
---   pos         where it is in the mesh (x y z)
---   normal      the mesh's normal there (x y z)
---   color       the item's colour times the vertex's (r g b a)
---   index       its index in the mesh (an integer)
---   model       the item's place, turn and scale (a matrix: see below)
---   view        the camera's view (a matrix)
---   proj        the camera's projection (a matrix)
---   eye         where the camera is (x y z)
---
--- f gives the vertex's clip-space position (x y z w): proj * (view *
--- (model * p)) puts it where the item would be. Or f gives a record of
--- it, clip, and of any of
---
---   pos         where the vertex is in the scene, for fog and shading (x y z)
---   normal      the surface's direction there (x y z)
---   color       its colour (r g b a)
---
--- (not given: as without f), and of values of its own: numbers and
--- vectors, interpolated across each triangle (integers are not: they are
--- the first vertex's). A shaded item's function has those in s too (give
--- the item its vertex function first). A matrix is a record of its
--- columns c0 c1 c2 c3 (each x y z w); the operators of ops (+ - * / of
--- vectors and matrices) compute with them:
---
---   {(+); (-); (*); (/)} = scene.ops
---   wave t v =
---     p = v.pos + (x = 0.0; y = 0.2 * m.sin (v.pos.x * 4.0 + t); z = 0.0)
---     w = v.model * (x = p.x; y = p.y; z = p.z; w = 1.0)
---     (clip = v.proj * (v.view * w); pos = (x = w.x; y = w.y; z = w.z); height = p.y)
---   scene.item "grid" |> scene.vertex (wave t) |> scene.shaded (\s -> scene.lit s (r = s.height; g = 0.5; b = 1.0))
-
--- | + - * / of vectors and matrices (shader's ops)
+ops :? "`+ - * /` of vectors and matrices (`shader.ops`), on the CPU and in shading, vertex and kernel functions alike: `{(+); (-); (*); (/)} = scene.ops`."
 ops = shader.ops
+vertexIn :? "The shader struct `Vertex` of what a vertex function is given (`v`, see `vertex`), without an item's attributes and instances."
 vertexIn = shader.struct "Vertex" [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
   shader.field "color" (shader.vec 4), shader.field "index" shader.i32, shader.field "model" (shader.mat 4), \
   shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4), shader.field "eye" (shader.vec 3)]
+vertex :? (
+  summary = """
+    The item `it` with each vertex placed where `f v` says, `v` what is
+    known of it:
+
+    - `pos`: where it is in the mesh (x y z)
+    - `normal`: the mesh's normal there (x y z)
+    - `color`: the item's color times the vertex's (r g b a)
+    - `index`: its index in the mesh (an integer)
+    - `model`: the item's place, turn and scale (a matrix)
+    - `view`: the camera's view (a matrix)
+    - `proj`: the camera's projection (a matrix)
+    - `eye`: where the camera is (x y z)
+    - the mesh's attributes (`attributes`) and the element of an
+      instance (`instances`), by name
+
+    `f` gives the vertex's clip-space position (x y z w):
+    `proj * (view * (model * p))` puts it where the item would be. Or `f`
+    gives a record of it, `clip`, and of any of
+
+    - `pos`: where the vertex is in the scene, for fog and shading (x y z)
+    - `normal`: the surface's direction there (x y z)
+    - `color`: its color (r g b a)
+
+    (not given: as without `f`), and of values of its own: numbers and
+    vectors, interpolated across each triangle (integers are not: they are
+    the first vertex's). A shaded item's function has those in `s` too:
+    give the item its vertex function before its shading function
+    (`shaded`), or it is an error. A matrix is a record of its columns
+    `c0` `c1` `c2` `c3` (each x y z w); the operators of `ops` compute
+    with them:
+
+        {(+); (-); (*); (/)} = scene.ops
+        wave t v =
+          p = v.pos + (x = 0.0; y = 0.2 * m.sin (v.pos.x * 4.0 + t); z = 0.0)
+          w = v.model * (x = p.x; y = p.y; z = p.z; w = 1.0)
+          (clip = v.proj * (v.view * w); pos = (x = w.x; y = w.y; z = w.z); height = p.y)
+        scene.item "grid" |> scene.vertex (wave t) |> scene.shaded (\s -> scene.lit s (r = s.height; g = 0.5; b = 1.0))
+    """
+  params = (f = "The vertex function, of `v`."; it = "An item (`item`).")
+)
 vertex f it = if (_has it "shade") (error "scene: give an item its vertex function before its shading (shaded reads what it gives)") \
   (it <- (vert = _vertOf (shader.compileWith (prefix = "v") "mg_vertex" [_vertexInOf it] f)))
 -- (an item drawn for each element of a buffer: inst, its element, and
@@ -269,49 +329,48 @@ _isIntTy t = tag t == "TI" || tag t == "TU" || (tag t == "TV" && default "f" (ge
 
 -- ── Textures ────────────────────────────────────────────────────
 
--- A texture is an image on the GPU, by name: drawn into by frames (into,
--- intoAll), read by items' shading and vertex functions (sh.sample,
--- sh.load, sh.texSize), so a scene can be drawn in passes: positions and
--- normals into textures, say, and then a pass over the whole screen
--- (post) shading each pixel from them.
---
---   _ = scene.texture world "s" "lit" (width = 0; height = 0; format = "rgba16f")
---   glow s = sh.sample "lit" s.uv * 1.5
---   scene.draw world "s" (scene.frame cam [scene.post glow] |> scene.passes [scene.frame cam items |> scene.into "lit"])
---
--- format: "rgba8" (0 to 1, 8 bits each), "rgba16f" (16-bit floats),
--- "rgba32f" (32-bit), "r8", "r16f", "r32f", "rg8", "rg16f", "rg32f" (red,
--- or red and green, alone: of a colour read, the others 0, alpha 1), or
--- "depth" (see Shadows); width and height 0: the canvas's, in pixels,
--- following it as it changes. A texture's uv is 0 0 at its top left, as
--- on screen. And:
---
---   filter      "linear" (unless given: blended between texels) or
---               "nearest" (the nearest one's)
---   wrap        "clamp" (unless given: its edges' colours past them),
---               "repeat" or "mirror" (each next copy reversed)
---   mipmaps     True: halved copies of it made, each time it is drawn
---               into or given, for sh.sampleLevel and sh.sampleGrad
---
--- 32-bit floats are filtered where the device can, else nearest.
---
--- Shadows: depthInto name draws a frame's depth into a texture of format
--- "depth" (and no colours, unless into says where), its camera the
--- light's (orthographic for a light from far away); a pass before the
--- frame that reads it with sh.shadow name p:
---
---   _ = scene.texture world "s" "sun" (width = 2048; height = 2048; format = "depth")
---   sunCam = scene.camera [10.0, 20.0, 5.0] [0.0, 0.0, 0.0] |> scene.orthographic 15.0
---   shade s = scene.lit s (r = 1.0; g = 1.0; b = 1.0) * (0.3 + 0.7 * sh.shadow "sun" s.pos)
---   scene.frame cam items |> scene.passes [scene.frame sunCam items |> scene.depthInto "sun"]
+texture :? (
+  summary = """
+    Make a texture: an image on the GPU, by name, drawn into by frames
+    (`into`, `intoAll`) and read by items' shading and vertex functions
+    (`sh.sample`, `sh.load`, `sh.texSize`), so a scene can be drawn in
+    passes: positions and normals into textures, say, and then a pass over
+    the whole screen (`post`) shading each pixel from them.
 
--- | A texture, name: (width; height; format), as above
+        _ = scene.texture world "s" "lit" (width = 0; height = 0; format = "rgba16f")
+        glow s = sh.sample "lit" s.uv * 1.5
+        scene.draw world "s" (scene.frame cam [scene.post glow] |> scene.passes [scene.frame cam items |> scene.into "lit"])
+
+    A texture's uv is 0 0 at its top left, as on screen. 32-bit floats are
+    filtered where the device can, else nearest. An option not among
+    those below is an error.
+    """
+  params = (
+    world = "The program's world: sends with `world.page.send`."
+    id = "The scene's id."
+    name = "The texture's name."
+    o = """
+      Its options: `width` and `height` (in pixels; 0, the default: the
+      canvas's, following it as it changes), `format` (`"rgba8"`, the
+      default: 0 to 1, 8 bits each; `"rgba16f"`: 16-bit floats;
+      `"rgba32f"`: 32-bit; `"r8"`, `"r16f"`, `"r32f"`, `"rg8"`, `"rg16f"`,
+      `"rg32f"`: red, or red and green, alone (of a color read, the others
+      0, alpha 1); or `"depth"`, see `depthInto`), `filter` (`"linear"`,
+      the default: blended between texels; or `"nearest"`: the nearest
+      one's), `wrap` (`"clamp"`, the default: its edges' colors past them;
+      `"repeat"`; or `"mirror"`: each next copy reversed) and `mipmaps`
+      (`True`: halved copies of it made, each time it is drawn into or
+      given, for `sh.sampleLevel` and `sh.sampleGrad`; `False`).
+      """
+  )
+)
 texture world id name o = world.page.send (kind = "scene.texture"; data = _texData id name o [])
--- | A texture of an image: width by height pixels, each r g b a (0 to 1,
--- a list of 4 numbers or a record), its top row first
+image :? (
+  summary = "Make a texture of an image (format `\"rgba8\"`, see `texture`)."
+  params = (world = "The program's world: sends with `world.page.send`."; id = "The scene's id."; name = "The texture's name."; width = "Its width, in pixels."; height = "Its height, in pixels."; pixels = "Its `width` × `height` pixels (another number of them is an error), its top row first, each r g b a from 0 to 1: a list of 4 numbers or a record.")
+)
 image world id name width height pixels = imageWith world id name (width = width; height = height) pixels
--- | An image, as image, with a texture's options (filter; wrap; mipmaps;
--- format: rgba8, rgba16f or rgba32f), o its width and height too
+imageWith :? "A texture of an image, as `image` makes, with a texture's options (`filter`, `wrap`, `mipmaps`, and `format`: `\"rgba8\"`, `\"rgba16f\"` or `\"rgba32f\"`; see `texture`), `o` holding its `width` and `height` too."
 imageWith world id name o pixels = if (len pixels /= o.width * o.height) (error "scene.image: width x height pixels") \
   (if (not (any (\f -> f == default "rgba8" (getField o "format")) ["rgba8", "rgba16f", "rgba32f"])) (error "scene.image: its format is rgba8, rgba16f or rgba32f") \
   (world.page.send (kind = "scene.texture"; data = _texData id name o (_l.flatMap _rgba pixels))))
@@ -322,22 +381,23 @@ _texData id name o data = if (not (any (\f -> f == default "rgba8" (getField o "
   (id = id; name = name; width = default 0 (getField o "width"); height = default 0 (getField o "height"); format = default "rgba8" (getField o "format") \
   ; filter = default "linear" (getField o "filter"); wrap = default "clamp" (getField o "wrap"); mipmaps = default False (getField o "mipmaps"); data = data)))
 _formats = ["rgba8", "rgba16f", "rgba32f", "r8", "r16f", "r32f", "rg8", "rg16f", "rg32f", "depth"]
--- | An item over all of what a frame draws into: f shades each pixel (as
--- shaded's f, the colour), s.uv where it is (0 0 the top left, 1 1 the
--- bottom right)
+post :? "An item over all of what a frame draws into, for a pass over the whole screen: `f` shades each pixel, as `shaded`'s function does, with `s.uv` where it is (0 0 the top left, 1 1 the bottom right). See `texture`."
 post f = item "mg_full" |> unlit |> vertex _full |> shaded f
 _full v = (clip = (x = v.pos.x; y = v.pos.y; z = 0.0; w = 1.0); uv = (x = (v.pos.x + 1.0) * 0.5; y = (1.0 - v.pos.y) * 0.5))
 
 -- ── Instances ───────────────────────────────────────────────────
 
--- instances name t item draws item once for each element of buffer name
--- (see Computing; WebGPU only), of type t: where the element's pos is
--- (or the element, a vec 3), added to the item's place; or, given a
--- vertex function (after instances), where it says, v.inst the element
--- and v.instance its index.
---
---   scene.item "ball" |> scene.instances "parts" particle
+instances :? (
+  summary = """
+    The item `it` drawn once for each element of the buffer `name` (see
+    `kernel`; WebGPU only), of type `t`: where the element's `pos` is (or
+    the element, a `vec 3`), added to the item's place; or, given a vertex
+    function (after `instances`, or it is an error), where it says,
+    `v.inst` the element and `v.instance` its index.
 
+        scene.item "ball" |> scene.instances "parts" particle
+    """
+)
 instances name t it = if (_has it "vert") (error "scene: give an item its instances before its vertex function (it reads them)") \
   (it <- (inst = (name = name; t = t; layout = _layout t; ty = shader.typeName "wgsl" t; decls = shader.declsOf "wgsl" t; pos = _instPos t)))
 -- (where an element says it is: the element, its pos, or nowhere)
@@ -346,36 +406,31 @@ _instPos t = if (tag t == "TV" && t.n == 3) "e" \
 
 -- ── Meshes ──────────────────────────────────────────────────────
 
--- | A mesh of its own: positions, normals ([] to compute them), colours
--- ([] for white), each flat (x y z, or r g b, a vertex), and indices
--- (three a triangle). (Lists of other lengths are an error when it is sent.)
+meshOf :? (
+  summary = "A mesh of its own, for `mesh`. Lists of other lengths than these are an error when it is sent."
+  params = (positions = "Its vertices' positions, flat: x y z for each vertex."; normals = "Their normals, flat, x y z for each vertex, or `[]` to compute them."; colors = "Their colors, flat, r g b for each vertex, or `[]` for white."; indices = "Its triangles: three indices a triangle (see `topology` for others).")
+)
 meshOf positions normals colors indices = (positions = positions; normals = normals; colors = colors; indices = indices)
 
--- | A mesh's indices as triangles (three a triangle, the default), lines
--- (two a line), points, or strips ("line-strip", "triangle-strip": each
--- index after the first (two) one more)
+topology :? "The mesh `m` with its indices read as `t`: `\"triangles\"` (three a triangle, the default), `\"lines\"` (two a line), `\"points\"`, `\"line-strip\"` or `\"triangle-strip\"` (each index after the first (two) one more). Anything else is an error."
 topology t m = if (not (any (\k -> k == t) ["triangles", "lines", "points", "line-strip", "triangle-strip"])) \
   (error "scene.topology: triangles, lines, points, line-strip or triangle-strip") (m <- (topology = t))
--- | A mesh's own values a vertex, name: xs (numbers, or vectors of 2 to 4
--- floats, one a vertex), read by vertex functions of items given
--- attributes naming them
+attribute :? "The mesh `m` with values of its own for each vertex, named `name`: `xs`, one for each vertex, numbers or vectors of 2 to 4 floats (lists or records), read by the vertex functions of items given `attributes` naming them."
 attribute name xs m = m <- (attrs = concat (default [] (getField m "attrs")) [(name = name; data = _flatAttr xs)])
 _flatAttr xs = _l.flatMap (\x -> if (typeOf x == "Record") (map (\f -> float (_fieldOf x f)) (fieldNames x)) [float x]) xs
 _fieldOf r f = getField r f ->
   Just {val = v} = v
   _ = 0.0
--- | An item's mesh has these attributes (fields: name; type, f32 or vec n),
--- in its vertex function's v by name (give them before vertex)
+attributes :? "The item `it` with its mesh's attributes (`attribute`) in its vertex function's `v` by name: `fs` a list of shader fields (`shader.field name type`, the type `f32` or `vec n`). Give them before the vertex function (`vertex`), or it is an error."
 attributes fs it = if (_has it "vert") (error "scene: give an item its attributes before its vertex function (it reads them)") \
   (it <- (attrs = map _attrOf fs))
 _attrOf f = if (tag f.ty == "TF") (name = f.name; id = shader.safe f.name; k = 1; t = f.ty) \
   (if (tag f.ty == "TV" && default "f" (getField f.ty "e") == "f") (name = f.name; id = shader.safe f.name; k = f.ty.n; t = f.ty) \
    (error ("scene.attributes: " + f.name + " is a float or a vector of floats")))
--- | An item's triangles facing away ("back"), or toward ("front"), the
--- camera not drawn ("none": all drawn, the default)
+culled :? "The item `it` with its triangles facing away from the camera (`side` `\"back\"`) or toward it (`\"front\"`) not drawn; `\"none\"`, the default: all drawn."
 culled side it = if (not (any (\k -> k == side) ["back", "front", "none"])) (error "scene.culled: back, front or none") (it <- (cull = side))
 
--- | A box, w x h x d, about 0 0 0
+box :? "A box mesh of `w` × `h` × `d` (along x, y and z) about 0 0 0."
 box w h d =
   x = w / 2.0
   y = h / 2.0
@@ -390,7 +445,7 @@ box w h d =
     (_l.flatMap (\i -> map (\k -> k + 4 * i) [0, 1, 2, 0, 2, 3]) (range 0 6))
 _face a b c d n = (positions = concat a (concat b (concat c d)); normals = concat n (concat n (concat n n)))
 
--- | A sphere of radius r, segs around and rings from pole to pole
+sphere :? "A sphere mesh of radius `r` about 0 0 0: `segs` segments around and `rings` rings from pole to pole."
 sphere r segs rings =
   vs = _l.flatMap (\i -> map (\j -> _spherePoint r (_m.pi * float i / float rings) (_m.tau * float j / float segs)) (range 0 (segs + 1))) (range 0 (rings + 1))
   meshOf (_l.flatMap (\v -> v.p) vs) (_l.flatMap (\v -> v.n) vs) [] (_gridIndices rings segs)
@@ -398,8 +453,10 @@ _spherePoint r th ph =
   n = [_m.sin th * _m.cos ph, _m.cos th, _m.sin th * _m.sin ph]
   (p = map (\c -> c * r) n; n = n)
 
--- | A torus about the y axis: big radius R, tube radius r, segs around and
--- sides around the tube
+torus :? (
+  summary = "A torus mesh about the y axis, centered on 0 0 0."
+  params = (big = "The big radius, to the middle of the tube."; r = "The tube's radius."; segs = "The segments around the axis."; sides = "The sides around the tube.")
+)
 torus big r segs sides =
   vs = _l.flatMap (\i -> map (\j -> _torusPoint big r (_m.tau * float i / float segs) (_m.tau * float j / float sides)) (range 0 (sides + 1))) (range 0 (segs + 1))
   meshOf (_l.flatMap (\v -> v.p) vs) (_l.flatMap (\v -> v.n) vs) [] (_gridIndices segs sides)
@@ -407,8 +464,10 @@ _torusPoint big r u v =
   n = [_m.cos v * _m.cos u, _m.sin v, _m.cos v * _m.sin u]
   (p = [(big + r * _m.cos v) * _m.cos u, r * _m.sin v, (big + r * _m.cos v) * _m.sin u]; n = n)
 
--- | A height field w x d about 0 0 0 (x across, z deep), n x n squares:
--- y = height x z, its colour color x y z ([r, g, b]); normals computed
+grid :? (
+  summary = "A height field (terrain) mesh of `w` × `d` about 0 0 0 (x across, z deep), of `n` × `n` squares; normals are computed."
+  params = (w = "Its width, along x."; d = "Its depth, along z."; n = "The squares along each side."; height = "The height y at x z: `height x z`."; color = "The color at x y z: `color x y z`, a list r g b.")
+)
 grid w d n height color =
   pts = _l.flatMap (\i -> map (\j -> _gridPoint w d n height color i j) (range 0 (n + 1))) (range 0 (n + 1))
   meshOf (_l.flatMap (\p -> p.p) pts) [] (_l.flatMap (\p -> p.c) pts) (_gridIndices n n)
@@ -423,101 +482,84 @@ _quad a w = [a, a + w, a + 1, a + 1, a + w, a + w + 1]
 
 -- ── Computing ───────────────────────────────────────────────────
 
--- Buffers of numbers, vectors and records of them can be kept on the GPU,
--- by name, and computed by kernels: milang functions run on the GPU once
--- for each element of their output (WebGPU only: WebGL2 has no compute).
--- kernel ins f is f i b computing element i, b reading the buffers ins
--- names (fields: name and element type), any element of them: b.pos j.
---
---   {(+); (-); (*); (/)} = scene.ops
---   particle = shader.struct "Particle" [shader.field "pos" (shader.vec 3), shader.field "vel" (shader.vec 3)]
---   fall dt i b =
---     p = b.parts i
---     (pos = p.pos + p.vel * dt; vel = p.vel + (x = 0.0; y = 0.0 - 9.8 * dt; z = 0.0))
---   _ = scene.buffer world "s" "a" particle start
---   _ = scene.run world "s" (scene.kernel [shader.field "parts" particle] (fall dt)) (from = (parts = "a"); out = "b"; n = 1000)
---   _ = scene.read world "s" "b"      -- a "scene.data" message: (id; name; data; error)
---
--- The output's elements are records (or vectors or numbers) as f gives
--- them, in the order f gives their fields; a kernel reading what another
--- wrote reads it with a type of the same fields, in that order. A buffer
--- is written by one kernel at a time and not read by the kernel writing
--- it (but its own element, by update below): run two buffers in turn (a
--- to b, then b to a), or copy one into another. Values f uses from
--- outside are sent with each run.
---
---   scene.update t ins f      in place: f i me b gives element i's new
---                             value, me its value now (of type t); the
---                             run's out is made beforehand. A thread sees
---                             its own element only, so none races
---   scene.separate k          k (a kernel or an update) of a record, its
---                             fields each into a buffer of its own: run
---                             with outs = (field = buffer; ..) in place of
---                             out (an update's: each made beforehand; me
---                             the record of their elements)
---   scene.copy world id a b   buffer a's elements into b (made, or made
---                             again, as a is)
---
--- How many elements a run computes can be found on the GPU, not known to
--- the program (GPU-sized work): a run's count = (buffer; at) reads it from
--- element at of a buffer of i32s or u32s, at most n (n then the most it
--- can be; outputs are made n long). Compacting what to compute:
---
---   scene.append ins f        f i b gives (keep; val), keep a bool: the
---                             vals kept, in out, packed from 0 in no
---                             order. Run with (from; out; counts; n;
---                             cap): out cap long (n unless said), counts
---                             one i32, how many were kept: above cap,
---                             cap of them in out, and the rest dropped
---                             but counted (make out longer, and run
---                             again). Then a run of what was kept:
---                             count = (buffer = counts; at = 0); n = cap
---   scene.counted name at it  item it drawn as many times as element at
---                             of buffer name says (at most its instances)
---
---   moved dt i p b = p <- (pos = p.pos + p.vel * dt)
---   _ = scene.run world "s" (scene.update particle [] (moved dt)) (from = (); out = "a"; n = 1000)
---
--- A kernel run often is defined once, and run by its name: its code is
--- not sent again with each run (the values f uses from outside are then
--- those it was defined with: define it again for others).
---
---   _ = scene.define world "s" "fall" (scene.kernel [shader.field "parts" particle] (fall dt))
---   _ = scene.run world "s" "fall" (from = (parts = "a"); out = "b"; n = 1000)
+kernel :? (
+  summary = """
+    A kernel: a milang function run on the GPU once for each element of
+    its output (WebGPU only: WebGL2 has no compute), computing buffers of
+    numbers, vectors and records of them kept on the GPU by name
+    (`buffer`). `f i b` computes element `i`, `b` reading the buffers
+    `ins` names, any element of them: `b.pos j`. Run it with `run`.
 
--- | A kernel: f i b, element i of its output, b reading the buffers ins
--- names (fields: name; element type)
+        {(+); (-); (*); (/)} = scene.ops
+        particle = shader.struct "Particle" [shader.field "pos" (shader.vec 3), shader.field "vel" (shader.vec 3)]
+        fall dt i b =
+          p = b.parts i
+          (pos = p.pos + p.vel * dt; vel = p.vel + (x = 0.0; y = 0.0 - 9.8 * dt; z = 0.0))
+        _ = scene.buffer world "s" "a" particle start
+        _ = scene.run world "s" (scene.kernel [shader.field "parts" particle] (fall dt)) (from = (parts = "a"); out = "b"; n = 1000)
+        _ = scene.read world "s" "b"      -- a "scene.data" message: (id; name; data; error)
+
+    The output's elements are records (or vectors or numbers) as `f` gives
+    them, in the order `f` gives their fields; a kernel reading what
+    another wrote reads it with a type of the same fields, in that order.
+    A buffer is written by one kernel at a time and not read by the kernel
+    writing it (but its own element, by `update`): run two buffers in turn
+    (a to b, then b to a), or `copy` one into another. Values `f` uses from
+    outside are sent with each run (or kept with the kernel, `define`).
+
+    Other kernels: `update` (in place), `separate` (a record's fields each
+    into a buffer), `reduce`, `scatter`, `accumulate`, `append`, `bin`,
+    `scan`, `order`, `tiled`, `shared` and `paint`; `sized` sets a
+    kernel's workgroups.
+    """
+  params = (ins = "The buffers it reads: a list of shader fields, `shader.field name type`."; f = "The function of `i` and `b`.")
+)
 kernel ins f = _kernelOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
 _kernelOf ins c = (wgsl = c.wgsl; out = _layout c.result; outTy = shader.typeName "wgsl" c.result; uniforms = _uniformsOf c \
   ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins \
   ; outFields = _outFields c.result; textures = _texturesOf c)
 -- (a record's fields, as separate writes them: each its buffer's)
 _outFields t = if (tag t == "TS") (map (\f -> (name = f.name; id = shader.safe f.name; member = "m" + shader.safe f.name; ty = shader.typeName "wgsl" f.ty; layout = _layout f.ty)) t.fields) []
--- | A kernel updating its output in place: f i me b, me element i as it
--- is (t its type), gives its new value
+update :? (
+  summary = """
+    A kernel updating its output in place: `f i me b` gives element `i`'s
+    new value, `me` its value now (of type `t`); `f` giving another type is
+    an error. The run's `out` is made beforehand. A thread sees its own
+    element only, so none races.
+
+        moved dt i p b = p <- (pos = p.pos + p.vel * dt)
+        _ = scene.run world "s" (scene.update particle [] (moved dt)) (from = (); out = "a"; n = 1000)
+    """
+  params = (t = "The type of the output's elements."; ins = "The buffers it reads, as `kernel` takes them."; f = "The function of `i`, `me` and `b`.")
+)
 update t ins f = _updateOf t ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, t, shader.buffers ins] f)
 _updateOf t ins c = if (shader.typeName "wgsl" c.result /= shader.typeName "wgsl" t) \
   (error ("scene.update: f gives a " + shader.typeName "wgsl" c.result + ", not the " + shader.typeName "wgsl" t + " it updates (make it with t's fields, as t <- (..) does)")) \
   ((_kernelOf ins c) <- (kind = "update"))
--- | Kernel k (a kernel or an update) of a record, its fields each into a
--- buffer of its own (run with outs = (field = buffer; ..))
+separate :? "The kernel `k` (a `kernel` or an `update`) of a record, its fields each into a buffer of its own: run with `outs = (field = buffer; ..)` in place of `out` (an update's: each made beforehand; `me` the record of their elements). Anything else is an error."
 separate k = if (len k.outFields == 0) (error "scene.separate: a kernel whose result is a record (its fields: the buffers)") \
   (if (not (any (\x -> x == default "map" (getField k "kind")) ["map", "update"])) (error "scene.separate: a kernel or an update") (k <- (outs = k.outFields)))
--- | A kernel reducing: element g of its output is combine's fold of f g k
--- b for k from 0 to count g b - 1, from the output type's zero (its
--- numbers 0): combine a b of two values of f's type, with zero as its
--- identity, and associative (a sum, say), as the order it folds in is not
--- k's. Each element is a workgroup's: 64 threads, each folding every 64th
--- k, then their 64 values folded together. count g b is an i32 (0 or
--- less: the element is zero); f, count and combine are named functions,
--- as kernel's f is. f and combine give the same type: records each makes
--- (a buffer's element is a struct of its own name). (WebGPU only, as
--- kernels are.)
---
---   pairSum g k b = b.terms (g * 64 + k)
---   n64 g b = 64
---   added a c = (f = a.f + c.f; t = a.t + c.t)
---   sums = scene.reduce [shader.field "terms" term] n64 pairSum added
+reduce :? (
+  summary = """
+    A kernel reducing: element `g` of its output is `combine`'s fold of
+    `f g k b` for `k` from 0 to `count g b - 1`, from the output type's
+    zero (its numbers 0). Each element is a workgroup's: 64 threads, each
+    folding every 64th `k`, then their 64 values folded together. `f`,
+    `count` and `combine` are named functions, as `kernel`'s `f` is.
+    (WebGPU only, as kernels are.)
+
+        pairSum g k b = b.terms (g * 64 + k)
+        n64 g b = 64
+        added a c = (f = a.f + c.f; t = a.t + c.t)
+        sums = scene.reduce [shader.field "terms" term] n64 pairSum added
+    """
+  params = (
+    ins = "The buffers it reads, as `kernel` takes them."
+    count = "How many values element `g` folds: `count g b`, an i32 (0 or less: the element is zero)."
+    f = "The `k`th value of element `g`: `f g k b`."
+    combine = "Two values as one: `combine a b`, with zero as its identity, and associative (a sum, say), as the order it folds in is not `k`'s. It gives what `f` gives (records each makes: a buffer's element is a struct of its own name), or it is an error."
+  )
+)
 reduce ins count f combine = _reduceOf ins \
   (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.i32, shader.buffers ins] f) \
   (shader.compileWith (prefix = "kn") "mg_count" [shader.i32, shader.buffers ins] count) combine
@@ -528,70 +570,25 @@ _reduceWith ins c cn cc = if (shader.typeName "wgsl" cn.result /= "i32") (error 
   ((_kernelOf ins c) <- (wgsl = _merged [c.wgsl, cn.wgsl, cc.wgsl]; uniforms = concat (_uniformsOf c) (concat (_uniformsOf cn) (_uniformsOf cc)) \
     ; per = 1; main = _reduceMain (shader.typeName "wgsl" c.result) ins)))
 -- ── Computing: more kernels ─────────────────────────────────────
---
--- Beyond a kernel's out[i] = f i b, kernels writing where they say, adding
--- up with atomics, putting elements in bins, sums so far and sorting (all
--- WebGPU only):
---
---   scene.sized 256 k         k run in workgroups of 256 (64 unless said)
---   scene.scatter ins f       f i b gives (at; val): out[at] = val, into
---                             buffer out as it is (made beforehand: its
---                             other elements are kept); run n gives
---                             elements 0 to n - 1 their say; at outside
---                             out: none. Two writing one place: either.
---   scene.accumulate op ins f f i b gives (at; val), val an i32 or u32:
---                             out[at] op= val, atomically (op "add",
---                             "min", "max", "and", "or" or "xor"), out a
---                             buffer of i32s or u32s made beforehand
---                             (scene.clear zeroes one)
---   scene.bin cap ins key     elements in bins (cells): key i b is
---                             element i's bin (an i32; outside the bins:
---                             none). Run with (from; out; counts; n;
---                             cells): counts (i32s, one a bin) how many
---                             each bin has, out (i32s, cap a bin) their
---                             indices, in no order; a bin's past cap are
---                             counted, not kept (look at counts: a count
---                             above cap is a bin too full); a run's
---                             cap, given, its bins' (the kernel's
---                             otherwise: made once, it bins at any cap),
---                             and a count = (buffer; at) as below bins
---                             that many. Given starts (i32s, cells + 1:
---                             a scan of the bins' counts, counted
---                             beforehand by an accumulate), its bins are
---                             packed: bin c's from out[starts[c]], to
---                             starts[c + 1], out n long (a counting
---                             sort: no cap, nothing left out)
---   scene.scan ins f          out[i] the sum of f k b for k below i (f
---                             an i32, u32 or f32), for i from 0 to n:
---                             out[n] is all of them
---   scene.order ins key       out the elements 0 to n - 1 in the order of
---                             key i b (an i32, u32 or f32), and of i where
---                             keys are equal: records (key; index)
---   scene.tiled ins src f combine
---                             element i is combine's fold of f i j e b
---                             for every element e of buffer src (j its
---                             index; from = (src = ..) names it), from the
---                             type's zero: a workgroup reads src's
---                             elements into its memory 64 at a time, for
---                             all its threads (all pairs: forces)
---   scene.shared (size; tile; rounds) ins load step f
---                             workgroups of size threads (1 to 256) with
---                             memory of their own: tile, size elements of
---                             type tile. Thread l of workgroup g, element
---                             i = g size + l, puts load i l g b in
---                             tile[l]; then rounds times step r i l g b,
---                             each thread's into its own tile[l] once all
---                             have stepped; then out[i] = f i l g b. In
---                             load, step and f, b.tile k reads tile[k];
---                             the tile of threads past n holds zeros,
---                             never stepped (sums, scans, stencils,
---                             elements read once for many)
---
---   scene.clear world id name      buffer name's elements all zero
 
--- | A kernel of workgroups with memory of their own (see above): o
--- (size; tile (its elements' type); rounds); load i l g b and step r i l g
--- b give a tile element, f i l g b an out element
+shared :? (
+  summary = """
+    A kernel of workgroups with memory of their own (sums, scans,
+    stencils, elements read once for many). Thread `l` of workgroup `g`,
+    element `i = g size + l`, puts `load i l g b` in `tile[l]`; then
+    `rounds` times `step r i l g b`, each thread's into its own `tile[l]`
+    once all have stepped; then `out[i] = f i l g b`. In `load`, `step` and
+    `f`, `b.tile k` reads `tile[k]`; the tile of threads past `n` holds
+    zeros, never stepped.
+    """
+  params = (
+    o = "`size` (threads a workgroup, 1 to 256; others are an error), `tile` (the type of its elements: a workgroup's memory is `size` of them) and `rounds`."
+    ins = "The buffers it reads, as `kernel` takes them."
+    load = "A tile element: `load i l g b`."
+    step = "A tile element, in round `r`: `step r i l g b`."
+    f = "An element of the output: `f i l g b`."
+  )
+)
 shared o ins load step f = if (o.size < 1 || o.size > 256) (error "scene.shared: 1 to 256 threads a workgroup") \
   (_sharedOf o ins (concat ins [shader.field "tile" o.tile]) load step f)
 _sharedOf o ins tins load step f = _sharedWith o ins \
@@ -630,12 +627,11 @@ _sharedMain t size rounds ins =
   + "  }\n" \
   + "  if (live) { mg_out[i] = mg_kernel(i32(i), i32(l), i32(g)); }\n" \
   + "}"
--- | Kernel k run in workgroups of size threads
+sized :? "The kernel `k` run in workgroups of `size` threads (1 to 256; others are an error), instead of 64."
 sized size k = if (size < 1 || size > 256) (error "scene.sized: 1 to 256 threads a workgroup") (k <- (size = size))
--- | A kernel writing where it says: f i b gives (at; val)
+scatter :? "A kernel writing where it says: `f i b` gives `(at; val)`, `at` an i32, and `out[at] = val`, into the buffer `out` as it is (made beforehand: its other elements are kept); a run of `n` gives elements 0 to n - 1 their say. An `at` outside `out` writes nothing; of two writing one place, either wins."
 scatter ins f = _atKernel "scatter" "" ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
--- | A kernel adding up (op: "add", "min", "max", "and", "or", "xor") where
--- it says, atomically: f i b gives (at; val), val an i32 or u32
+accumulate :? "A kernel adding up where it says, atomically: `f i b` gives `(at; val)`, `val` an i32 or u32, and `out[at] op= val`, `op` `\"add\"`, `\"min\"`, `\"max\"`, `\"and\"`, `\"or\"` or `\"xor\"` (others are an error). `out` is a buffer of i32s or u32s made beforehand (`clear` zeroes one)."
 accumulate op ins f = if (not (any (\o -> o == op) ["add", "min", "max", "and", "or", "xor"])) \
   (error "scene.accumulate: its op is add, min, max, and, or or xor") \
   (_atKernel "accumulate" op ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f))
@@ -649,40 +645,59 @@ _firstOf xs = xs ->
 _atWith kind op ins c at val = if (shader.typeName "wgsl" at /= "i32") (error "scene: a scatter's at is an i32") \
   (if (kind == "accumulate" && not (any (\n -> n == shader.typeName "wgsl" val) ["i32", "u32"])) (error "scene.accumulate: its val is an i32 or u32") \
    ((_kernelOf ins c) <- (kind = kind; op = op; out = _layout val; outTy = shader.typeName "wgsl" val)))
--- | A kernel compacting: f i b gives (keep; val), the vals kept packed
--- into out, counted (see above)
+append :? (
+  summary = """
+    A kernel compacting: `f i b` gives `(keep; val)`, `keep` a bool: the
+    `val`s kept, in `out`, packed from 0 in no order. Run it with
+    `(from; out; counts; n; cap)`: `out` `cap` long (`n` unless said),
+    `counts` one i32, how many were kept: above `cap`, `cap` of them in
+    `out`, and the rest dropped but counted (make `out` longer, and run
+    again). Then a run of what was kept is GPU-sized (see `run`):
+    `count = (buffer = counts; at = 0); n = cap`.
+    """
+)
 append ins f = _appendOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
 _appendOf ins c = if (tag c.result /= "TS" || len c.result.fields /= 2 || not (any (\f -> f.name == "keep") c.result.fields) || not (any (\f -> f.name == "val") c.result.fields)) \
   (error "scene.append: its function gives (keep; val)") (_appendWith ins c (_firstOf (filter (\f -> f.name == "keep") c.result.fields)).ty (_firstOf (filter (\f -> f.name == "val") c.result.fields)).ty)
 _appendWith ins c keep val = if (shader.typeName "wgsl" keep /= "bool") (error "scene.append: its keep is a bool") \
   (wgsl = c.wgsl; out = _layout val; outTy = shader.typeName "wgsl" val; uniforms = _uniformsOf c; outFields = [] \
   ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins; kind = "append"; textures = _texturesOf c)
--- | A kernel painting a texture: f p b, p a pixel (an ivec2, from its top
--- left), gives its colour (r g b, or r g b a); run with out the texture
--- (rgba8, rgba16f, rgba32f, r32f or rg32f; made beforehand), each of its
--- pixels. Kernels read textures too (sh.sample, sh.load), but not the
--- one they paint.
+paint :? "A kernel painting a texture: `f p b`, `p` a pixel (an ivec2, from its top left), gives its color (r g b, or r g b a; anything else is an error). Run it with `out` the texture (`\"rgba8\"`, `\"rgba16f\"`, `\"rgba32f\"`, `\"r32f\"` or `\"rg32f\"`; made beforehand), for each of its pixels. Kernels read textures too (`sh.sample`, `sh.load`), but not the one they paint."
 paint ins f = _paintOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.ivec 2, shader.buffers ins] f)
 _paintOf ins c = if (not (any (\t -> t == shader.typeName "wgsl" c.result) ["vec3f", "vec4f"])) (error "scene.paint: its function gives a colour: r g b, or r g b a") \
   ((_kernelOf ins c) <- (kind = "paint"; outFields = []))
--- | Item it drawn as many times as element at of buffer name (i32s or
--- u32s) says, at most its instances' (GPU-sized)
+counted :? "The item `it` drawn as many times as element `at` of the buffer `name` (i32s or u32s) says, at most its instances' (`instances`): a count found on the GPU."
 counted name at it = it <- (count = (buffer = name; at = at))
--- | A kernel putting elements in bins: cap a bin, key i b element i's (an
--- i32)
+bin :? (
+  summary = """
+    A kernel putting elements in bins (cells): `key i b` is element `i`'s
+    bin, an i32 (outside the bins: none). Run it with
+    `(from; out; counts; n; cells)`: `counts` (i32s, one a bin) how many
+    each bin has, `out` (i32s, `cap` a bin) their indices, in no order; a
+    bin's past `cap` are counted, not kept (a count above `cap` is a bin
+    too full). A run's `cap`, given, is its bins' (the kernel's otherwise:
+    made once, it bins at any cap), and a `count = (buffer; at)` (see
+    `run`) bins that many.
+
+    Given `starts` (i32s, `cells + 1`: a `scan` of the bins' counts,
+    counted beforehand by an `accumulate`), its bins are packed: bin c's
+    from `out[starts[c]]` to `starts[c + 1]`, `out` `n` long (a counting
+    sort: no cap, nothing left out).
+    """
+  params = (cap = "How many indices a bin holds."; ins = "The buffers it reads, as `kernel` takes them."; key = "Element `i`'s bin: `key i b`.")
+)
 bin cap ins key = _binOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key) cap
 _binOf ins c cap = if (shader.typeName "wgsl" c.result /= "i32") (error "scene.bin: its key is an i32 (a bin)") \
   ((_kernelOf ins c) <- (kind = "bin"; cap = cap; out = _layout shader.i32; outTy = "i32"))
--- | A kernel of sums so far: out[i] the sum of f k b for k below i
+scan :? "A kernel of sums so far: `out[i]` the sum of `f k b` for `k` below `i` (`f` giving an i32, u32 or f32), for `i` from 0 to `n`: `out[n]` is all of them."
 scan ins f = _keyed "scan" ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
--- | A kernel ordering: out, (key; index) in the order of key i b
+order :? "A kernel sorting: `out` the elements 0 to n - 1 as records `(key; index)`, in the order of `key i b` (an i32, u32 or f32), and of `i` where keys are equal."
 order ins key = _keyed "order" ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] key)
 _keyed kind ins c = if (not (any (\n -> n == shader.typeName "wgsl" c.result) ["i32", "u32", "f32"])) \
   (error ("scene." + kind + ": its function gives an i32, u32 or f32")) \
   ((_kernelOf ins c) <- (kind = kind; key = shader.typeName "wgsl" c.result \
     ; out = if (kind == "order") (_layout (shader.struct "MgOrdered" [shader.field "key" c.result, shader.field "index" shader.i32])) (_layout c.result)))
--- | A kernel of all pairs: element i combine's fold of f i j e b over the
--- elements e of buffer src, staged in workgroup memory
+tiled :? "A kernel of all pairs (forces, say): element `i` is `combine`'s fold of `f i j e b` for every element `e` of the buffer `src` (one of `ins`; `j` its index; `from = (src = ..)` names it), from the type's zero. A workgroup reads `src`'s elements into its memory 64 at a time, for all its threads. `combine` gives what `f` gives, or it is an error."
 tiled ins src f combine = _tiledOf ins src (_srcTy ins src) \
   (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.i32, _srcTy ins src, shader.buffers ins] f) combine
 _srcTy ins src = (filter (\f -> f.name == src) ins) ->
@@ -693,9 +708,9 @@ _tiledWith ins src st c cc = if (shader.typeName "wgsl" cc.result /= shader.type
   (error "scene.tiled: combine gives what f gives") \
   ((_kernelOf ins c) <- (wgsl = _merged [c.wgsl, cc.wgsl]; uniforms = concat (_uniformsOf c) (_uniformsOf cc) \
     ; kind = "tiled"; src = shader.safe src; srcTy = shader.typeName "wgsl" st))
--- | Buffer name's elements, all zero
+clear :? "Set the elements of the buffer `name` all to zero."
 clear world id name = world.page.send (kind = "scene.clear"; data = (id = id; name = name))
--- | Buffer a's elements into buffer b (made, or made again, as a is)
+copy :? "Copy the elements of the buffer `a` into the buffer `b` (made, or made again, as `a` is)."
 copy world id a b = world.page.send (kind = "scene.copy"; data = (id = id; from = a; to = b))
 
 -- (WGSL functions' texts as one: each struct declared once)
@@ -741,14 +756,17 @@ _layout t = t ->
 
 -- ── Drawing ─────────────────────────────────────────────────────
 
--- | The scene id, width x height (its units: the pointer's, and its
--- aspect). On a page: a canvas (fit "contain" unless "none") in the
--- element parent, backend "auto" (WebGPU, else WebGL2), "webgpu" or
--- "webgl2"; in a window: title (the id unless given)
+open :? (
+  summary = "Open a scene: on a page, a canvas; in scene3d-native, a window. A `\"scene.ready\"` message says when it is ready."
+  params = (
+    world = "The program's world: sends with `world.page.send`."
+    spec = "`id` (the scene's), `width` and `height` (its units: the pointer's, and its aspect); on a page, `parent` (the id of the element it goes in), `fit` (`\"contain\"`, the default, or `\"none\"`) and `backend` (`\"auto\"`, the default: WebGPU, else WebGL2; `\"webgpu\"` or `\"webgl2\"`); in a window, `title` (the id unless given)."
+  )
+)
 open world spec = world.page.send (kind = "scene.open"; data = (id = spec.id; width = spec.width; height = spec.height \
   ; parent = default "" (getField spec "parent"); fit = default "contain" (getField spec "fit") \
   ; backend = default "auto" (getField spec "backend"); title = default spec.id (getField spec "title")))
--- | A mesh, by name (a new one with the name replaces it)
+mesh :? "Send the mesh `m` (`box`, `meshOf`, ...) to the scene `id`, named `name` (a new one with the name replaces it). Its lists must be of the lengths its vertices call for (see `meshOf`), or it is an error."
 mesh world id name m = world.page.send (kind = "scene.mesh"; data = _meshData id name (_checkedMesh name m))
 _meshData id name m = (id = id; name = name; positions = m.positions; normals = m.normals; colors = m.colors; indices = m.indices \
   ; topology = default "triangles" (getField m "topology"); attrs = default [] (getField m "attrs"))
@@ -770,44 +788,61 @@ _per m = (default "triangles" (getField m "topology")) ->
   _ = 1
 _perName m = if (_per m == 2) "two a line" "three a triangle"
 _attrsOk bad nv attrs m = fold (\acc a -> if (nv == 0 || len a.data % nv /= 0 || len a.data / nv > 4) (bad ("attribute " + a.name + ": " + toString (len a.data) + " numbers for " + toString nv + " vertices")) acc) m attrs
--- | A frame, drawn
+draw :? "Draw the frame `fr` (`frame`) in the scene `id`."
 draw world id fr = world.page.send (kind = "scene.draw"; data = (id = id; frame = fr))
+skip :? "Let the scene `id` send its next `\"frame\"` message without a frame drawn for this one."
 skip world id = world.page.send (kind = "scene.skip"; data = (id = id))
--- | An effect drawing a frame (for loom's update)
+drawing :? "An effect drawing the frame `fr` in the scene `id`, for loom's update: it draws with `w` and gives `Nothing`."
 drawing id fr w =
   _ = draw w id fr
   Nothing
--- | Frame messages, name, from now on (frames), or no more (stopFrames);
--- pointer messages, name
+frames :? "Ask the scene `id` for `\"frame\"` messages named `name` `(name; t; dt)` from now on: the next one after the program draws (or skips, `skip`)."
 frames world id name = world.page.send (kind = "scene.frames"; data = (id = id; name = name; on = True))
+stopFrames :? "Stop the scene `id`'s `\"frame\"` messages."
 stopFrames world id = world.page.send (kind = "scene.frames"; data = (id = id; name = ""; on = False))
+pointer :? "Ask the scene `id` for `\"pointer\"` messages named `name`: `(name; type; x; y; buttons; pointerId)`, in the scene's units."
 pointer world id name = world.page.send (kind = "scene.pointer"; data = (id = id; name = name))
 
--- | Buffer name on the GPU: the elements xs, of type t (from shader: f32,
--- i32, vec n, mat n, struct); a new one with the name replaces it
+buffer :? (
+  summary = "Send a buffer to the GPU, by name (a new one with the name replaces it)."
+  params = (world = "The program's world: sends with `world.page.send`."; id = "The scene's id."; name = "The buffer's name."; t = "Its elements' type, from shader: `f32`, `i32`, `vec n`, `mat n`, `struct` (no bools: an error)."; xs = "Its elements, a list.")
+)
 buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id = id; name = name; layout = _layout t; data = xs))
--- | Kernel k run for n elements: the buffers it reads from those from
--- names (its names = buffers'), its output into buffer out. k is a kernel,
--- or the name of one defined (define): a kernel is sent whole with each
--- run, its code and all, so a kernel run often (every frame) is defined
--- once and run by name
 -- (n read as opts.n where it is given (a paint has none): read only with
 -- getField, the kernels a web program defines were compiled when it ran,
 -- not when it was built (shapes: 21 GB and 11 minutes to build). cap 0:
 -- n's)
+run :? (
+  summary = """
+    Run a kernel for `n` elements. A kernel is sent whole with each run,
+    its code and all, so a kernel run often (every frame) is defined once
+    (`define`) and run by name.
+
+    How many elements a run computes can be found on the GPU, not known
+    to the program (GPU-sized work): a run's `count = (buffer; at)` reads
+    it from element `at` of a buffer of i32s or u32s, at most `n` (`n` then
+    the most it can be; outputs are made `n` long).
+    """
+  params = (
+    world = "The program's world: sends with `world.page.send`."
+    id = "The scene's id."
+    k = "A kernel (`kernel`, `update`, ...), or the name of one defined (`define`)."
+    opts = "`from` (a record naming the buffers it reads: its `ins`' names = buffers), `out` (the buffer, or texture, it writes), `n`; and where the kernel calls for them, `outs` (`separate`), `count` (above), `cap` and `counts` (`append`, `bin`), `cells` and `starts` (`bin`)."
+  )
+)
 run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = default "" (getField opts "out"); n = (if (any (\f -> f == "n") (fieldNames opts)) opts.n 0) \
   ; outs = default () (getField opts "outs"); count = default () (getField opts "count"); cap = default 0 (getField opts "cap") \
   ; counts = default "" (getField opts "counts"); cells = default 0 (getField opts "cells"); starts = default "" (getField opts "starts")))
--- | Kernel k kept on the GPU's side as name, for runs by name (run world
--- id name opts); a name defined again is the new kernel
+define :? "Keep the kernel `k` on the GPU's side as `name`, for runs by name (`run world id name opts`): its code is not sent again with each run, and the values it uses from outside are those it was defined with (define it again for others). A name defined again is the new kernel."
 define world id name k = world.page.send (kind = "scene.define"; data = (id = id; name = name; kernel = k))
--- | Buffer name's elements, asked for: a "scene.data" message (id; name;
--- data; error), its vectors x y (z (w)), matrices c0 ..
+read :? "Ask for the elements of the buffer `name`: a `\"scene.data\"` message `(id; name; data; error)` comes back, its vectors records x y (z (w)), its matrices records of their columns (`c0`, `c1`, ...)."
 read world id name = world.page.send (kind = "scene.read"; data = (id = id; name = name))
 
--- | Whether a message is a buffer's data (see read)
+isData :? "Whether a message is a buffer's data (see `read`)."
 isData msg = msg.kind == "scene.data"
--- | Whether a message says the scene is ready (its data: id; backend; error)
+isReady :? "Whether a message says the scene is ready (its data: `id`; `backend`; `error`)."
 isReady msg = msg.kind == "scene.ready"
+isFrame :? "Whether a message is a `\"frame\"` message (see `frames`)."
 isFrame msg = msg.kind == "frame"
+isPointer :? "Whether a message is a `\"pointer\"` message (see `pointer`)."
 isPointer msg = msg.kind == "pointer"

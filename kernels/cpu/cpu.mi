@@ -1,60 +1,66 @@
--- kernels/cpu: milang functions compiled to C++ and run on the CPU, without boxed
--- values or allocation: a kernel launched over a range, as a GPU's is
---
---   cpu = import "kernels/cpu/cpu.mi"
---   sh = import "shader/shader.mi"
---   packed = import "packed/packed.mi"
---   step b i = b.pos i + b.vel i * 0.01
---   k = cpu.kernel "step" [sh.buffers [sh.field "pos" sh.f32, sh.field "vel" sh.f32], sh.i32] step
---   m = import' "step" k.options          -- the kernel compiled with the program
---   pos' = cpu.launch k m n (pos = pos; vel = vel)   -- packed arrays in, one out
---
--- The function is compiled as the shader package compiles one (see
--- shader/shader.mi): its code after partial evaluation (reflect), of
--- numbers (f32, i32, u32), bools, vectors, matrices and structs, with
--- helpers inlined and tail-recursive ones loops; what it uses that is
--- known only at run time is passed to it when it is launched (a uniform).
--- The code is C++, written as the GLSL the shader package writes, with a
--- prelude giving C++ GLSL's types and functions (kernels/cpu/prelude.hpp).
---
--- The program imports the code itself (import' name k.options): an import
--- in a package cannot compute its options, and a file importing C vouches
--- for it (see milang's security chapter). The C compiler compiles it with
--- the program, at -O3.
---
--- kernel name params f: f's parameters are buffers (sh.buffers fields), a
--- packed array for each field, read as b.name i (an element outside the
--- array reads as zeros), and the index i (sh.i32) it computes element i
--- of the result for; its other parameters are given when it is launched.
--- launch k m n args gives those n elements as a packed
--- array: f32, i32 or u32 for numbers, f32 of each vector's components in
--- turn. compile name params f is the general form: a function of numbers
--- (and buffers) giving a number, called as cpu.call k m bufs x y ...
---
--- reduce name params f combine identity: a kernel whose n elements are
--- combined into one, launch giving it (a number, or a vector): combine
--- takes two of them and must be associative, with identity its identity
--- (each thread of a parallel backend starts from it); a float sum may then
--- differ in its last bits from the order a serial one adds in.
---
--- scan name params f combine identity: as reduce, but launch gives all n
--- running combinations, element i that of elements 0 .. i (an inclusive
--- scan: a prefix sum); scanWith (exclusive = True) of elements 0 .. i-1,
--- element 0 the identity.
---
--- kernelWith, compileWith, reduceWith, scanWith opts: opts.backend,
--- "serial" (the default) or "openmp" (the range split over OpenMP's
--- threads: needs the C compiler's -fopenmp). A backend is three
--- primitives, parallel_for, parallel_reduce and parallel_scan
--- (kernels/cpu/prelude.hpp), so another (TBB's) is one more namespace of them.
+module :? """
+  Milang functions compiled to C++ and run on the CPU without boxed
+  values or allocation: a kernel launched over a range of indices, as a
+  GPU's is, a reduction or scan of its results, or a function of numbers.
+  Needs milang 0.12.0 or newer.
+
+      cpu = import "kernels/cpu/cpu.mi"
+      sh = import "shader/shader.mi"
+      packed = import "packed/packed.mi"
+      step b i = b.pos i + b.vel i * 0.01
+      k = cpu.kernel "step" [sh.buffers [sh.field "pos" sh.f32, sh.field "vel" sh.f32], sh.i32] step
+      m = import' "step" k.options                      -- the kernel compiled with the program
+      pos' = cpu.launch k m n (pos = pos; vel = vel)    -- packed arrays in, one out
+
+  ## How a function is compiled
+
+  The function is compiled as the shader package compiles one (see
+  `sh.compileFor`): its code after partial evaluation, of numbers (f32,
+  i32, u32), bools, vectors, matrices and structs, with helpers inlined
+  and tail-recursive ones made loops. What it uses that is known only at
+  run time is passed to it when it is launched (a uniform). The code is
+  C++, written as the GLSL the shader package writes, with a prelude
+  giving GLSL's types and functions in C++ (`kernels/cpu/prelude.hpp`,
+  held as a string in `kernels/cpu/prelude.mi`).
+
+  The program imports the code itself, `import' name k.options`: an import
+  in a package cannot compute its options, and a file importing C vouches
+  for it (see milang's security chapter). The C compiler compiles it with
+  the program, at -O3. `bundle` puts many kernels in one import.
+
+  ## Parameters and buffers
+
+  `params` lists the types of `f`'s parameters, in order: `sh.buffers
+  fields` for a record of buffers, numbers such as `sh.f32` and `sh.i32`,
+  and for a kernel, last, the index `sh.i32`. A buffer field is given a
+  packed array (`packed.f32s`, ...) when the kernel is launched, and read
+  in `f` as `b.name i`. Outside its elements a buffer reads as its field's
+  `edge` says: `"zero"` (the default) gives zeros, `"clamp"` the nearest
+  element, `"wrap"` element `i` mod its length; set it as
+  `(sh.field "x" sh.f32) <- (edge = "clamp")`.
+
+  ## Backends
+
+  `kernelWith`, `compileWith`, `reduceWith` and `scanWith` take
+  `opts.backend`: `"serial"` (the default) or `"openmp"`, the range split
+  over OpenMP's threads (compiled with the C compiler's `-fopenmp`, which
+  the options add). A backend is a namespace of three primitives in the
+  prelude, `parallel_for`, `parallel_reduce` and `parallel_scan`, so
+  another (TBB's, say) is one more namespace of them.
+
+  Each of `kernel`, `compile`, `reduce` and `scan` gives a record whose
+  `options` are what `import'` takes; its `source` is the C++ code. A bad
+  backend, a buffer's unknown edge, a kernel without the index last, or a
+  result of the wrong type stops the program.
+  """
 sh = import "../../shader/shader.mi"
 packed = import "../../packed/packed.mi"
 _pre = import "prelude.mi"
 _l = import "std/list"
 
--- (the backends: each a namespace of the same two primitives,
--- parallel_for and parallel_reduce, in kernels/cpu/prelude.hpp (be_serial,
--- be_openmp); a new one is another there, and its flags in _flags)
+-- (the backends: each a namespace of the same three primitives,
+-- parallel_for, parallel_reduce and parallel_scan, in kernels/cpu/prelude.hpp
+-- (be_serial, be_openmp); a new one is another there, and its flags in _flags)
 _backends = ["serial", "openmp"]
 _flags backend = if (backend == "openmp") "-fopenmp" ""
 _be backend = "be_" + backend + "::"
@@ -65,19 +71,56 @@ _edges = ["zero", "clamp", "wrap"]
 _edgeOf b = default "zero" (getField b "edge")
 _edgeNum b = if (_edgeOf b == "clamp") 1 (if (_edgeOf b == "wrap") 2 0)
 
+kernel :? (
+  summary = "A kernel: `f` compiled to compute element `i` of a result, for each `i` of a range, on the serial backend."
+  params = (
+    name = "Its name, different from every other kernel's the program imports together."
+    params = "The types of `f`'s parameters: buffers (`sh.buffers`), other numbers given at launch, and last the index, `sh.i32`."
+    f = "A function of those giving a number (f32, i32, u32) or a vector of floats."
+  )
+  returns = "The kernel, for `launch`: import its code with `import' name k.options`."
+)
 kernel name params f = kernelWith (backend = "serial") name params f
+kernelWith :? "As `kernel`, on the backend `opts.backend` (`\"serial\"` or `\"openmp\"`; `opts` must have it)."
 kernelWith opts name params f = _made opts name params (sh.compileFor "cpp" "mgmain" params f) True
 
+compile :? (
+  summary = "The general form: `f`, a function of buffers and numbers giving a number, compiled to a C function, for `call`."
+  params = (
+    name = "Its name, different from every other compiled function's the program imports together."
+    params = "The types of `f`'s parameters: buffers (`sh.buffers`) and numbers."
+    f = "A function of those giving a number (not a vector)."
+  )
+  returns = "The compiled function, for `call`: import its code with `import' name k.options`."
+)
 compile name params f = compileWith (backend = "serial") name params f
+compileWith :? "As `compile`, with the options `kernelWith` takes (`opts.backend`, which `opts` must have); a compiled function runs on the thread that calls it either way."
 compileWith opts name params f = _made opts name params (sh.compileFor "cpp" "mgmain" params f) False
 
+reduce :? (
+  summary = "A reduction: a kernel whose `n` elements are combined into one, on the serial backend."
+  params = (
+    name = "Its name, as for `kernel`."
+    params = "As for `kernel`, the index last."
+    f = "Element `i`: a number or a vector of floats."
+    combine = "A function of two elements giving one of the same type; it must be associative."
+    identity = "The identity of `combine` (each thread of a parallel backend starts from it)."
+  )
+  returns = "The reduction, for `launch`, which gives the one value (the identity for an empty range). A float sum on a parallel backend may differ in its last bits from a serial one, which adds in another order."
+)
 reduce name params f combine identity = reduceWith (backend = "serial") name params f combine identity
+reduceWith :? "As `reduce`, on the backend `opts.backend` (`\"serial\"` or `\"openmp\"`; `opts` must have it)."
 reduceWith opts name params f combine identity =
   k = _made opts name params (sh.compileFor "cpp" "mgmain" params f) True
   c = sh.compileFor "cpp" "mgmain" [k.result, k.result] combine
   _reduction opts k c identity "reduction"
 
+scan :? (
+  summary = "A scan: as `reduce`, but `launch` gives all `n` running combinations, element `i` that of elements `0 .. i` (an inclusive scan: a prefix sum), on the serial backend."
+  params = (name = "As for `reduce`."; params = "As for `reduce`."; f = "As for `reduce`."; combine = "As for `reduce`: associative."; identity = "The identity of `combine`.")
+)
 scan name params f combine identity = scanWith (backend = "serial"; exclusive = False) name params f combine identity
+scanWith :? "As `scan`, with options: `backend` (`\"serial\"`, the default, or `\"openmp\"`) and `exclusive` (when `True`, element `i` combines elements `0 .. i-1`, element 0 is the identity; default `False`)."
 scanWith opts name params f combine identity =
   o = (backend = default "serial" (getField opts "backend"); exclusive = default False (getField opts "exclusive"))
   k = _made o name params (sh.compileFor "cpp" "mgmain" params f) True
@@ -107,15 +150,24 @@ _made opts name params c isKernel =
     (if (isKernel && not (_elemOk c.result)) (error ("cpu: a kernel computes numbers or vectors of floats, not a " + _tyName c.result)) \
     (if (not isKernel && not (_scalar c.result)) (error "cpu: compile gives a number (a kernel launched computes vectors)") made))))
 
--- | Run kernel k, imported as m (import' name k.options), for the indices
--- 0 .. n-1: its n results, a packed array (a reduction: the one value they
--- combine into). args: a packed array for each
--- buffer (by its field's name) and the kernel's other parameters (by name)
+launch :? (
+  summary = "Run a kernel, reduction or scan for the indices `0 .. n-1`."
+  params = (
+    k = "What `kernel`, `reduce`, `scan` (or their `...With`) made."
+    m = "The module `import' name k.options` gave (or a bundle's)."
+    n = "How many elements (a negative one counts as 0)."
+    args = "A record: a packed array for each buffer, by its field's name (a string is taken as its bytes, in the field's format), and the kernel's other parameters, by their names in `f`. One missing stops the program."
+  )
+  returns = "A kernel's or scan's `n` results, a packed array: `\"f32\"`, `\"i32\"` or `\"u32\"` for numbers, `\"f32\"` of each vector's components in turn. A reduction's one value: a number, or a vector record (`x`, `y`, ...)."
+)
 launch k m n args =
   bytes = fold (\g s -> g s) ((_fnOf m k.fname) n) (_strs k.uniforms k.buffers k.params args)
   if (k.kind == "reduction") (_valueOf k.result bytes) (fmt = _fmt k.result; bytes = bytes)
--- | Call compiled function k, imported as m, given its buffers (by name):
--- the C function, given the function's own numbers, gives its result
+call :? (
+  summary = "Call a compiled function (`compile`): the C function, given the function's own numbers, gives its result, as in `cpu.call k m bufs x y`."
+  params = (k = "What `compile` made."; m = "The module `import' name k.options` gave (or a bundle's)."; args = "A record of a packed array for each buffer, by its field's name.")
+  returns = "The C function of the function's number parameters, in order."
+)
 call k m args = fold (\g s -> g s) (_fnOf m k.fname) (_strs k.uniforms k.buffers [] args)
 
 -- (the kernel's function in what import' gave)
@@ -224,11 +276,11 @@ _reduction opts k c identity mode =
     options = k.options <- (source = source))
   if (_tyName c.result /= r) (error ("cpu: a " + (if (mode == "reduction") "reduction" "scan") + "'s combine gives a " + _tyName c.result + ", not the " + r + " its elements are")) made
 
--- | Many kernels (kernels, reductions, compiled functions) as one import:
--- import' name (cpu.bundle ks).options, then each launched (or called)
--- with that one module. Their backends may differ. (launched, in the
--- result, is what annotate holds: there, it is computed with the result,
--- which can then be known at compile time.)
+bundle :? (
+  summary = "Many kernels, reductions, scans and compiled functions as one import: `import' name (cpu.bundle ks).options`, then each launched (or called) with that one module. Their backends may differ."
+  params = (ks = "What `kernel`, `compile`, `reduce` and `scan` made; their names must differ, or the program stops.")
+  returns = "A record: `kernels` (`ks`), `launched` (those `launch` runs), `header`, `source` and `options`. `annotate` in the options is computed from `launched` with the result, which can then be known at compile time."
+)
 bundle ks =
   names = map (\k -> k.fname) ks
   dups = filter (\n -> len (filter (\m -> m == n) names) > 1) names

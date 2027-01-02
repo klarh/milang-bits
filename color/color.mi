@@ -1,67 +1,118 @@
--- color: ANSI terminal colors and styling
---
--- Provides functions to wrap text in ANSI escape codes for colored
--- and styled terminal output. All functions are pure (produce strings).
+module :? """
+  ANSI terminal colors and styles: functions that wrap text in the escape
+  codes that color and style it in a terminal.
+
+  Every function is pure: it gives a string, which shows colored only when
+  printed to a terminal that understands ANSI codes. Each wraps `text` in
+  a code that turns a style or color on and the code that turns it back
+  off (the default color, for colors), so a style and a color can be
+  combined: `bold (red s)`. Ending a color restores the default, not an
+  outer color, so a color nested inside another ends the outer one too.
+
+      c = import "color/color.mi"
+      world.io.println (c.bold (c.red "error:") + " not found")
+      world.io.println (c.fgRgb 255 128 0 "orange")
+      c.strip (c.green "ok")   -- "ok"
+  """
 
 -- Escape sequence helpers
+esc :? "The ANSI escape sequence that selects the style or color `code` (a number): the escape character, `[`, `code`, then `m`."
 esc code = "\x1b[" + toString code + "m"
+wrap :? "`text` between the escape sequences of the codes `start` and `end` (see `esc`)."
 wrap start end text = esc start + text + esc end
 
 -- Styles
+bold :? "`text` in bold: ANSI code 1, ended by 22, which also ends `dim`."
 bold text = wrap 1 22 text
+dim :? "`text` dim (faint): ANSI code 2, ended by 22, which also ends `bold`."
 dim text = wrap 2 22 text
+italic :? "`text` in italic: ANSI code 3, ended by 23."
 italic text = wrap 3 23 text
+underline :? "`text` underlined: ANSI code 4, ended by 24."
 underline text = wrap 4 24 text
+strikethrough :? "`text` struck through: ANSI code 9, ended by 29."
 strikethrough text = wrap 9 29 text
+inverse :? "`text` in inverse video (foreground and background swapped): ANSI code 7, ended by 27."
 inverse text = wrap 7 27 text
 
 -- Standard foreground colors
+black :? "`text` in black: ANSI code 30, ended by 39, the default foreground."
 black text = wrap 30 39 text
+red :? "`text` in red: ANSI code 31, ended by 39, the default foreground."
 red text = wrap 31 39 text
+green :? "`text` in green: ANSI code 32, ended by 39, the default foreground."
 green text = wrap 32 39 text
+yellow :? "`text` in yellow: ANSI code 33, ended by 39, the default foreground."
 yellow text = wrap 33 39 text
+blue :? "`text` in blue: ANSI code 34, ended by 39, the default foreground."
 blue text = wrap 34 39 text
+magenta :? "`text` in magenta: ANSI code 35, ended by 39, the default foreground."
 magenta text = wrap 35 39 text
+cyan :? "`text` in cyan: ANSI code 36, ended by 39, the default foreground."
 cyan text = wrap 36 39 text
+white :? "`text` in white: ANSI code 37, ended by 39, the default foreground."
 white text = wrap 37 39 text
 
 -- Bright foreground colors
+brightBlack :? "`text` in bright black: ANSI code 90, ended by 39, the default foreground."
 brightBlack text = wrap 90 39 text
+brightRed :? "`text` in bright red: ANSI code 91, ended by 39, the default foreground."
 brightRed text = wrap 91 39 text
+brightGreen :? "`text` in bright green: ANSI code 92, ended by 39, the default foreground."
 brightGreen text = wrap 92 39 text
+brightYellow :? "`text` in bright yellow: ANSI code 93, ended by 39, the default foreground."
 brightYellow text = wrap 93 39 text
+brightBlue :? "`text` in bright blue: ANSI code 94, ended by 39, the default foreground."
 brightBlue text = wrap 94 39 text
+brightMagenta :? "`text` in bright magenta: ANSI code 95, ended by 39, the default foreground."
 brightMagenta text = wrap 95 39 text
+brightCyan :? "`text` in bright cyan: ANSI code 96, ended by 39, the default foreground."
 brightCyan text = wrap 96 39 text
+brightWhite :? "`text` in bright white: ANSI code 97, ended by 39, the default foreground."
 brightWhite text = wrap 97 39 text
 
 -- Standard background colors
+bgBlack :? "`text` on a black background: ANSI code 40, ended by 49, the default background."
 bgBlack text = wrap 40 49 text
+bgRed :? "`text` on a red background: ANSI code 41, ended by 49, the default background."
 bgRed text = wrap 41 49 text
+bgGreen :? "`text` on a green background: ANSI code 42, ended by 49, the default background."
 bgGreen text = wrap 42 49 text
+bgYellow :? "`text` on a yellow background: ANSI code 43, ended by 49, the default background."
 bgYellow text = wrap 43 49 text
+bgBlue :? "`text` on a blue background: ANSI code 44, ended by 49, the default background."
 bgBlue text = wrap 44 49 text
+bgMagenta :? "`text` on a magenta background: ANSI code 45, ended by 49, the default background."
 bgMagenta text = wrap 45 49 text
+bgCyan :? "`text` on a cyan background: ANSI code 46, ended by 49, the default background."
 bgCyan text = wrap 46 49 text
+bgWhite :? "`text` on a white background: ANSI code 47, ended by 49, the default background."
 bgWhite text = wrap 47 49 text
 
 -- 256-color support
+fg256 :? "`text` in color `n` (0 to 255) of the 256-color palette, then the default foreground."
 fg256 n text = "\x1b[38;5;" + toString n + "m" + text + esc 39
+bg256 :? "`text` on the background color `n` (0 to 255) of the 256-color palette, then the default background."
 bg256 n text = "\x1b[48;5;" + toString n + "m" + text + esc 49
 
 -- 24-bit RGB color support
+fgRgb :? "`text` in the 24-bit color of red `r`, green `g` and blue `b` (each 0 to 255), then the default foreground."
 fgRgb r g b text = "\x1b[38;2;" + toString r + ";" + toString g + ";" + toString b + "m" + text + esc 39
+bgRgb :? "`text` on the 24-bit background color of red `r`, green `g` and blue `b` (each 0 to 255), then the default background."
 bgRgb r g b text = "\x1b[48;2;" + toString r + ";" + toString g + ";" + toString b + "m" + text + esc 49
 
--- Reset all styling
+reset :? "`text` between two codes 0, each of which turns every style and color off."
 reset text = wrap 0 0 text
 
--- Strip ANSI codes (simple: removes \x1b[...m sequences)
+stripStep :? "The step `strip` folds with over the characters: `acc` (`out`, the text kept, and `skip`, 1 inside an escape sequence) after the character `ch`."
 stripStep acc ch = \
   if (acc.skip == 1) \
     (if (ch == "m") (setField acc "skip" 0) (acc)) \
     (if (ch == "\x1b") (setField acc "skip" 1) \
     (setField acc "out" (acc.out + ch)))
+stripSeed :? "The start of `strip`'s fold: `(out = \"\"; skip = 0)`."
 stripSeed = (out = ""; skip = 0)
+getOut :? "The field `out` of `r`."
 getOut r = r.out
+strip :? "`text` without its ANSI codes: everything from each escape character through the next `m` is removed, so only sequences ending in `m` (such as this module's) are removed correctly."
 strip text = getOut (fold stripStep stripSeed (split text ""))

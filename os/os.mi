@@ -1,36 +1,52 @@
--- os: environment, directory trees and processes
---
--- Each function takes only the capability it needs, so a caller can see
--- what it may touch: world.getEnv, world.fs.read, world.fs (read and
--- write), world.process or world.random.
---
---   os = import "os/os.mi"
---   main world =
---     port = os.envInt world.getEnv "PORT" 8080
---     conf = os.expandVars world.getEnv "$HOME/.config/app"
---     srcs = os.findFiles world.fs.read "src" ".mi"     -- Ok ["src/a.mi", ...]
---     who = os.execLines world.process "id" ["-un"]      -- Ok ["ann"]
---     tmp = os.tempDir world.random world.fs.write "/tmp" "app-"
---     ...
---     os.removeTree world.fs (os.okOr "" tmp)
+module :? """
+  The environment, directory trees and processes.
+
+  Each function takes only the capability it needs, so a caller can see
+  what it may touch: `world.getEnv`, `world.fs.read`, `world.fs` (read
+  and write), `world.process` or `world.random`.
+
+      os = import "os/os.mi"
+      main world =
+        port = os.envInt world.getEnv "PORT" 8080
+        conf = os.expandVars world.getEnv "$HOME/.config/app"
+        srcs = os.findFiles world.fs.read "src" ".mi"     -- Ok ["src/a.mi", ...]
+        who = os.execLines world.process "id" ["-un"]      -- Ok ["ann"]
+        tmp = os.tempDir world.random world.fs.write "/tmp" "app-"
+        ...
+        os.removeTree world.fs (os.okOr "" tmp)
+  """
 {drop} = import "std/list"
 
 -- ── Environment (pass world.getEnv) ──────────────────────────────
 
+getEnvOr :? (
+  summary = "The value of an environment variable, or a default when it is unset."
+  params = (getEnv = "`world.getEnv`."; name = "The variable's name."; d = "The default.")
+)
 getEnvOr getEnv name d = default d (getEnv name)
 
--- An Int variable, or d when unset or not a number
+envInt :? (
+  summary = "An environment variable as an integer (spaces around it ignored), or `d` when it is unset or not a number."
+  params = (getEnv = "`world.getEnv`."; name = "The variable's name."; d = "The default.")
+)
 envInt getEnv name d = _envInt d (getEnv name)
 _envInt d m = m ->
   Nothing = d
   Just v = default d (toInt (trim v))
 
--- 1 when the variable is set to 1/true/yes/on (any case), else 0
+envFlag :? "Whether the environment variable `name` (read with `getEnv`, i.e. `world.getEnv`) is set to `1`, `true`, `yes` or `on`, in any case and with spaces around it ignored."
 envFlag getEnv name = _flag (toLower (trim (default "" (getEnv name))))
 _flag s = s == "1" || s == "true" || s == "yes" || s == "on"
 
--- Replace $NAME and ${NAME} with variables' values ("" when unset); $$ is
--- a literal $
+expandVars :? (
+  summary = """
+    `s` with `$NAME` and `${NAME}` replaced by environment variables'
+    values (nothing when unset). `$$` is a literal `$`, as is a `$` not
+    followed by a name; a `${` with no closing `}` is kept as written.
+    A bare name is letters, digits and `_`.
+    """
+  params = (getEnv = "`world.getEnv`."; s = "The text to expand.")
+)
 expandVars getEnv s = _expand getEnv s 0 ""
 _expand getEnv s i acc = \
   if (i >= len s) acc \
@@ -54,23 +70,27 @@ _nameChar c = (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c
 _join dir name = if (dir == "" || dir == ".") name (if (endsWith dir "/") (dir + name) (dir + "/" + name))
 {endsWith; startsWith} = import "std/string"
 
+isDir :? "Whether `p` is a directory (false when it does not exist). `fsr` is `world.fs.read`."
 isDir fsr p = _isDir (fsr.stat p)
 _isDir r = r ->
   Ok = r.value.isDir
   Err = 0
+isFile :? "Whether `p` is a regular file (false when it does not exist). `fsr` is `world.fs.read`."
 isFile fsr p = _isFile (fsr.stat p)
 _isFile r = r ->
   Ok = r.value.isFile
   Err = 0
--- Size in bytes, or Nothing when the path does not exist
+fileSize :? "`Just` the size of `p` in bytes, or `Nothing` when it does not exist. `fsr` is `world.fs.read`."
 fileSize fsr p = _size (fsr.stat p)
 _size r = r ->
   Ok = Just r.value.size
   Err = Nothing
 
--- Every path under dir (files and directories, parents before their
--- contents, sorted by name within a directory): Ok paths or Err msg.
--- Unreadable subdirectories are skipped.
+walk :? (
+  summary = "Every path under a directory, files and directories alike: parents before their contents, sorted by name within a directory. Unreadable subdirectories are skipped."
+  params = (fsr = "`world.fs.read`."; dir = "The directory (`\"\"` or `\".\"` for the current one, whose paths then have no `./` before them).")
+  returns = "`Ok` the paths, each starting with `dir`, or `Err msg` when `dir` can't be listed."
+)
 walk fsr dir = _walkTop fsr dir (fsr.list dir)
 _walkTop fsr dir r = r ->
   Ok = Ok (_walkNames fsr dir r.value)
@@ -81,7 +101,11 @@ _walkSub fsr p r = r ->
   Ok = _walkNames fsr p r.value
   Err = []
 
--- The files under dir whose names end in suffix ("" for all files)
+findFiles :? (
+  summary = "The files under a directory, at any depth, whose paths end in a suffix; in the order of `walk`."
+  params = (fsr = "`world.fs.read`."; dir = "The directory."; suffix = "The ending to match, e.g. `\".mi\"`; `\"\"` for all files.")
+  returns = "`Ok` the paths, or `Err msg` when `dir` can't be listed."
+)
 findFiles fsr dir suffix = _findFiles fsr suffix (walk fsr dir)
 _findFiles fsr suffix r = r ->
   Ok = Ok (filter (\p -> endsWith p suffix && isFile fsr p) r.value)
@@ -89,14 +113,13 @@ _findFiles fsr suffix r = r ->
 
 -- ── Changing files (pass world.fs) ───────────────────────────────
 
--- Copy a file's contents (any bytes): Ok 0 or Err msg
+copyFile :? "Copy the contents (any bytes) of file `src` to `dst`, replacing it: `Ok 0`, or `Err msg`. `fs` is `world.fs`."
 copyFile fs src dst = _copy fs dst (fs.read.file src)
 _copy fs dst r = r ->
   Ok = fs.write.file dst r.value
   Err = r
 
--- Remove a file, or a directory and everything in it: Ok 0 or Err msg
--- (the first failure). Symbolic links are removed, not followed.
+removeTree :? "Remove a file, or a directory and everything in it, deepest first: `Ok 0`, or the first failure's `Err msg` (nothing more is removed after it). Symbolic links are removed, not followed. `fs` is `world.fs`."
 removeTree fs p = if (isDir fs.read p) (_removeAll fs (concat (reverse (_walkOr fs p)) [p])) (fs.write.remove p)
 _walkOr fs p = _walkList (walk fs.read p)
 _walkList r = r ->
@@ -107,8 +130,11 @@ _removeNext fs acc p = acc ->
   Ok = fs.write.remove p
   Err = acc
 
--- Create a new uniquely named directory inside base (pass world.random
--- and world.fs.write): Ok path or Err msg
+tempDir :? (
+  summary = "Make a new, uniquely named directory."
+  params = (random = "`world.random`."; fsw = "`world.fs.write`."; base = "The directory to make it in."; prefix = "The start of its name; 16 random hex digits follow.")
+  returns = "`Ok` its path, or `Err msg`."
+)
 tempDir random fsw base prefix = _tempDir fsw (_join base (prefix + _hex (random.bytes 8)))
 _tempDir fsw path = _made path (fsw.mkdir path)
 _made path r = r ->
@@ -119,16 +145,20 @@ _hexByte b = slice "0123456789abcdef" (b / 16) (b / 16 + 1) + slice "0123456789a
 
 -- ── Processes (pass world.process) ───────────────────────────────
 
--- Run a command (arguments are passed literally): Ok stdout or Err msg
+exec :? (
+  summary = "Run a command through the shell, each argument passed literally (quoted, so spaces, `$` and `;` in it are not interpreted)."
+  params = (process = "`world.process`."; cmd = "The command."; args = "A list of its arguments.")
+  returns = "`Ok` its standard output, or `Err msg` (also when it exits with a non-zero status)."
+)
 exec process cmd args = process.exec cmd args
--- Ok with the output's lines (without a final empty line)
+execLines :? "Run a command as `exec` does: `Ok` the lines of its output (without the empty one after a final newline), or `Err msg`."
 execLines process cmd args = _lines (process.exec cmd args)
 _lines r = r ->
   Ok = Ok (_dropLastEmpty (split r.value "\n"))
   Err = r
 _dropLastEmpty ls = if (len ls > 0 && default "x" (head (reverse ls)) == "") (reverse (drop 1 (reverse ls))) ls
 
--- The full path of a program on PATH, or Nothing
+which :? "`Just` the full path of a program found on `PATH`, or `Nothing`. `process` is `world.process`."
 which process name = _which (process.exec "command" ["-v", name])
 _which r = r ->
   Ok = if (trim r.value == "") Nothing (Just (trim r.value))
@@ -136,7 +166,7 @@ _which r = r ->
 
 -- ── Results ──────────────────────────────────────────────────────
 
--- The value of an Ok result, or d
+okOr :? "The value of an `Ok` result, or `d` for an `Err`."
 okOr d r = r ->
   Ok = r.value
   Err = d

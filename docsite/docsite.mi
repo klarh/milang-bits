@@ -92,27 +92,37 @@ _page opts root title body = join "" [
 indexPage :? "The index: every module, by path, with the first paragraph of its docstring."
 indexPage opts mods =
   row m = join "" ["<li><a href=\"", pageOf m.path, "\"><code>", md.escapeHtml (_dirOf m.path), "</code></a> ",
-    _summary (_linker mods m "") m.doc, "</li>\n"]
+    _summary (_linker mods m "" []) m.doc, "</li>\n"]
   _page opts "" "Modules" (join "" ["<h1>", md.escapeHtml opts.title, "</h1>\n<ul class=\"modules\">\n", join "" (map row mods), "</ul>\n"])
 
 modulePage :? "A module's page: its docstring, the documented modules it imports, then each public name with its head, annotations and docstring."
 modulePage opts mods m =
   root = join "" (map (\_ -> "../") (_l.drop 1 (split m.path "/")))
-  link = _linker mods m root
+  link = _linker mods m root []
   src line = if (opts.source == "") "" \
     (join "" [" <a class=\"src\" href=\"", opts.source, "/", m.path, "#L", toString line, "\">source</a>"])
   entry b = join "" ["<section class=\"name\" id=\"", md.escapeHtml b.name, "\"><h3><a href=\"#", md.escapeHtml b.name, "\"><code>",
-    md.escapeHtml b.head, "</code></a>", src b.line, "</h3>",
+    md.escapeHtml (headOf b), "</code></a>", src b.line, "</h3>",
     (if (b.type == "") "" ("<div class=\"ann\"><code>:: " + md.escapeHtml b.type + "</code></div>")),
     (if (b.traits == "") "" ("<div class=\"ann\"><code>:~ " + md.escapeHtml b.traits + "</code></div>")),
-    _docHtml link b.doc, "</section>\n"]
+    _docHtml (_linker mods m root (_params b)) b.doc, "</section>\n"]
   -- (the modules it imports that are documented: its parts, or what it builds on)
-  uses = filter (\i -> i.field == "" && _find mods i.path /= Nothing) m.imports
+  uses = filter (\i -> i.field == "" && slice i.alias 0 1 /= "_" && _find mods i.path /= Nothing) m.imports
   usesHtml = if (len uses == 0) "" (join "" ["<p class=\"uses\">Imports: ", \
     join ", " (map (\i -> join "" ["<a href=\"", root, pageOf i.path, "\"><code>", md.escapeHtml i.alias, "</code></a>"]) uses), "</p>\n"])
   body = join "" ["<h1><code>", md.escapeHtml (_dirOf m.path), "</code>", src 1, "</h1>\n",
     _docHtml link m.doc, usesHtml, join "" (map entry m.bindings)]
   _page opts root (_dirOf m.path) body
+
+headOf :? (
+  summary = "How a name is shown: its head as `milang doc --json` gives it, tidied."
+  params = (b = "A name, as `modules` reads it: `name` and `head`.")
+  returns = "The name alone for one taken from a record (`{a; b} = lib`, whose head is the pattern), and a head continued on the next line (ending in `\\`) cut there with ` …`; otherwise the head."
+)
+headOf b =
+  h = trim b.head
+  if (slice h 0 1 == "{") b.name \
+    (if (_endsWith h "\\") (trim (slice h 0 (len h - 1)) + " …") h)
 
 -- (what a module is named by: its directory, when it is the package's own
 -- module (kernels/lazy for kernels/lazy/lazy.mi), else its path)
@@ -160,16 +170,26 @@ _summary link d =
 
 -- ── Links ───────────────────────────────────────────────────────
 
--- (HTML with each <code>…</code> naming something, as module m sees it,
--- made a link to it; root: the way from m's page to the site's root)
-_linker mods m root html =
+-- (HTML with each inline <code>…</code> naming something, as module m
+-- sees it, made a link to it; root: the way from m's page to the site's
+-- root; skip: words not linked (the parameters of the name documented).
+-- Code blocks, <pre><code>…</code></pre>, are left as they are.)
+_linker mods m root skip html =
+  blocks = split html "<pre><code>"
+  inBlock b =
+    ends = split b "</code></pre>"
+    if (len ends < 2) ("<pre><code>" + b) \
+      ("<pre><code>" + default "" (head ends) + "</code></pre>" + _linkInline mods m root skip (join "</code></pre>" (_l.drop 1 ends)))
+  _linkInline mods m root skip (default "" (head blocks)) + join "" (map inBlock (_l.drop 1 blocks))
+_linkInline mods m root skip html =
   parts = split html "<code>"
   linkOne part =
     ends = split part "</code>"
-    if (len ends < 2) ("<code>" + part) (_linked mods m root (default "" (head ends)) + join "</code>" (_l.drop 1 ends))
+    if (len ends < 2) ("<code>" + part) (_linked mods m root skip (default "" (head ends)) + join "</code>" (_l.drop 1 ends))
   default "" (head parts) + join "" (map linkOne (_l.drop 1 parts))
-_linked mods m root code =
-  target = _resolve mods m (default "" (head (split code " ")))
+_linked mods m root skip code =
+  word = default "" (head (split code " "))
+  target = if (_l.contains skip word) Nothing (_resolve mods m word)
   target ->
     Just {val = url} = join "" ["<a href=\"", root, url, "\"><code>", code, "</code></a>"]
     Nothing = "<code>" + code + "</code>"
@@ -194,6 +214,14 @@ _resolve mods m word =
           Nothing = if (indexOf word "/" < 0) Nothing \
             (_firstJust (map (\t -> if (_dirOf t.path == word) (Just (pageOf t.path)) Nothing) mods))) Nothing))
 
+-- (a name's parameters, from its head: the words after the name, for a
+-- function's head (`f x #block` gives x and block); none for other heads)
+_params b =
+  h = headOf b
+  ws = filter (\w -> w /= "") (split h " ")
+  if (indexOf h "=" >= 0 || slice h 0 1 == "{") [] \
+    (map (\w -> if (slice w 0 1 == "#") (slice w 1 (len w)) w) (_l.drop 1 ws))
+
 _find mods path = _firstJust (map (\t -> if (t.path == path) (Just t) Nothing) mods)
 _firstJust xs = fold (\acc x -> if (acc == Nothing) x acc) Nothing xs
 _endsWith s suffix = len s >= len suffix && slice s (len s - len suffix) (len s) == suffix
@@ -205,7 +233,7 @@ searchIndex opts mods =
   q s = json.quote s
   entry kind mpath name text url = join "" ["[", q kind, ",", q (_dirOf mpath), ",", q name, ",", q text, ",", q url, "]"]
   modEntry m = entry "module" m.path "" (_plain m.doc) (pageOf m.path)
-  nameEntry m b = entry "name" m.path b.name (b.head + " " + _plain b.doc) (pageOf m.path + "#" + b.name)
+  nameEntry m b = entry "name" m.path b.name (headOf b + " " + _plain b.doc) (pageOf m.path + "#" + b.name)
   commentUrl m c = if (opts.source == "") (pageOf m.path) (join "" [opts.source, "/", m.path, "#L", toString c.line])
   commentEntry m c = entry "comment" m.path "" c.text (commentUrl m c)
   es = _l.flatMap (\m -> concat (concat [modEntry m] (map (nameEntry m) m.bindings)) (map (commentEntry m) m.comments)) mods
@@ -227,6 +255,7 @@ _write world dir f =
 
 -- ── The stylesheet and the script ───────────────────────────────
 
+style :? "The site's stylesheet (`style.css`): light and dark, by the reader's setting."
 style = """
   :root { --fg: #1d2127; --bg: #fdfdfc; --muted: #667; --line: #e3e3df; --link: #1a5fb4; --code: #f2f2ee; }
   @media (prefers-color-scheme: dark) {
@@ -264,6 +293,7 @@ style = """
   .modules { list-style: none; padding: 0; } .modules li { padding: .35rem 0; border-bottom: 1px solid var(--line); }
   """
 
+script :? "The site's search (`search.js`): each word typed must appear in a result; names come first, then modules, then docstrings and comments. Enter opens the first result, Escape clears the search."
 script = """
   // Search over window.DOCS_INDEX: [kind, module, name, text, url] entries.
   // Names first, then modules, then docs and comments; each word of the

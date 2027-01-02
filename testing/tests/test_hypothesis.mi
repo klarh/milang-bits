@@ -31,6 +31,8 @@ main world =
   world.io.println ("shrink 5:  " + toString (hyp.shrinkInt 5))
   world.io.println ("shrink 0:  " + toString (hyp.shrinkInt 0))
   world.io.println ("shrink -3: " + toString (hyp.shrinkInt (0 - 3)))
+  sl = hyp.shrinkList [1, 2, 3]
+  world.io.println (if (sl == [[], [2, 3], [1, 2]]) ("PASS: shrinkList gives lists") ("FAIL: shrinkList [1, 2, 3] gave " + toString sl))
 
   -- ── Property tests: should PASS ──
 

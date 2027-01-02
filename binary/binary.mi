@@ -1,7 +1,26 @@
--- binary: Read and write binary data with explicit endianness
---
--- Provides a mutable byte buffer backed by C malloc for building
--- and parsing binary packets, file formats, and wire protocols.
+module :? """
+  Reading and writing binary data with explicit endianness, in a mutable
+  byte buffer: for building and parsing binary packets, file formats and
+  wire protocols.
+
+  A buffer (made by `bufNew`, `bufFromList`, `bufFromString` or
+  `bufFromHex`) is a block of C memory, freed when it is no longer used.
+  It has a length and a read position. Writes append at the end, growing
+  the buffer as needed; reads take bytes from the read position and move
+  it forward. Values pass to and from C as signed 64-bit integers; each
+  write keeps only the low bytes of its value.
+
+      bin = import "binary/binary.mi"
+      b = bin.bufNew 16
+      bin.writeU16be b 513
+      bin.writeU32le b 7
+      bin.toHex b                 -- "020107000000"
+      bin.readU16be b             -- 513
+      bin.readU32le b             -- 7
+
+  A read past the end of the data gives 0 (or an empty string) and leaves
+  the read position where it was.
+  """
 
 _ann f ns = values =>
   f.bytes "mi_buf_read_cstring" 1
@@ -9,63 +28,98 @@ _ann f ns = values =>
 ffi = import' "binary_ffi.h" (src = "binary_ffi.c"; annotate = _ann)
 
 -- Buffer lifecycle
+bufNew :? "A new, empty buffer with room for `cap` bytes (at least 16) before it has to grow."
 bufNew cap = gc_manage (ffi.mi_buf_new cap) ffi.mi_buf_free
+bufLen :? "The number of bytes written to the buffer."
 bufLen b = ffi.mi_buf_len b
+bufPos :? "The buffer's read position: the offset of the next byte a read takes."
 bufPos b = ffi.mi_buf_pos b
+bufSeek :? "Move the read position to `pos`, clamped to 0 and the buffer's length."
 bufSeek b pos = ffi.mi_buf_seek b pos
+bufReset :? "Move the read position back to 0, to read the buffer again from the start."
 bufReset b = ffi.mi_buf_reset b
+bufRemaining :? "The number of bytes left to read: the length less the read position."
 bufRemaining b = ffi.mi_buf_remaining b
 
 -- Write primitives
+writeU8 :? "Append one byte: the low 8 bits of `val`."
 writeU8 b val = ffi.mi_buf_write_u8 b val
+writeI8 :? "Append one byte, a signed value from -128 to 127 (in two's complement)."
 writeI8 b val = ffi.mi_buf_write_i8 b val
+writeU16be :? "Append the low 16 bits of `val` as 2 bytes, big-endian."
 writeU16be b val = ffi.mi_buf_write_u16be b val
+writeU16le :? "Append the low 16 bits of `val` as 2 bytes, little-endian."
 writeU16le b val = ffi.mi_buf_write_u16le b val
+writeI16be :? "Append a signed 16-bit value (two's complement) as 2 bytes, big-endian."
 writeI16be b val = ffi.mi_buf_write_i16be b val
+writeI16le :? "Append a signed 16-bit value (two's complement) as 2 bytes, little-endian."
 writeI16le b val = ffi.mi_buf_write_i16le b val
+writeU32be :? "Append the low 32 bits of `val` as 4 bytes, big-endian."
 writeU32be b val = ffi.mi_buf_write_u32be b val
+writeU32le :? "Append the low 32 bits of `val` as 4 bytes, little-endian."
 writeU32le b val = ffi.mi_buf_write_u32le b val
+writeI32be :? "Append a signed 32-bit value (two's complement) as 4 bytes, big-endian."
 writeI32be b val = ffi.mi_buf_write_i32be b val
+writeI32le :? "Append a signed 32-bit value (two's complement) as 4 bytes, little-endian."
 writeI32le b val = ffi.mi_buf_write_i32le b val
+writeU64be :? "Append `val`, as a signed 64-bit integer, as 8 bytes, big-endian."
 writeU64be b val = ffi.mi_buf_write_u64be b val
+writeU64le :? "Append `val`, as a signed 64-bit integer, as 8 bytes, little-endian."
 writeU64le b val = ffi.mi_buf_write_u64le b val
+writeCstring :? "Append the bytes of `s` followed by a 0 byte, as a C string (`s` ends at its first 0 byte, if it has one)."
 writeCstring b s = ffi.mi_buf_write_cstring b s
 
 -- Read primitives
+readU8 :? "Read one byte, as 0 to 255."
 readU8 b = ffi.mi_buf_read_u8 b
+readI8 :? "Read one byte as a signed value, -128 to 127."
 readI8 b = ffi.mi_buf_read_i8 b
+readU16be :? "Read 2 bytes as an unsigned big-endian number."
 readU16be b = ffi.mi_buf_read_u16be b
+readU16le :? "Read 2 bytes as an unsigned little-endian number."
 readU16le b = ffi.mi_buf_read_u16le b
+readI16be :? "Read 2 bytes as a signed (two's complement) big-endian number."
 readI16be b = ffi.mi_buf_read_i16be b
+readI16le :? "Read 2 bytes as a signed (two's complement) little-endian number."
 readI16le b = ffi.mi_buf_read_i16le b
+readU32be :? "Read 4 bytes as an unsigned big-endian number."
 readU32be b = ffi.mi_buf_read_u32be b
+readU32le :? "Read 4 bytes as an unsigned little-endian number."
 readU32le b = ffi.mi_buf_read_u32le b
+readI32be :? "Read 4 bytes as a signed (two's complement) big-endian number."
 readI32be b = ffi.mi_buf_read_i32be b
+readI32le :? "Read 4 bytes as a signed (two's complement) little-endian number."
 readI32le b = ffi.mi_buf_read_i32le b
+readU64be :? "Read 8 bytes as a big-endian 64-bit integer (values of 2^63 and over come out negative: the C side gives a signed 64-bit integer)."
 readU64be b = ffi.mi_buf_read_u64be b
+readU64le :? "Read 8 bytes as a little-endian 64-bit integer (values of 2^63 and over come out negative: the C side gives a signed 64-bit integer)."
 readU64le b = ffi.mi_buf_read_u64le b
+readCstring :? "Read a C string: the bytes up to the next 0 byte (or the end of the data), moving past that 0 byte."
 readCstring b = ffi.mi_buf_read_cstring b
+readBytes :? "Read `n` bytes as a string (0 bytes kept); fewer when fewer remain."
 readBytes b n = ffi.mi_buf_read_bytes b n
 
 -- Utilities
+toHex :? "The buffer's whole contents (from the start, whatever the read position) as lowercase hex."
 toHex b = default "" (ffi.mi_buf_to_hex b)
+bufSlice :? "A new buffer with a copy of the bytes from offset `start` up to (not including) `end`, clamped to the data; empty when `start` is not before `end`."
 bufSlice b start end = gc_manage (ffi.mi_buf_slice b start end) ffi.mi_buf_free
 
--- Create buffer from hex string
+bufFromHex :? "A new buffer of the bytes a hex string spells, two digits to a byte (either case). A character that is not a hex digit counts as 0, and a last odd digit is ignored."
 bufFromHex hex = gc_manage (ffi.mi_buf_from_hex hex) ffi.mi_buf_free
 
--- Compare two buffers (returns 1 if equal, 0 if not)
+bufEquals :? "1 when two buffers hold the same bytes, 0 when not."
 bufEquals a b = ffi.mi_buf_equals a b
 
--- Create buffer from list of byte values (u8)
+bufFromList :? "A new buffer of a list of byte values, the low 8 bits of each."
 bufFromList xs = gc_manage b ffi.mi_buf_free
   b = ffi.mi_buf_new (len xs)
   dummy = fold (\_ x -> ffi.mi_buf_write_u8 b x) 0 xs
 
--- Write a list of byte values to buffer
+bufWriteList :? "Append a list of byte values, the low 8 bits of each."
 bufWriteList b xs = fold (\_ x -> ffi.mi_buf_write_u8 b x) 0 xs
 
--- Create buffer from a string (UTF-8 bytes, no null terminator)
+bufFromString :? "A new buffer of the bytes of a string (with no 0 byte added)."
 bufFromString s = gc_manage b ffi.mi_buf_free
   b = ffi.mi_buf_new (len s)
   dummy = ffi.mi_buf_write_bytes b s (len s)

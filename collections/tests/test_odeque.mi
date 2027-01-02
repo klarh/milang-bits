@@ -119,6 +119,13 @@ main world =
   check "immutable front" (te.eq (dq.size d10b) 4) world
   check "immutable back" (te.eq (dq.size d10c) 4) world
 
+  -- Filtering one side empty: the other is split again, so both ends work
+  d11 = dq.dqFilter (\x -> x > 3) (dq.fromList (range 1 7))
+  check "filter front" (te.eq (default 0 (dq.peekFront d11)) 4) world
+  check "filter back" (te.eq (default 0 (dq.peekBack d11)) 6) world
+  pf11 = default defPop (dq.popFront d11)
+  check "filter pop front" (te.eq (dq.toList pf11.rest) [5, 6]) world
+
   -- Larger deque (trigger multiple rebalances)
   big = fold (\acc x -> dq.pushBack x acc) e (range 1 51)
   check "big size" (te.eq (dq.size big) 50) world

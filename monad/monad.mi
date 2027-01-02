@@ -1,18 +1,39 @@
--- monad: do-notation-style blocks built with quote/splice.
---   {monad; maybe} = import "monad/monad.mi"
---
--- `monad (bind = ...; return = ...)` returns a block processor: each statement's value
--- is bound with `bind`; named statements bind their result to that name.
+module :? """
+  Do-notation blocks, built with quote and splice.
+
+  `monad (bind = ...; return = ...)` makes a block processor, used with
+  `=>`: each statement of the block is passed to `bind` with the rest of
+  the block; a named statement (`x = ...`) binds its result to that name
+  for the statements after it. The last statement's value is given to
+  `return`. `maybe` is the processor for `Maybe`, which stops at the first
+  `Nothing`.
+
+      {monad; maybe} = import "monad/monad.mi"
+      safediv a b = if (b == 0) Nothing (Just (a / b))
+      r = maybe =>
+        x = safediv 10 2
+        y = safediv x 1
+        y                      -- Just 5
+  """
 
 _monad_then field rest = App (fn = App (fn = Var (name = "_m_bind"); arg = field.val); arg = Lam (param = "_"; body = rest))
 _monad_bind field rest = App (fn = App (fn = Var (name = "_m_bind"); arg = field.val); arg = Lam (param = field.name; body = rest))
 _monad_is_stmt name = slice name 0 6 == "_stmt_"
 _monad_go fields = fields -> Nil = Var (name = "_m_ret"); Cons field (Nil) = App (fn = Var (name = "_m_ret"); arg = field.val); Cons field rest = if (_monad_is_stmt field.name) (_monad_then field (_monad_go rest)) (_monad_bind field (_monad_go rest))
 
+monad :? (
+  summary = "The block processor of a monad: with `p = monad defn`, `p => block` chains the block's statements with `bind` and ends with `return`."
+  params = (
+    defn = "A record of `bind` (a monadic value and a function of its result, giving the next monadic value) and `return` (a plain value as a monadic value)."
+    block = "The block of statements, quoted: each is bound in turn, a named one to its name; the last one's value is given to `return`."
+  )
+  returns = "What the chained statements give: a monadic value."
+)
 monad defn #block = $(_monad_go block.fields)
   _m_bind = defn.bind
   _m_ret = defn.return
 
--- Maybe monad: short-circuits on Nothing
 _maybe_bind val f = val -> Nothing = Nothing; Just {_0 = x} = f x
+
+maybe :? "The block processor for `Maybe`: each statement gives a `Maybe`, a `Just`'s value is bound to the statement's name, and the block is `Nothing` at the first `Nothing`; otherwise `Just` of the last statement's value."
 maybe = monad (bind = _maybe_bind; return = \v -> Just v)

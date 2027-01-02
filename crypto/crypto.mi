@@ -1,17 +1,20 @@
--- crypto: hashes and message authentication (SHA-256, SHA-1, MD5, HMAC,
--- PBKDF2), in a self-contained C shim (no OpenSSL needed)
---
--- Digests are raw bytes; hex them with encoding.hex or use the *Hex forms.
---
---   c = import "crypto/crypto.mi"
---   c.sha256Hex "abc"           -- "ba7816bf8f01cfea414140de5dae2223..."
---   c.hmacSha256 key message    -- 32 raw bytes
---   c.equal tag expected        -- compare secrets in constant time
---   c.pbkdf2Sha256 password salt 100000 32
---
--- SHA-1 and MD5 are broken for collision resistance: use them only to
--- interoperate with existing formats (checksums, git object ids, ...).
--- For random keys and salts use world.random.bytes.
+module :? """
+  Hashes and message authentication: SHA-256, SHA-1, MD5, HMAC and
+  PBKDF2, in a self-contained C shim (no OpenSSL needed).
+
+  Digests are raw bytes, as milang strings; hex them with `encoding.hex`
+  or use the `...Hex` forms.
+
+      c = import "crypto/crypto.mi"
+      c.sha256Hex "abc"           -- "ba7816bf8f01cfea414140de5dae2223..."
+      c.hmacSha256 key message    -- 32 raw bytes
+      c.equal tag expected        -- compare secrets in constant time
+      c.pbkdf2Sha256 password salt 100000 32
+
+  SHA-1 and MD5 are broken for collision resistance: use them only to
+  interoperate with existing formats (checksums, git object ids, ...).
+  For random keys and salts use `world.random.bytes`.
+  """
 
 _ann ffi ns = values =>
   ffi.bytes "mic_hash" 3
@@ -29,29 +32,45 @@ _hexDigits = "0123456789abcdef"
 _hex s = join "" (map (\i -> _hexByte (default 0 (byteAt s i))) (range 0 (len s)))
 _hexByte b = slice _hexDigits (b / 16) (b / 16 + 1) + slice _hexDigits (b % 16) (b % 16 + 1)
 
--- Digests (raw bytes): 32, 20 and 16 bytes
+sha256 :? "The SHA-256 digest of `s`: 32 raw bytes."
 sha256 s = _hash 0 s
+sha1 :? "The SHA-1 digest of `s`: 20 raw bytes. Not collision resistant: only for existing formats."
 sha1 s = _hash 1 s
+md5 :? "The MD5 digest of `s`: 16 raw bytes. Not collision resistant: only for existing formats."
 md5 s = _hash 2 s
 
--- The same as lowercase hex
+sha256Hex :? "The SHA-256 digest of `s` as 64 lowercase hex digits."
 sha256Hex s = _hex (sha256 s)
+sha1Hex :? "The SHA-1 digest of `s` as 40 lowercase hex digits."
 sha1Hex s = _hex (sha1 s)
+md5Hex :? "The MD5 digest of `s` as 32 lowercase hex digits."
 md5Hex s = _hex (md5 s)
 
--- HMAC (RFC 2104) with a key of any length
+hmacSha256 :? (
+  summary = "The HMAC-SHA256 (RFC 2104) of a message: 32 raw bytes."
+  params = (key = "The secret key, of any length."; s = "The message.")
+)
 hmacSha256 key s = _hmac 0 key s
+hmacSha1 :? "The HMAC-SHA1 of message `s` with `key` (of any length): 20 raw bytes."
 hmacSha1 key s = _hmac 1 key s
+hmacMd5 :? "The HMAC-MD5 of message `s` with `key` (of any length): 16 raw bytes."
 hmacMd5 key s = _hmac 2 key s
+hmacSha256Hex :? "The HMAC-SHA256 of message `s` with `key`, as 64 lowercase hex digits."
 hmacSha256Hex key s = _hex (hmacSha256 key s)
 
--- PBKDF2-HMAC-SHA256 (RFC 8018): a key of keyLen bytes (at most 1024)
--- derived from a password; use a random salt (up to 1024 bytes) and a
--- high iteration count
+pbkdf2Sha256 :? (
+  summary = "A key derived from a password with PBKDF2-HMAC-SHA256 (RFC 8018)."
+  params = (
+    password = "The password."
+    salt = "A random salt, up to 1024 bytes (bytes past 1024 are ignored)."
+    iterations = "The number of HMAC rounds: make it high (e.g. 100000)."
+    keyLen = "The key's length in bytes, at most 1024 (more gives 1024)."
+  )
+  returns = "`keyLen` raw bytes."
+)
 pbkdf2Sha256 :~ [pure]
 pbkdf2Sha256 password salt iterations keyLen = _c.mic_pbkdf2_sha256 password (len password) salt (len salt) iterations keyLen
 
--- 1 when a and b are the same bytes. The time taken depends only on their
--- lengths, not on where they differ: compare MACs and tokens with this.
+equal :? "1 when `a` and `b` are the same bytes, 0 when not. The time taken depends only on their lengths, not on where they differ: compare MACs and tokens with this."
 equal :~ [pure]
 equal a b = _c.mic_equal a (len a) b (len b)

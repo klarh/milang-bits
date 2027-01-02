@@ -1,41 +1,61 @@
--- fmt: string formatting utilities for milang
---
--- Usage:
---   f = import "fmt.mi"
---   f.interpolate "Hello {}, you are {}!" ["world", 30]
---   -- "Hello world, you are 30!"
+module :? """
+  String formatting: positional `{}` placeholders with `interpolate`,
+  padding and centering, surrounding with delimiters, and indenting.
+
+      f = import "fmt/fmt.mi"
+      f.interpolate "Hello {}, you are {}!" ["world", "30"]   -- "Hello world, you are 30!"
+      f.padInt 7 3                                            -- "007"
+
+  Widths count bytes. The padding functions take the fill `ch` as a string
+  of one character: it is repeated once for each missing byte.
+  """
 
 {lines} = import "std/string"
 
--- Repeat a string n times
+strRepeat :? "`s` repeated `n` times; empty when `n` is 0 or less."
 strRepeat s n = fold (\acc x -> acc + s) "" (range 0 n)
 
--- Padding
+padLeft :? "`s` with `ch` added on the left until it is `width` bytes long; `s` unchanged when it is already that long."
 padLeft s width ch = if ((len s) >= width) (s) (strRepeat ch (width - (len s)) + s)
+padRight :? "`s` with `ch` added on the right until it is `width` bytes long; `s` unchanged when it is already that long."
 padRight s width ch = if ((len s) >= width) (s) (s + strRepeat ch (width - (len s)))
+center :? "`s` with `ch` added on both sides until it is `width` bytes long, the odd one out on the right; `s` unchanged when it is already that long."
 center s width ch = if ((len s) >= width) (s) \
   (strRepeat ch ((width - (len s)) / 2) + s + strRepeat ch (width - (len s) - ((width - (len s)) / 2)))
 
--- Pad integer with leading zeros
+padInt :? "The integer `n` in decimal, with leading zeros to make `width` digits: `padInt 7 3` is `\"007\"`."
 padInt n width = padLeft (toString n) width "0"
 
--- Replace first occurrence only
+replaceFirst :? "`s` with its first occurrence of `old` replaced by `new`; `s` unchanged when `old` does not occur."
 replaceFirst old new s = if ((indexOf s old) < 0) (s) \
   (slice s 0 (indexOf s old) + new + slice s ((indexOf s old) + len old) (len s))
 
--- Interpolate: replace {} placeholders with values from a list (left to right)
+interpStep :? "One step of `interpolate`: `acc` with its first `{}` replaced by `toString val`."
 interpStep acc val = replaceFirst "{}" (toString val) acc
+interpolate :? (
+  summary = "`template` with each `{}` placeholder replaced, left to right, by the next value of `vals` through `toString`."
+  params = (template = "Text with `{}` placeholders."; vals = "The values, one for each placeholder (a list, so all of one type).")
+  returns = """
+    The filled-in text. Placeholders left over stay `{}`, and values left over
+    are ignored. Each value fills the first `{}` of the text so far, so a value
+    that itself contains `{}` is filled by the next value.
+    """
+)
 interpolate template vals = fold interpStep template vals
 
--- Join items with separator, applying toString to each
+joinWith :? "The items of `xs`, each through `toString`, joined with `sep` between them."
 joinWith sep xs = join sep (map toString xs)
 
--- Surround a string with delimiters
+surround :? "`s` between `left` and `right`."
 surround left right s = left + s + right
+quote :? "`s` in double quotes. Quotes inside `s` are not escaped."
 quote s = surround "\"" "\"" s
+parens :? "`s` in parentheses."
 parens s = surround "(" ")" s
+brackets :? "`s` in square brackets."
 brackets s = surround "[" "]" s
+braces :? "`s` in curly braces."
 braces s = surround "{" "}" s
 
--- Indent each line by n spaces
+indent :? "`s` with `n` spaces added at the start of every line, empty lines included."
 indent n s = join "\n" (map (\line -> strRepeat " " n + line) (lines s))

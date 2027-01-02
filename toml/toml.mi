@@ -1,20 +1,37 @@
--- toml: parse and write TOML 1.0 (configuration files)
---
--- A TOML value is one of
---   TStr s | TInt n | TFloat f | TBool b | TDate s | TArr items | TTable entries
--- where entries is a list of {key; val} in document order, and TDate holds
--- an offset or local date-time, date or time as written (RFC 3339 text).
---
---   toml = import "toml/toml.mi"
---   cfg = toml.parse "[server]\nhost = \"localhost\"\nport = 8080\n"
---   cfg -> Ok = toml.asInt 80 (toml.path ["server", "port"] cfg.value)   -- 8080
---   toml.stringify (TTable [(key = "name"; val = TStr "x")])           -- "name = \"x\"\n"
---
--- parse returns Ok table or Err "message (line N)".
+module :? """
+  Parsing and writing TOML 1.0, the configuration file format.
+
+  A document is a `Toml` value: a `TTable` whose entries are `{key; val}`
+  records in document order. `parse` reads one, the `get`, `path` and
+  `as...` functions read values out of it, and `stringify` writes one.
+
+  ```milang
+  toml = import "toml/toml.mi"
+  cfg = toml.parse "[server]\nhost = \"localhost\"\nport = 8080\n"
+  cfg -> Ok = toml.asInt 80 (toml.path ["server", "port"] cfg.value)   -- 8080
+  toml.stringify (TTable [(key = "name"; val = TStr "x")])           -- "name = \"x\"\n"
+  ```
+
+  `parse` gives `Ok table`, or `Err "message (line N)"`. Dates and times
+  are not interpreted: a `TDate` keeps the text as written.
+  """
 {drop; init; last; push; take} = import "std/list"
 
 {fromCodepoint} = import "std/string"
 
+Toml :? """
+  A TOML value, one of:
+
+  - `TStr s`: a string.
+  - `TInt n`: an integer.
+  - `TFloat f`: a float (including `inf` and `nan`).
+  - `TBool b`: a boolean, 1 for `true` and 0 for `false`.
+  - `TDate s`: an offset or local date-time, a date or a time, as the
+    RFC 3339 text written (e.g. `"1979-05-27T07:32:00Z"`).
+  - `TArr items`: an array, a list of values.
+  - `TTable entries`: a table, a list of `{key; val}` records in
+    document order.
+  """
 Toml = {TStr s; TInt n; TFloat f; TBool b; TDate s; TArr items; TTable entries}
 
 -- ── Parse results ────────────────────────────────────────────────
@@ -44,7 +61,7 @@ _eolAt s i = \
 
 -- ── Documents ────────────────────────────────────────────────────
 
--- Parse a TOML document: Ok (TTable entries), or Err msg
+parse :? "A TOML document as a table: `Ok (TTable entries)`, or `Err msg` with the line of the error (`\"duplicate key port (line 3)\"`). Duplicate keys and tables defined twice are errors."
 parse s = _finish s (_doc s 0 (root = TTable []; cur = []; defined = []))
 _finish s r = \
   if (r.ok == 0) (Err (r.err + " (line " + toString (_lineNo s r.pos) + ")")) (Ok r.val.root)
@@ -335,18 +352,18 @@ _floatOf m = m ->
 
 -- ── Access ───────────────────────────────────────────────────────
 
--- The value under key in a table
+get :? "`Just` the value under `key` in a table, or `Nothing` (also when `v` is not a table)."
 get key v = v ->
   TTable = _lookup key v.entries
   _ = Nothing
 
--- Follow a list of keys through nested tables
+path :? "`Just` the value found following a list of keys through nested tables from `v`, or `Nothing` when one is missing: `path [\"server\", \"port\"] doc`."
 path steps v = fold (\acc st -> _step acc st) (Just v) steps
 _step acc st = acc ->
   Just = get st acc.val
   Nothing = Nothing
 
--- Element i of an array (a Maybe value, as path returns)
+at :? "`Just` element `i` (from 0) of an array, given as a `Maybe` as `path` and `get` give one; `Nothing` when it is missing or not an array."
 at i m = m ->
   Just = _index m.val i
   Nothing = Nothing
@@ -354,16 +371,20 @@ _index v i = v ->
   TArr = head (drop i v.items)
   _ = Nothing
 
--- The keys of a table
+keys :? "The keys of a table, in document order; `[]` for anything else."
 keys v = v ->
   TTable = map (\e -> e.key) v.entries
   _ = []
 
--- Typed reads of a Maybe value, with a default
+asStr :? "The string of `Just (TStr s)` (as `get` or `path` give it), or `d` for anything else."
 asStr d m = m -> Just = (m.val -> TStr = m.val.s; _ = d); Nothing = d
+asInt :? "The integer of `Just (TInt n)`, or `d` for anything else."
 asInt d m = m -> Just = (m.val -> TInt = m.val.n; _ = d); Nothing = d
+asFloat :? "The number of `Just (TFloat f)`, or of `Just (TInt n)` as a float, or `d` for anything else."
 asFloat d m = m -> Just = (m.val -> TFloat = m.val.f; TInt = float m.val.n; _ = d); Nothing = d
+asBool :? "The boolean (1 or 0) of `Just (TBool b)`, or `d` for anything else."
 asBool d m = m -> Just = (m.val -> TBool = m.val.b; _ = d); Nothing = d
+asList :? "The items of `Just (TArr items)`, or `[]` for anything else."
 asList m = m -> Just = (m.val -> TArr = m.val.items; _ = []); Nothing = []
 
 -- ── Writing ──────────────────────────────────────────────────────
@@ -374,12 +395,12 @@ _escByte b = \
   (if (b == 10) "\\n" (if (b == 13) "\\r" (if (b == 9) "\\t" \
   (if (b < 32 || b == 127) ("\\u00" + _hexDigit (b / 16) + _hexDigit (b % 16)) "")))))
 
--- A basic string literal
+quote :? "A string as a TOML basic string literal: in double quotes, with `\"`, `\\`, newlines, tabs and other control characters escaped."
 quote str = "\"" + join "" (map (\j -> _quoteByte str j) (range 0 (len str))) + "\""
 _quoteByte str j = _quoteB (default 0 (byteAt str j)) str j
 _quoteB b str j = if (_escByte b == "") (slice str j (j + 1)) (_escByte b)
 
--- A key: bare when possible, quoted otherwise
+quoteKey :? "A key as TOML writes it: bare when it is only letters, digits, `_` and `-`; otherwise quoted with `quote`."
 quoteKey k = if (len k > 0 && all (\j -> _isBare (default 0 (byteAt k j))) (range 0 (len k))) k (quote k)
 
 _floatText f = \
@@ -387,7 +408,7 @@ _floatText f = \
   (if (f > 1.0e308) "inf" (if (f < 0.0 - 1.0e308) "-inf" (_withPoint (toString f))))
 _withPoint t = if (indexOf t "." >= 0 || indexOf t "e" >= 0 || indexOf t "inf" >= 0 || indexOf t "nan" >= 0) t (t + ".0")
 
--- A value as inline TOML
+inlineValue :? "A value as inline TOML text, as after `key = `: tables as `{k = v, ...}` and arrays as `[a, b]`; a date as its text."
 inlineValue v = v ->
   TStr = quote v.s
   TInt = toString v.n
@@ -401,8 +422,7 @@ _isTable v = v -> TTable = 1; _ = 0
 _isTableArray v = v -> TArr = (len v.items > 0 && all _isTable v.items); _ = 0
 _isSection v = _isTable v || _isTableArray v
 
--- A table as a TOML document: plain keys first, then [sub.tables] and
--- [[arrays.of.tables]]
+stringify :? "A table as a TOML document: its plain keys first, then its tables as `[sub.tables]` sections and its non-empty arrays of tables as `[[arrays.of.tables]]`, in the order of the entries. Anything but a `TTable` gives `\"\"`."
 stringify v = _section [] v
 _section prefix v = v ->
   TTable = _sectionBody prefix v.entries

@@ -1,27 +1,42 @@
--- net: TCP clients and servers, and a small HTTP server (POSIX sockets)
---
--- Every operation returns Ok value or Err msg. Sockets close themselves
--- when no longer reachable; close them explicitly to release the port or
--- end the connection at a known point.
---
---   net = import "net/net.mi"
---   -- a client
---   main world =
---     c = net.connect "example.com" 80
---     ... c.value, then net.send conn "GET / HTTP/1.0\r\n\r\n" and net.recvAll conn
---
---   -- an HTTP server answering every request
---   app req = net.text 200 ("you asked for " + req.path)
---   main world =
---     l = net.listen "127.0.0.1" 8080
---     l -> Ok = net.serve l.value app; Err = world.io.println l.msg
---
--- The server handles one connection at a time and one request per
--- connection (it answers with Connection: close); put it behind a reverse
--- proxy for anything public.
---
--- C calls are outside milang's capability model: code that can import this
--- module can use the network. See --no-ffi / --no-remote-ffi.
+module :? """
+  TCP clients and servers, and a small HTTP server, on POSIX sockets.
+
+  Every operation gives `Ok value` or `Err msg`. Sockets close themselves
+  when no longer reachable; `close` one to release its port or end the
+  connection at a known point.
+
+      net = import "net/net.mi"
+      -- a client
+      main world =
+        c = net.connect "example.com" 80
+        ... c.value, then net.send conn "GET / HTTP/1.0\r\n\r\n" and net.recvAll conn
+
+      -- an HTTP server answering every request
+      app req = net.text 200 ("you asked for " + req.path)
+      main world =
+        l = net.listen "127.0.0.1" 8080
+        l -> Ok = net.serve l.value app; Err = world.io.println l.msg
+
+  For the HTTP server, a handler is a function from a request to a
+  response:
+
+  - A request is a record `{method; path; query; version; headers; body}`:
+    `path` is percent-decoded and without the query string, `query` is a
+    list of `{key; val}` records (decoded as `parseQuery` does), and
+    `headers` a list of `{name; value}` records with lowercase names.
+  - A response is a record `{status; headers; body}`, as `respond`,
+    `text`, `html` and `json` make, with `headers` a list of
+    `{name; value}` records.
+
+  The server handles one connection at a time and one request per
+  connection (it answers with `Connection: close`); put it behind a
+  reverse proxy for anything public.
+
+  The C calls are outside milang's capability model: code that can import
+  this module can use the network, with no `world`. The compiler's
+  `--no-ffi` refuses every C FFI import, and `--no-remote-ffi` those in
+  modules imported by URL.
+  """
 {drop} = import "std/list"
 
 _ann ffi ns = values =>
@@ -39,88 +54,99 @@ _c = import' "net_ffi.h" (src = "net_ffi.c"; annotate = _ann)
 _sock h = gc_manage h _c.min_free
 _opened h = if (_c.min_ok h) (Ok h) (Err (_c.min_error h))
 
--- Connect to host:port (a name or an IPv4/IPv6 address)
+connect :? "Connect to a TCP server at `host` (a name, or an IPv4 or IPv6 address) and `port`, waiting as long as the system does: `Ok` the connection, or `Err msg`."
 connect host port = connectTimeout host port 0
 
--- Connect, giving up after secs seconds (0: the system's own timeout)
+connectTimeout :? (
+  summary = "Connect to a TCP server as `connect` does, giving up after a time."
+  params = (host = "A name, or an IPv4 or IPv6 address."; port = "The port."; secs = "The seconds to wait (fractions allowed, to the millisecond); 0 for the system's own timeout.")
+  returns = "`Ok` the connection, or `Err msg`."
+)
 connectTimeout host port secs = _opened (_sock (_c.min_connect host port (floor (secs * 1000))))
 
--- Listen on host:port; host "" means every interface, port 0 any free
--- port (see localPort)
+listen :? (
+  summary = "A socket listening for TCP connections (with a backlog of 64)."
+  params = (host = "The address to listen on; `\"\"` for every interface."; port = "The port; 0 for any free port (find which with `localPort`).")
+  returns = "`Ok` the listening socket, or `Err msg`."
+)
 listen host port = _opened (_sock (_c.min_listen host port 64))
 
--- Wait for the next connection to a listening socket
+accept :? "Wait for the next connection to a listening socket: `Ok` the connection, or `Err msg`."
 accept listener = _opened (_sock (_c.min_accept listener))
 
--- Send all of data: Ok (number of bytes)
+send :? "Send all of `data`: `Ok` the number of bytes, or `Err msg`."
 send conn data = _sent conn (_c.min_send conn data (len data))
 _sent conn n = if (n < 0) (Err (_c.min_error conn)) (Ok n)
 
 _got conn r = if (r.out3 < 0) (Err (_c.min_error conn)) (Ok r.value)
 
--- Up to max bytes, as soon as some arrive; Ok "" when the peer has closed
+recv :? "`Ok` up to `max` bytes, as soon as some arrive; `Ok \"\"` when the peer has closed the connection; `Err msg` on an error or timeout."
 recv conn max = _got conn (_c.min_recv conn max)
 
--- Exactly n bytes; fewer only when the peer closed first
+recvExact :? "`Ok` exactly `n` bytes, or fewer only when the peer closed first; `Err msg` on an error."
 recvExact conn n = _got conn (_c.min_recv_exact conn n)
 
--- The bytes before the next delim (which is consumed). Err when the
--- connection closes, or max bytes arrive, first.
+recvUntil :? (
+  summary = "The bytes before the next `delim`, which is read and dropped. Bytes read past it are kept for the next receive."
+  params = (conn = "A connection."; delim = "The delimiter, e.g. `\"\\r\\n\"`."; max = "The most bytes to read looking for it.")
+  returns = "`Ok` the bytes, or `Err msg` when the connection closes, or `max` bytes arrive, before `delim`."
+)
 recvUntil conn delim max = _until conn (_c.min_recv_until conn delim (len delim) max)
 _until conn r = \
   if (r.out5 < 0) (Err (_c.min_error conn)) \
   (if (r.out5 > 0) (Err "delimiter not found before the end of input") (Ok r.value))
 
--- The next line, without its \n or \r\n (lines up to 64 KiB)
+recvLine :? "`Ok` the next line, without its `\\n` or `\\r\\n` (a line can be up to 64 KiB), or `Err msg` as `recvUntil` gives it."
 recvLine conn = _chomp (recvUntil conn "\n" 65536)
 _chomp r = r ->
   Ok = Ok (if (len r.value > 0 && default 0 (byteAt r.value (len r.value - 1)) == 13) (slice r.value 0 (len r.value - 1)) r.value)
   Err = r
 
--- Everything until the peer closes the connection
+recvAll :? "`Ok` everything received until the peer closes the connection, or the first `Err msg`."
 recvAll conn = _recvAll conn []
 _recvAll conn acc = _recvAllStep conn acc (recv conn 65536)
 _recvAllStep conn acc r = r ->
   Ok = if (len r.value == 0) (Ok (join "" (reverse acc))) (_recvAll conn (Cons r.value acc))
   Err = r
 
--- Close the connection (or stop listening): Ok 0
+close :? "Close a connection (or stop listening): `Ok 0`, or `Err \"close failed\"`. Closing a closed socket gives `Ok 0`."
 close conn = _closed conn (_c.min_close conn)
 _closed conn rc = if (rc < 0) (Err "close failed") (Ok 0)
 
--- Signal the end of what we send (the peer's recv then gets ""), while
--- still receiving
+shutdownWrite :? "Signal the end of what is sent (the peer's `recv` then gets `\"\"`), while still receiving: `Ok 0`, or `Err msg`."
 shutdownWrite conn = _closed conn (_c.min_shutdown_write conn)
 
--- Give up on a recv or send after secs seconds (0: wait forever)
+setTimeout :? "Make a `recv` or `send` on `conn` give up (with an `Err`) after `secs` seconds (fractions allowed, to the millisecond); 0 to wait forever. `Ok 0`, or `Err msg`."
 setTimeout conn secs = _closed conn (_c.min_set_timeout conn (floor (secs * 1000)))
 
--- The port a socket is bound to (useful after listening on port 0)
+localPort :? "The port a socket is bound to (useful after listening on port 0), or -1 when it has none."
 localPort sock = _c.min_local_port sock
 
--- The other end of a connection, as "address:port"
+peer :? "The other end of a connection, as `\"address:port\"` (`\"[address]:port\"` for IPv6), or `\"\"` when it is not connected."
 peer conn = _c.min_peer conn
 
 -- ── HTTP server ──────────────────────────────────────────────────
---
--- A request is {method; path; query; version; headers; body}: path without
--- the query string, query a list of {key; val} (percent-decoded), headers
--- a list of {name; value} with lowercase names.
--- A response is {status; headers; body}.
 
--- A response with a body and content type
+respond :? (
+  summary = "A response with a body and a `Content-Type` header."
+  params = (status = "The HTTP status code, e.g. 200."; contentType = "The `Content-Type`."; body = "The body.")
+  returns = "A response record `{status; headers; body}`."
+)
 respond status contentType body = (status = status; headers = [(name = "Content-Type"; value = contentType)]; body = body)
+text :? "A response with a plain-text body (`text/plain; charset=utf-8`) and status code `status`."
 text status body = respond status "text/plain; charset=utf-8" body
+html :? "A response with an HTML body (`text/html; charset=utf-8`) and status code `status`."
 html status body = respond status "text/html; charset=utf-8" body
+json :? "A response with a JSON body (`application/json`, the body given as text) and status code `status`."
 json status body = respond status "application/json" body
 
--- A header of a request (name in any case)
+header :? "`Just` the value of a request's header (its name in any case), or `Nothing`. With several of that name, the first."
 header name req = _findHeader (toLower name) req.headers
 _findHeader n hs = hs ->
   Nil = Nothing
   Cons = if (hs.head.name == n) (Just hs.head.value) (_findHeader n hs.tail)
 
--- A query parameter of a request
+queryParam :? "`Just` the value of a request's query parameter, or `Nothing`. With several of that name, the first."
 queryParam key req = _findQuery key req.query
 _findQuery k qs = qs ->
   Nil = Nothing
@@ -133,7 +159,7 @@ _reasons = [(c = 200; t = "OK"), (c = 201; t = "Created"), (c = 204; t = "No Con
   (c = 500; t = "Internal Server Error"), (c = 501; t = "Not Implemented"), (c = 503; t = "Service Unavailable")]
 _reason code = default "Unknown" (head (map (\r -> r.t) (filter (\r -> r.c == code) _reasons)))
 
--- The bytes of a response
+formatResponse :? "The bytes of a response as HTTP/1.1: the status line (with the reason phrase of common codes, else `Unknown`), `Content-Length`, `Connection: close`, the response's headers, a blank line and the body."
 formatResponse resp = join "" [
   "HTTP/1.1 " + toString resp.status + " " + _reason resp.status + "\r\n",
   "Content-Length: " + toString (len resp.body) + "\r\n",
@@ -142,7 +168,7 @@ formatResponse resp = join "" [
   "\r\n",
   resp.body]
 
--- Parse the head of a request (everything before the blank line)
+parseHead :? "The head of a request (its text before the blank line) as a request record with an empty body: `Ok` it, or `Err msg` when the request line is not three words. Lines without a `:` after the first are ignored."
 parseHead text = _parseLines (split text "\r\n")
 _parseLines lines = _parseRequestLine (default "" (head lines)) (default [] (tail lines))
 _parseRequestLine line rest = _requestParts (split line " ") rest
@@ -161,7 +187,7 @@ _requestAt method q target version headers = Ok {
   body = ""
 }
 
--- key=value pairs separated by &, with + and %XX decoded
+parseQuery :? "A query string as a list of `{key; val}` records: `key=value` pairs separated by `&`, with `+` as a space and `%XX` decoded (malformed escapes kept as written). A pair without `=` has an empty `val`."
 parseQuery s = map _pair (filter (\p -> len p > 0) (split s "&"))
 _pair p = _pairAt p (indexOf p "=")
 _pairAt p i = if (i < 0) (key = _pct (replace p "+" " "); val = "") (key = _pct (replace (slice p 0 i) "+" " "); val = _pct (replace (slice p (i + 1) (len p)) "+" " "))
@@ -173,10 +199,10 @@ _pctOne p = if (len p >= 2 && _hv (byteAt p 0) >= 0 && _hv (byteAt p 1) >= 0) (f
 _hv m = _hvb (default 0 m)
 _hvb c = if (c >= 48 && c <= 57) (c - 48) (if (c >= 97 && c <= 102) (c - 87) (if (c >= 65 && c <= 70) (c - 55) (0 - 1)))
 
--- Largest request body accepted (bytes)
+maxBody :? "The largest request body accepted, in bytes (16 MiB)."
 maxBody = 16777216
 
--- Read one request from a connection
+readRequest :? "Read one request from a connection: its head (up to 64 KiB) and a body of its `Content-Length`. `Ok` the request, or `Err msg` for a malformed head, a bad or too large (over `maxBody`) `Content-Length`, or a connection error."
 readRequest conn = _withHead conn (recvUntil conn "\r\n\r\n" 65536)
 _withHead conn h = h ->
   Ok = _withParsed conn (parseHead h.value)
@@ -191,8 +217,11 @@ _bodyRead req b = b ->
   Ok = Ok (req <- (body = b.value))
   Err = b
 
--- Answer one connection: read its request, send handler's response (or
--- 400 for a malformed request) and close it. Ok request, or Err msg.
+serveConn :? (
+  summary = "Answer one connection: read its request, send the handler's response (or a 400 for a malformed request) and close it."
+  params = (conn = "A connection."; handler = "A function from a request to a response.")
+  returns = "`Ok` the request, or `Err msg` when it could not be read or the response could not be sent."
+)
 serveConn conn handler =
   r = readRequest conn
   sent = send conn (formatResponse (_answer handler r))
@@ -206,18 +235,18 @@ _served r sent = sent ->
   Ok = r
   Err = sent
 
--- Accept and answer one connection
+serveOne :? "Accept one connection on a listening socket and answer it as `serveConn` does: what `serveConn` gives, or the `Err` of `accept`."
 serveOne listener handler = _serveAccepted handler (accept listener)
 _serveAccepted handler c = c ->
   Ok = serveConn c.value handler
   Err = c
 
--- Answer connections forever (errors on single connections are ignored)
+serve :? "Accept and answer connections on a listening socket, one at a time, forever; errors on single connections are ignored."
 serve listener handler =
   r = serveOne listener handler
   serve listener handler
 
--- Answer n connections, then stop: Ok n, or the first accept error
+serveN :? "Accept and answer `n` connections, then stop: `Ok n`, or the first error of `accept`. Errors on single connections are ignored."
 serveN n listener handler = _serveN n listener handler 0
 _serveN n listener handler done = \
   if (done >= n) (Ok done) \

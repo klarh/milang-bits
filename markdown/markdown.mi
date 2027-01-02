@@ -1,22 +1,34 @@
--- markdown: Markdown to HTML
---
---   md = import "markdown/markdown.mi"
---   md.toHtml "# Title\n\nSome *emphasis* and `code`."
---   -- "<h1>Title</h1>\n<p>Some <em>emphasis</em> and <code>code</code>.</p>\n"
---
--- Blocks: ATX (#) and setext (=== / ---) headings, paragraphs, block
--- quotes, bullet and ordered lists (nested; tight or loose), fenced (```,
--- ~~~) and indented code, thematic breaks, HTML blocks and GitHub-style
--- tables. Inline: emphasis (* and _), strong, ~~strikethrough~~, `code`,
--- links [text](url "title"), images ![alt](src), autolinks <https://...>,
--- backslash escapes and hard line breaks (two spaces or \ before a newline).
---
--- This follows CommonMark for ordinary documents, not every corner case of
--- the spec (no reference-style links; emphasis pairs a run of * or _ with
--- the next run of the same length).
---
--- toHtml passes raw HTML through; toHtmlSafe escapes it (and drops
--- javascript: links), for text from untrusted users.
+module :? """
+  Markdown to HTML, CommonMark-style, with GitHub tables and
+  strikethrough.
+
+      md = import "markdown/markdown.mi"
+      md.toHtml "# Title\n\nSome *emphasis* and `code`."
+      -- "<h1>Title</h1>\n<p>Some <em>emphasis</em> and <code>code</code>.</p>\n"
+
+  Blocks:
+
+  - ATX (`#`) and setext (`===` and `---` underlines) headings;
+  - paragraphs and block quotes;
+  - bullet and ordered lists, nested, tight or loose;
+  - code fenced with three or more backticks or tildes, the fence's first
+  word becoming a `language-` class, and indented code;
+  - thematic breaks, HTML blocks, and GitHub-style tables with column
+  alignment.
+
+  Inline: emphasis (`*` and `_`), strong, `~~strikethrough~~`, code spans,
+  links `[text](url "title")`, images `![alt](src)`, autolinks
+  `<https://…>` and `<name@example.com>`, inline HTML, backslash escapes,
+  and hard line breaks (two spaces or a backslash before a newline).
+
+  This follows CommonMark for ordinary documents, not every corner case of
+  the spec: there are no reference-style links, emphasis pairs a run of
+  `*` or `_` with the next run of the same length, and tabs are read as
+  four spaces.
+
+  `toHtml` passes raw HTML through; `toHtmlSafe` escapes it and drops
+  dangerous links, for text from untrusted users.
+  """
 {drop} = import "std/list"
 {min} = import "std/math"
 
@@ -27,6 +39,7 @@
 _b s i = default 0 (byteAt s i)
 _ch s i = slice s i (i + 1)
 
+escapeHtml :? "`s` escaped for HTML text or a double-quoted attribute: `&`, `<`, `>` and `\"` become character references (`'` is left as it is)."
 escapeHtml s = replace (replace (replace (replace s "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;"
 
 _isSpaceB c = c == 32 || c == 9
@@ -418,12 +431,11 @@ _isTag t = len t > 0 && (_htmlStart (_b t 0) || _b t 0 == 63)
 
 _lines src = split (replace (replace src "\r\n" "\n") "\t" "    ") "\n"
 
--- Markdown text as HTML (raw HTML in the text is kept)
+toHtml :? "The HTML of the Markdown text `src`, block by block, each ending in a newline. Raw HTML in the text, blocks and inline tags alike, is kept as it is: use `toHtmlSafe` for text you do not trust."
 toHtml src = _blocks (safe = 0) 0 (_lines src) []
 
--- Markdown text as HTML, with raw HTML escaped and javascript:/vbscript:/
--- data:text/html links replaced by #: for text from untrusted users
+toHtmlSafe :? "The HTML of the Markdown text `src`, as `toHtml` gives it but safe for text from untrusted users: HTML blocks become escaped text in a paragraph, inline tags stay escaped text, and a link or image whose URL starts with `javascript:`, `vbscript:` or `data:text/html` points to `#` instead."
 toHtmlSafe src = _blocks (safe = 1) 0 (_lines src) []
 
--- Inline markup only (no paragraphs): for a title or a table cell
+inline :? "The HTML of the inline markup of `src` only (no paragraphs or other blocks): for a title or a table cell. Inline HTML tags are kept as they are, as `toHtml` keeps them."
 inline src = _inlines (safe = 0) src

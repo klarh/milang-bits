@@ -1,131 +1,153 @@
--- array: contiguous growable arrays backed by C malloc/realloc
---
--- Provides O(1) index, amortised O(1) push, O(n) insert/remove.
--- Uses milang's C FFI for the backing store; wraps raw operations
--- with a milang-friendly API.
---
--- Note: Arrays store integer values. For general-purpose use with
--- milang values (strings, records), use Lists.
+module :? """
+  Contiguous growable arrays of integers, in C memory (`malloc` and
+  `realloc`): O(1) indexing, amortized O(1) `pushBack`.
+
+  An array holds 64-bit integers (C `long`) only; for strings, records or
+  other milang values use lists. Arrays are mutable: `set`, `pushBack`,
+  `popBack`, `swap`, `reverseMut`, `sortMut` and `clear` change the array
+  they are given in place, while `arrSlice`, `copy`, `arrConcat`,
+  `arrMap`, `arrFilter`, `arrTake`, `arrDrop` and `fromRange` make new
+  arrays. Each array's memory is freed by the garbage collector once
+  nothing refers to it.
+
+  Reading outside the array is not an error: `get` gives 0, and `set` and
+  `swap` do nothing.
+
+      arr = import "array/array.mi"
+      a = arr.fromList [30, 10, 20]
+      arr.pushBack a 5
+      arr.sortMut a
+      arr.toList a          -- [5, 10, 20, 30]
+      arr.arrIndexOf a 20   -- 2
+
+  Needs a C compiler: the array is implemented through the C FFI.
+  """
 {push} = import "std/list"
 
 ffi = import' "array_ffi.h" (src = "array_ffi.c")
 
--- Create a new empty array with initial capacity
+new :? "A new empty array with room for `cap` elements (at least 4) before it grows."
 new cap = gc_manage (ffi.mi_array_new cap) ffi.mi_array_free
 
--- Create an array from a list of integers
+fromList :? "A new array of a list's integers, in order."
 fromList xs = gc_manage result ffi.mi_array_free
   result = ffi.mi_array_new (len xs)
   dummy = fold (\_ x -> ffi.mi_array_push result x) 0 xs
 
--- Array length
+length :? "The number of elements in the array."
 length a = ffi.mi_array_len a
 
--- Get element at index (returns 0 for out-of-bounds)
+get :? "The element at index `idx` (from 0), or 0 when `idx` is outside the array."
 get a idx = ffi.mi_array_get a idx
 
--- Set element at index (mutates in place)
+set :? "Set the element at index `idx` to `val`, in place. An index outside the array changes nothing."
 set a idx val = ffi.mi_array_set a idx val
 
--- Push element to end (mutates in place)
+pushBack :? "Add `val` at the end of the array, in place, growing it when it is full."
 pushBack a val = ffi.mi_array_push a val
 
--- Pop element from end (mutates, returns removed value)
+popBack :? "Remove the last element, in place, and give it; 0 for an empty array."
 popBack a = ffi.mi_array_pop a
 
--- Swap two elements by index
+swap :? "Swap the elements at indices `i` and `j`, in place. Nothing changes when either is outside the array."
 swap a i j = ffi.mi_array_swap a i j
 
--- Reverse array in place
+reverseMut :? "Reverse the array in place."
 reverseMut a = ffi.mi_array_reverse a
 
--- Clear all elements
+clear :? "Remove every element, in place, keeping the array's capacity."
 clear a = ffi.mi_array_clear a
 
--- Slice: new array from start (inclusive) to end (exclusive)
+arrSlice :? (
+  summary = "A new array of the elements from index `start` up to, not including, `end`."
+  params = (a = "An array."; start = "The first index; below 0 counts as 0."; end = "The index after the last; past the end counts as the length.")
+  returns = "The new array; empty when `start` is not below `end`."
+)
 arrSlice a start end = gc_manage (ffi.mi_array_slice a start end) ffi.mi_array_free
 
--- Copy: new array with same contents
+copy :? "A new array with the same elements."
 copy a = gc_manage (ffi.mi_array_copy a) ffi.mi_array_free
 
--- Concat: new array with elements of a followed by b
+arrConcat :? "A new array of the elements of `x` followed by those of `y`."
 arrConcat x y = gc_manage (ffi.mi_array_concat x y) ffi.mi_array_free
 
--- Sort array in place (ascending integer order)
+sortMut :? "Sort the array in place, in ascending order."
 sortMut a = ffi.mi_array_sort a
 
--- Find index of value (-1 if not found)
+arrIndexOf :? "The index of the first element equal to `val`, or -1 when there is none."
 arrIndexOf a val = ffi.mi_array_index_of a val
 
--- Check if array contains value
+arrContains :? "1 when some element equals `val`, otherwise 0."
 arrContains a val = ffi.mi_array_contains a val
 
--- Convert array to list
+toList :? "The array's elements as a list, in order."
 toList a = fold (\acc i -> push acc (ffi.mi_array_get a i)) [] (range 0 (ffi.mi_array_len a))
 
--- Free array memory (call when done)
-
--- Map: apply function to each element, return new array
+arrMap :? "A new array of `f` applied to each element; `f` must give an integer."
 arrMap f a = gc_manage result ffi.mi_array_free
   result = ffi.mi_array_new (ffi.mi_array_len a)
   dummy = fold (\_ i -> ffi.mi_array_push result (f (ffi.mi_array_get a i))) 0 (range 0 (ffi.mi_array_len a))
 
--- Filter: return new array with elements where predicate is true
+arrFilter :? "A new array of the elements for which `f` is true, in order."
 arrFilter f a = gc_manage result ffi.mi_array_free
   result = ffi.mi_array_new (ffi.mi_array_len a)
   dummy = fold (\_ i -> if (f (ffi.mi_array_get a i)) (ffi.mi_array_push result (ffi.mi_array_get a i)) (0)) 0 (range 0 (ffi.mi_array_len a))
 
--- Fold over array elements
+arrFold :? (
+  summary = "Combine the elements from first to last: `f (f (f acc a0) a1) a2` and so on."
+  params = (f = "A function of the value so far and an element."; acc = "The starting value."; a = "An array.")
+  returns = "The last value of `f`, or `acc` for an empty array."
+)
 arrFold f acc a = fold (\ac i -> f ac (ffi.mi_array_get a i)) acc (range 0 (ffi.mi_array_len a))
 
--- Sum all elements
+arrSum :? "The sum of the elements; 0 for an empty array."
 arrSum a = arrFold (\acc x -> acc + x) 0 a
 
--- Array to string for display
+arrToString :? "The elements as text, like a list: `\"[1, 2, 3]\"`."
 arrToString a = "[" + join ", " (fold (\acc x -> push acc (toString x)) [] (toList a)) + "]"
 
--- Create array from integer range [start, end)
+fromRange :? "A new array of the integers from `start` up to, not including, `end`; empty when `end` is not above `start`."
 fromRange start end = gc_manage result ffi.mi_array_free
   result = ffi.mi_array_new (end - start)
   dummy = fold (\_ i -> ffi.mi_array_push result i) 0 (range start end)
 
--- List of {idx; val} records for each element
+arrEnumerate :? "A list of a record `(idx = …; val = …)` for each element: its index and its value, in order."
 arrEnumerate a = map (\i -> (idx = i; val = ffi.mi_array_get a i)) (range 0 (ffi.mi_array_len a))
 
--- Pair elements from two arrays as list of {fst; snd} records
+arrZip :? "A list of records `(fst = …; snd = …)` pairing the elements of `a` and `b` at each index, as long as the shorter array."
 arrZip a b = map (\i -> (fst = ffi.mi_array_get a i; snd = ffi.mi_array_get b i)) (range 0 n)
   n = if (ffi.mi_array_len a < ffi.mi_array_len b) (ffi.mi_array_len a) (ffi.mi_array_len b)
 
--- Combine two arrays element-wise with function f
+arrZipWith :? "A list of `f` of the elements of `a` and `b` at each index, as long as the shorter array."
 arrZipWith f a b = map (\i -> f (ffi.mi_array_get a i) (ffi.mi_array_get b i)) (range 0 n)
   n = if (ffi.mi_array_len a < ffi.mi_array_len b) (ffi.mi_array_len a) (ffi.mi_array_len b)
 
--- First n elements (new array)
+arrTake :? "A new array of the first `n` elements (all of them when there are fewer)."
 arrTake a n = gc_manage (ffi.mi_array_slice a 0 n) ffi.mi_array_free
 
--- Skip first n elements (new array)
+arrDrop :? "A new array of the elements after the first `n` (empty when there are no more)."
 arrDrop a n = gc_manage (ffi.mi_array_slice a n (ffi.mi_array_len a)) ffi.mi_array_free
 
--- Does any element satisfy predicate? (returns 1 or 0)
+arrAny :? "1 when `pred` gives 1 for some element, otherwise 0. `pred` must give 1 or 0."
 arrAny pred a = arrFold (\acc x -> if (acc == 1) 1 (pred x)) 0 a
 
--- Do all elements satisfy predicate? (returns 1 or 0)
+arrAll :? "1 when `pred` gives 1 for every element (so for an empty array), otherwise 0. `pred` must give 1 or 0."
 arrAll pred a = arrFold (\acc x -> if (acc == 0) 0 (pred x)) 1 a
 
--- Count elements matching predicate
+arrCount :? "The number of elements for which `pred` is true."
 arrCount pred a = arrFold (\acc x -> if (pred x) (acc + 1) acc) 0 a
 
--- Minimum element (0 for empty array)
+arrMin :? "The smallest element; 0 for an empty array."
 arrMin a = arrFold (\acc x -> if (x < acc) x acc) (ffi.mi_array_get a 0) a
 
--- Maximum element (0 for empty array)
+arrMax :? "The largest element; 0 for an empty array."
 arrMax a = arrFold (\acc x -> if (x > acc) x acc) (ffi.mi_array_get a 0) a
 
--- First index where predicate holds (-1 if none)
+arrFindIndex :? "The index of the first element for which `pred` is true, or -1 when there is none."
 arrFindIndex pred a = fold (\acc i -> if (acc == neg1) (if (pred (ffi.mi_array_get a i)) i acc) acc) neg1 (range 0 (ffi.mi_array_len a))
   neg1 = 0 - 1
 
--- Element-wise equality check (returns 1 or 0)
+arrEquals :? "1 when the arrays have the same length and equal elements at every index, otherwise 0."
 arrEquals a b = if (ffi.mi_array_len a == ffi.mi_array_len b) \
   (fold (\acc i -> if (acc == 0) 0 (if (ffi.mi_array_get a i == ffi.mi_array_get b i) 1 0)) 1 (range 0 (ffi.mi_array_len a))) \
   0

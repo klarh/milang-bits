@@ -1,20 +1,36 @@
--- map: persistent ordered maps (balanced AVL trees)
---
--- Keys are any values ordered by < (Ints, Floats, Strings); entries are kept
--- in key order. Every operation returns a new map; lookups and updates take
--- O(log n).
---
---   m = import "map/map.mi"
---   ages = m.fromList [(key = "ann"; val = 31), (key = "bob"; val = 27)]
---   m.lookup "bob" ages             -- Just 27
---   m.keys (m.insert "cy" 40 ages)  -- ["ann", "bob", "cy"]
+module :? """
+  Persistent ordered maps, as balanced (AVL) trees: lookups and updates
+  in O(log n).
+
+  Keys are any values ordered by `<` (integers, floats, strings); two keys
+  are the same key when neither is less than the other. Entries are kept
+  in key order, so `toList`, `keys`, `values` and `foldWithKey` go from the
+  smallest key to the largest. A map is immutable: every operation gives
+  a new map and leaves the one it was given unchanged. Entries go in and
+  come out as records `(key = …; val = …)`.
+
+      m = import "map/map.mi"
+      ages = m.fromList [(key = "ann"; val = 31), (key = "bob"; val = 27)]
+      m.lookup "bob" ages             -- Just 27
+      m.keys (m.insert "cy" 40 ages)  -- ["ann", "bob", "cy"]
+
+  `size` counts the entries one by one (O(n)). For sets of keys see
+  `map/set.mi`, built on these trees.
+  """
 {push} = import "std/list"
 
+Tree :? """
+  A map, as a tree:
+
+  - `Leaf`: the empty tree.
+  - `Node key val left right height`: an entry (`key`, `val`) with the entries of smaller keys in `left` and of larger keys in `right`; `height` is the number of levels of the tree, the node's own included.
+  """
 Tree = {Leaf; Node key val left right height}
 
--- The empty map
+empty :? "The empty map."
 empty = Leaf
 
+height :? "The number of levels of the tree: 0 for `Leaf`."
 height t = t ->
   Leaf = 0
   Node = t.height
@@ -40,53 +56,59 @@ _fixRight k v l r = \
   if (height r.right >= height r.left) (_rotl (_mk k v l r)) \
   (_rotl (_mk k v l (_rotr r)))
 
--- A map with one entry
+singleton :? "A map of the one entry for `k`, with value `v`."
 singleton k v = _mk k v Leaf Leaf
 
--- Number of entries
+size :? "The number of entries (counted in O(n))."
 size t = t ->
   Leaf = 0
   Node = 1 + size t.left + size t.right
 
+isEmpty :? "1 for the empty map, otherwise 0."
 isEmpty t = t ->
   Leaf = 1
   Node = 0
 
--- Add or replace the entry for k
+insert :? "The map with the entry for `k` set to `v`: added, or replacing the value `k` had."
 insert k v t = insertWith (\new _ -> new) k v t
 
--- Add the entry for k, combining with an existing value: f new old
+insertWith :? (
+  summary = "The map with the entry for `k` added, or, when `k` has a value already, combined with it."
+  params = (f = "How to combine: `f new old`, the value given and the value `k` had."; k = "The key."; v = "The value to add."; t = "A map.")
+  returns = "The new map: `k` with `v` when it had no entry, otherwise with `f v old`."
+)
 insertWith f k v t = t ->
   Leaf = singleton k v
   Node = if (k < t.key) (_balance t.key t.val (insertWith f k v t.left) t.right) \
          (if (t.key < k) (_balance t.key t.val t.left (insertWith f k v t.right)) \
          (Node k (f v t.val) t.left t.right t.height))
 
--- The value for k: Just v or Nothing
+lookup :? "The value for `k`: `Just` it, or `Nothing` when the map has no entry for `k`."
 lookup k t = t ->
   Leaf = Nothing
   Node = if (k < t.key) (lookup k t.left) (if (t.key < k) (lookup k t.right) (Just t.val))
 
--- The value for k, or d when there is none
+findWithDefault :? "The value for `k`, or `d` when the map has no entry for `k`."
 findWithDefault d k t = default d (lookup k t)
 
+member :? "1 when the map has an entry for `k`, otherwise 0."
 member k t = t ->
   Leaf = 0
   Node = if (k < t.key) (member k t.left) (if (t.key < k) (member k t.right) 1)
 
--- Apply f to the value for k, if there is one
+adjust :? "The map with the value for `k` replaced by `f` of it; unchanged when there is no entry for `k`."
 adjust f k t = t ->
   Leaf = Leaf
   Node = if (k < t.key) (Node t.key t.val (adjust f k t.left) t.right t.height) \
          (if (t.key < k) (Node t.key t.val t.left (adjust f k t.right) t.height) \
          (Node t.key (f t.val) t.left t.right t.height))
 
--- The smallest entry {key; val}, or Nothing
+minEntry :? "The entry with the smallest key, `Just (key = …; val = …)`, or `Nothing` for the empty map."
 minEntry t = t ->
   Leaf = Nothing
   Node = if (isEmpty t.left) (Just {key = t.key; val = t.val}) (minEntry t.left)
 
--- The largest entry {key; val}, or Nothing
+maxEntry :? "The entry with the largest key, `Just (key = …; val = …)`, or `Nothing` for the empty map."
 maxEntry t = t ->
   Leaf = Nothing
   Node = if (isEmpty t.right) (Just {key = t.key; val = t.val}) (maxEntry t.right)
@@ -96,36 +118,46 @@ _removeMin t = if (isEmpty t.left) t.right (_balance t.key t.val (_removeMin t.l
 _join l r = if (isEmpty r) l (_joinMin l r (default (key = 0; val = 0) (minEntry r)))
 _joinMin l r m = _balance m.key m.val l (_removeMin r)
 
--- Remove the entry for k (no change when there is none)
+delete :? "The map without the entry for `k`; unchanged when there is none."
 delete k t = t ->
   Leaf = Leaf
   Node = if (k < t.key) (_balance t.key t.val (delete k t.left) t.right) \
          (if (t.key < k) (_balance t.key t.val t.left (delete k t.right)) \
          (_join t.left t.right))
 
--- Fold over entries in key order: f acc key val
+foldWithKey :? (
+  summary = "Combine the entries in key order, smallest key first."
+  params = (f = "A function of the value so far, a key and its value: `f acc key val`."; acc = "The starting value."; t = "A map.")
+  returns = "The last value of `f`, or `acc` for the empty map."
+)
 foldWithKey f acc t = t ->
   Leaf = acc
   Node = foldWithKey f (f (foldWithKey f acc t.left) t.key t.val) t.right
 
--- Entries in key order, as {key; val} records
+toList :? "The entries as records `(key = …; val = …)`, in key order."
 toList t = foldWithKey (\acc k v -> push acc (key = k; val = v)) [] t
+keys :? "The keys, in order."
 keys t = foldWithKey (\acc k _ -> push acc k) [] t
+values :? "The values, in the order of their keys."
 values t = foldWithKey (\acc _ v -> push acc v) [] t
 
--- Build a map from {key; val} records (later entries win)
+fromList :? "A map of a list of records `(key = …; val = …)`; for a key given more than once, the last value wins."
 fromList entries = fold (\acc e -> insert e.key e.val acc) Leaf entries
 
--- Apply f to every value
+mapValues :? "The map with `f` applied to every value; the keys stay the same."
 mapValues f t = t ->
   Leaf = Leaf
   Node = Node t.key (f t.val) (mapValues f t.left) (mapValues f t.right) t.height
 
--- Keep the entries where pred key val is true
+filterWithKey :? "The map of the entries for which `pred key val` is true."
 filterWithKey pred t = foldWithKey (\acc k v -> if (pred k v) (insert k v acc) acc) Leaf t
 
--- All entries of both maps; on a shared key the value from a wins
+union :? "The entries of both maps; for a key both have, the value from `a`."
 union a b = foldWithKey (\acc k v -> insert k v acc) b a
 
--- Combine shared keys with f: f valueA valueB
+unionWith :? (
+  summary = "The entries of both maps, combining the values of a key both have."
+  params = (f = "How to combine a shared key's values: `f valueA valueB`."; a = "A map."; b = "A map.")
+  returns = "The union: a key in one map only keeps its value; a key in both has `f` of its values."
+)
 unionWith f a b = foldWithKey (\acc k v -> insertWith (\new old -> f new old) k v acc) b a

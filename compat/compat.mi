@@ -1,25 +1,31 @@
--- compat: what a package needs of the compiler, checked at compile time.
---
---   compat = import "../compat/compat.mi"
---   _ = compat.require [compat.atLeast "0.2.0", compat.feature "world.fs.read.link"]
---
--- A requirement that is not met fails the build, at the require, with what
--- is missing: "needs milang 0.2.0 or newer (this is milang 0.1.0)". Everything
--- here folds away at compile time; nothing of it is left in the program.
---
--- For code that can do without a feature, test for it instead of
--- requiring it: has "world.fs.read.link", or the compiler's own
--- compiles #(world.fs.read.link), which also sees names, module fields and
--- types (compiles is in milang 0.1.0 and newer; so is this module).
+module :? """
+  What a package needs of the compiler, checked at compile time.
+
+  A requirement is a record of `ok` (whether it is met) and `what` (what
+  it asks for, in words). `require` fails the build, at the `require`,
+  when any of its requirements is not met, saying what is missing: "needs
+  milang 0.2.0 or newer (this is milang 0.1.0)". Everything here folds
+  away at compile time; nothing of it is left in the program.
+
+      compat = import "compat/compat.mi"
+      _ = compat.require [compat.atLeast "0.2.0", compat.feature "world.fs.read.link"]
+
+  For code that can do without a feature, test for it instead of requiring
+  it: `has "world.fs.read.link"`, or the compiler's own
+  `compiles #(world.fs.read.link)`, which also sees names, module fields
+  and types (`compiles` is in milang 0.1.0 and newer; so is this module).
+  """
 
 {startsWith} = import "std/string"
 
--- | Whether this compiler has a feature: a builtin or prelude name
--- ("toFloat"), an ffi function ("ffi.accessor") or a world capability
--- ("world.fs.read.link"), as listed in milang.features
+has :? """
+  Whether this compiler has a feature, as listed in `milang.features`: a
+  builtin or prelude name (`"toFloat"`), an FFI function (`"ffi.accessor"`)
+  or a world capability (`"world.fs.read.link"`).
+  """
 has feature = any (\f -> f == feature) milang.features
 
--- | A version's numbers: "0.2" -> [0, 2], "v1.10.3" -> [1, 10, 3]
+versionParts :? "A version's numbers: `\"0.2\"` gives `[0, 2]`, `\"v1.10.3\"` gives `[1, 10, 3]`; a leading `v` is dropped and a part that is not a number counts as 0."
 versionParts v =
   digits = if (startsWith v "v") (slice v 1 (len v)) v
   map (\p -> default 0 (toInt p)) (split digits ".")
@@ -33,20 +39,23 @@ _atOrAfterFrom x xs b = b ->
   [] = True
   [y, ...ys] = if (x == y) (_atOrAfter xs ys) (x > y)
 
--- | The requirement that milang be version v or newer ("0.2.0")
+atLeast :? "The requirement that milang be version `v` (such as `\"0.2.0\"`) or newer. Missing numbers count as 0: `\"0.2\"` is `\"0.2.0\"`."
 atLeast v = (ok = _atOrAfter milang.release (versionParts v); what = "milang " + v + " or newer")
 
--- | The requirement that milang be older than version v (for code that
--- an incompatible change in v breaks)
+before :? "The requirement that milang be older than version `v`, for code that an incompatible change in `v` breaks."
 before v = (ok = not (_atOrAfter milang.release (versionParts v)); what = "milang older than " + v)
 
--- | The requirement that milang have a feature (see has)
+feature :? "The requirement that milang have the feature `f`, as `has` tests it."
 feature f = (ok = has f; what = f)
 
--- | Any of several requirements
+anyOf :? "The requirement that at least one of the requirements `rs` be met."
 anyOf rs = (ok = any (\r -> r.ok) rs; what = "one of: " + join ", " (map (\r -> r.what) rs))
 
--- | Fail the build unless every requirement is met; 0 if they are
+require :? (
+  summary = "Fail the build unless every requirement is met."
+  params = (rs = "A list of requirements, made with `atLeast`, `before`, `feature` or `anyOf`.")
+  returns = "0 when all are met; otherwise an `error` naming each one that is not and this compiler's version."
+)
 require rs =
   missing = filter (\r -> not r.ok) rs
   if (len missing == 0) 0 \

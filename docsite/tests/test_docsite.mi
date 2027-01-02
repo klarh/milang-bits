@@ -11,10 +11,12 @@ data = """
     {"path": "a/a.mi", "name": "a",
      "doc": "Module a: see `b.g`, `f`, `b`, `kernels/x` and `nothing`.",
      "bindings": [
-       {"name": "f", "head": "f x", "type": "Num : Num", "traits": null, "line": 3,
-        "doc": {"record": [["summary", "Calls `b.g`."], ["params", {"record": [["x", "The second param, first."], ["a", "Another."]]}], ["returns", "A number."]]}},
-       {"name": "h", "head": "h", "type": null, "traits": null, "line": 5, "doc": null}],
-     "imports": [{"alias": "b", "target": "../b/b.mi", "path": "b/b.mi"}],
+       {"name": "f", "head": "f x h", "type": "Num : Num", "traits": null, "line": 3,
+        "doc": {"record": [["summary", "Calls `b.g`; `h` is its parameter, not the name.\n\n    f 1 -- a code block\n"], ["params", {"record": [["x", "The second param, first."], ["a", "Another."]]}], ["returns", "A number."]]}},
+       {"name": "h", "head": "h", "type": null, "traits": null, "line": 5, "doc": null},
+       {"name": "k", "head": "{j; k}", "type": null, "traits": null, "line": 6, "doc": "K, from a record."},
+       {"name": "T", "head": "T = {One a; Two b \\", "type": null, "traits": null, "line": 7, "doc": "A union."}],
+     "imports": [{"alias": "b", "target": "../b/b.mi", "path": "b/b.mi"}, {"alias": "_b", "target": "../b/b.mi", "path": "b/b.mi"}],
      "comments": [{"line": 4, "text": "a secret note about frobnication"}]},
     {"path": "b/b.mi", "name": "b", "doc": null,
      "bindings": [{"name": "g", "head": "g y", "type": null, "traits": null, "line": 1, "doc": "G."}],
@@ -38,7 +40,12 @@ main world =
   check "no link for an unknown name" (has a "<code>nothing</code>" && has a "<code>kernels/x</code>") world
   check "params in the order written" (indexOf a "<code>x</code></dt>" < indexOf a "<code>a</code></dt>" && indexOf a "<code>a</code></dt>" > 0) world
   check "annotations and source links" (has a ":: Num : Num" && has a "https://example.org/blob/v1/a/a.mi#L3") world
+  check "a parameter is not linked to a name it shares" (has a "<code>h</code> is its parameter") world
+  check "code blocks are not linked" (has a "<pre><code>f 1") world
+  check "private imports are not listed" (not (has a "<code>_b</code>")) world
   check "an undocumented name is still listed" (has a "id=\"h\"") world
+  check "a name taken from a record is shown by itself" (has a "<code>k</code></a>" && not (has a "{j; k}")) world
+  check "a head continued on the next line is cut there" (has a "<code>T = {One a; Two b …</code></a>") world
   check "comments are not on the page" (not (has a "frobnication")) world
   check "comments are searched, linking to their line" (has search "frobnication" && has search "https://example.org/blob/v1/a/a.mi#L4") world
   check "the index lists modules with their summary" (has idx "a/a.html" && has idx "Module a") world

@@ -1,17 +1,45 @@
--- msgpack: MessagePack encoding and decoding (https://msgpack.org)
---
--- Values are Msg values; maps keep their entries in order as a list of
--- {key; val} (keys can be any Msg). Strings are bytes, so MStr and MBin
--- both hold Str; MStr is for text.
---
---   mp = import "msgpack/msgpack.mi"
---   bytes = mp.pack (mp.MMap [(key = mp.MStr "a"; val = mp.MInt 1)])
---   mp.unpack bytes                     -- Ok (MMap [...])
---   mp.encode (name = "x"; tags = ["a"]) -- any milang value (see below)
---
--- Integers are arbitrary-precision in milang; pack writes the smallest
--- msgpack form and rejects (with error) integers outside int64/uint64.
+module :? """
+  MessagePack encoding and decoding (https://msgpack.org): `Msg` values
+  to bytes and back, and whole milang values saved and loaded.
 
+  Values are `Msg` values; maps keep their entries in order as a list of
+  `{key; val}` records (keys can be any `Msg`). Strings are bytes, so
+  `MStr` and `MBin` both hold a string; `MStr` is for text.
+
+      mp = import "msgpack/msgpack.mi"
+      bytes = mp.pack (mp.MMap [(key = mp.MStr "a"; val = mp.MInt 1)])
+      mp.unpack bytes                     -- Ok (MMap [...])
+      mp.encode (name = "x"; tags = ["a"]) -- any milang value, as JSON could hold it
+
+  Integers are arbitrary-precision in milang; `pack` writes the smallest
+  MessagePack form, and stops with an error for one outside the int64 and
+  uint64 ranges.
+
+  `save` and `load` keep a value whole, where `encode` keeps what JSON
+  could: a record made by a constructor keeps its tag, `Int`s and
+  `Float`s stay apart, and `True`, `False`, `Nothing` and `Just` are
+  values like any other.
+
+      Shape = {Circle r; Rect w h}
+      bytes = mp.save [Circle 1.0, Rect 2.0 3.0]
+      mp.load Shape bytes            -- Ok [Circle (r = 1.0), Rect (w = 2.0; h = 3.0)]
+      mp.load (Shape, Color) bytes   -- several unions: a tuple (or record) of them
+  """
+
+Msg :? """
+  A MessagePack value, one of:
+
+  - `MNil`: nil.
+  - `MBool b`: a boolean, 1 or 0.
+  - `MInt n`: an integer (from -2^63 to 2^64 - 1 to be packed).
+  - `MFloat f`: a float (packed as a 64-bit double; 32-bit ones are read too).
+  - `MStr s`: a string of text.
+  - `MBin s`: binary data, as a string of bytes.
+  - `MArr items`: an array, a list of `Msg` values.
+  - `MMap entries`: a map, a list of `{key; val}` records of `Msg` values, in order.
+  - `MExt type data`: an extension value: its type, a number from -128
+    to 127, and its data bytes.
+  """
 Msg = {MNil; MBool b; MInt n; MFloat f; MStr s; MBin s; MArr items; MMap entries; MExt type data}
 
 -- ── Encoding ─────────────────────────────────────────────────────
@@ -84,7 +112,7 @@ _extHead n t = \
   (if (n == 16) (fromByte 216 + fromByte t) \
   (_hdr 0 0 199 200 201 n + fromByte t)))))
 
--- The bytes of a Msg
+pack :? "The MessagePack bytes of a `Msg`, each value in its smallest form. Stops with an error for an integer outside the int64 and uint64 ranges."
 pack v = v ->
   MNil = fromByte 192
   MBool = fromByte (if (v.b) 195 194)
@@ -178,21 +206,20 @@ _mapStep s i n acc = \
 _mapKey s n acc k = if (k.ok) (_mapVal s n acc k.val (_value s k.pos)) k
 _mapVal s n acc key r = if (r.ok) (_mapStep s r.pos (n - 1) (Cons {key = key; val = r.val} acc)) r
 
--- Decode bytes holding exactly one value: Ok Msg, or Err msg
+unpack :? "The `Msg` in bytes holding exactly one value: `Ok` it, or `Err msg` for truncated input, an unknown type byte, or bytes left after the value."
 unpack s = _finish s (_value s 0)
 _finish s r = \
   if (not r.ok) (Err r.err) \
   (if (r.pos /= len s) (Err ("msgpack: " + toString (len s - r.pos) + " bytes after the value")) (Ok r.val))
 
--- Decode a sequence of values one after another (a msgpack stream):
--- Ok [Msg], or Err msg
+unpackAll :? "The values of a MessagePack stream (values one after another): `Ok` a list of `Msg`, or `Err msg` for the first that can't be read."
 unpackAll s = _all s 0 []
 _all s i acc = if (i >= len s) (Ok (reverse acc)) (_allNext s acc (_value s i))
 _allNext s acc r = if (r.ok) (_all s r.pos (Cons r.val acc)) (Err r.err)
 
 -- ── Access ───────────────────────────────────────────────────────
 
--- The value for a string key of a map
+get :? "`Just` the value for the string key `key` (an `MStr` key) in a map, or `Nothing` (also when `v` is not a map)."
 get key v = v ->
   MMap = _find key v.entries
   _ = Nothing
@@ -200,17 +227,30 @@ _find key es = es ->
   Nil = Nothing
   Cons = (es.head.key -> MStr = if (es.head.key.s == key) (Just es.head.val) (_find key es.tail); _ = _find key es.tail)
 
+asInt :? "The integer of an `MInt`, or `d` for anything else."
 asInt d v = v -> MInt = v.n; _ = d
+asFloat :? "The number of an `MFloat`, or of an `MInt` as a float, or `d` for anything else."
 asFloat d v = v -> MFloat = v.f; MInt = float v.n; _ = d
+asStr :? "The string of an `MStr` or `MBin`, or `d` for anything else."
 asStr d v = v -> MStr = v.s; MBin = v.s; _ = d
+asBool :? "The boolean (1 or 0) of an `MBool`, or `d` for anything else."
 asBool d v = v -> MBool = v.b; _ = d
+asList :? "The items of an `MArr`, or `[]` for anything else."
 asList v = v -> MArr = v.items; _ = []
 
 -- ── Plain milang values ──────────────────────────────────────────
 
--- Any milang value as a Msg: Ints, Floats, Strs, lists (arrays), records
--- (maps with string keys), Nothing (nil) and Just x (x). Msg values are
--- kept as they are.
+encode :? """
+  Any milang value as a `Msg`, as JSON could hold it: `Int`s, `Float`s
+  and `Str`s as themselves, lists as arrays, `Nothing` as nil, `Just x`
+  as `x`, and other records as maps with string keys (a tagged record
+  loses its tag, so `True` and `False` become empty maps). `Msg` values
+  are kept as they are; a function becomes nil.
+
+  There is no way back to a plain value in general (a list holds one
+  type): read decoded values with `get`, `asInt` and the like, or use
+  `save` and `load` to keep values whole.
+  """
 encode v = _encodeKind (typeOf v) v
 _encodeKind k v = k ->
   "Int" = MInt v
@@ -226,10 +266,7 @@ _encodeRec t v = \
   (MMap (map (\n -> (key = MStr n; val = encode (default 0 (getField v n)))) (fieldNames v))))))
 _isMsg t = any (\n -> n == t) ["MNil", "MBool", "MInt", "MFloat", "MStr", "MBin", "MArr", "MMap", "MExt"]
 
--- A Msg as a plain value is not possible in general (lists hold one type);
--- use get / asInt / ... to read decoded values.
-
--- Readable text for a Msg (for debugging and tests)
+show :? "Readable text for a `Msg`, for debugging and tests: `nil`, `true`, numbers, strings in quotes (not escaped), `bin(length)`, `[a, b]`, `{k: v}` and `ext(type, length)`."
 show v = v ->
   MNil = "nil"
   MBool = if (v.b) "true" "false"
@@ -243,35 +280,20 @@ show v = v ->
 
 -- ── Saving and loading milang values ─────────────────────────────
 
--- save and load keep a value whole, where encode keeps what JSON could:
--- a record made by a constructor keeps its tag (Circle (r = 1.0) loads as
--- Circle (r = 1.0), not as (r = 1.0)), Ints and Floats stay apart, and
--- True, False, Nothing and Just are values like any other.
---
---   Shape = {Circle r; Rect w h}
---   bytes = mp.save [Circle 1.0, Rect 2.0 3.0]
---   mp.load Shape bytes            -- Ok [Circle (r = 1.0), Rect (w = 2.0; h = 3.0)]
---   mp.load (Shape, Color) bytes   -- several unions: a tuple (or record) of them
---
--- load is given the unions whose constructors the bytes may name (Bool,
--- Maybe and Result always count), and makes each tagged record with its
--- constructor, so what it gives back is what the program would have made.
--- Tags are bare names, as in the language: a record is its tag and its
--- fields, made with a constructor of that tag (from any of the unions)
--- that has those fields. A tag in none of the unions, a record whose
--- fields are no such constructor's, and bytes that are not a saved value
--- are Err, never a guess. Loading runs no
--- code but the constructors given (and has no world: it can do nothing
--- else). A function cannot be saved: save stops with an error.
---
--- The bytes are MessagePack: Ints, Floats, Strs, lists (arrays), records
--- (maps with string keys) and True/False (booleans) as themselves; any
--- other tagged record as ext type 1 holding an array [tag, fields map].
-
 -- Ext type of a tagged record
 _tagExt = 1
 
--- The bytes of a value
+save :? """
+  The bytes of a value, kept whole for `load`: a record made by a
+  constructor keeps its tag (`Circle (r = 1.0)` loads as
+  `Circle (r = 1.0)`, not as `(r = 1.0)`), and `Int`s and `Float`s stay
+  apart. A function cannot be saved: `save` stops with an error.
+
+  The bytes are MessagePack: `Int`s, `Float`s, `Str`s, lists (arrays),
+  untagged records (maps with string keys) and `True`/`False` (booleans)
+  as themselves; any other tagged record (`Nothing` and `Just` too) as
+  ext type 1 holding an array `[tag, fields map]`.
+  """
 save v = pack (_saveMsg v)
 _saveMsg v = _saveKind (typeOf v) v
 _saveKind k v = k ->
@@ -288,11 +310,27 @@ _saveRec t v = \
   (MExt _tagExt (pack (MArr [MStr t, _saveFields v]))))))
 _saveFields v = MMap (map (\n -> (key = MStr n; val = _saveMsg (default 0 (getField v n)))) (fieldNames v))
 
--- The value the bytes hold: Ok value, or Err msg (see save)
+load :? (
+  summary = """
+    The value `save` wrote in the bytes: `Ok` it, or `Err msg`.
+
+    Each tagged record is made with a constructor of its tag (from any of
+    the unions given, or `Bool`, `Maybe` and `Result`, which always count)
+    that has its fields, so what `load` gives back is what the program
+    would have made. Tags are bare names, as in the language. A tag in
+    none of the unions, a record whose fields are no such constructor's,
+    and bytes that are not a saved value are `Err`, never a guess. Loading
+    runs no code but the constructors given (and has no world: it can do
+    nothing else).
+    """
+  params = (
+    unions = "The unions whose constructors the bytes may name: one union (`Shape`), or a tuple or record of them (`(Shape, Color)`)."
+    bytes = "What `save` wrote."
+  )
+)
 load unions bytes = _then (unpack bytes) (\m -> _fromMsg (_unionsOf unions) m)
 
--- The value a Msg holds, as load reads it from bytes: Ok value, or Err
--- (for a Msg from elsewhere: unpackAll's, or one built by another format)
+fromMsg :? "The value a `Msg` holds, read as `load` reads it from bytes: `Ok` it, or `Err msg`. For a `Msg` from elsewhere: one of `unpackAll`'s, or one built from another format."
 fromMsg unions m = _fromMsg (_unionsOf unions) m
 
 -- (a Result's value given to k, or its Err)

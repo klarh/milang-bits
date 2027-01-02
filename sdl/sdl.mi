@@ -1,6 +1,36 @@
--- sdl: windows, 2D drawing, text and input with SDL2 (and SDL2_ttf,
--- SDL2_image for screenshots)
+module :? """
+  Windows, 2D drawing, text and input with SDL2, through the C FFI
+  (SDL2_ttf for text, SDL2_image for screenshots).
 
+  `init` opens a window and gives a context record (`window`, `renderer`,
+  `event`) that every other call takes. Draw with `clear`, `fillRect`,
+  `drawRect`, `drawLine`, `drawPoint`, `fillCircle`, `drawCircle` and
+  `drawText`/`drawTextWith`, then show the frame with `present`. Colors are
+  records `(r; g; b; a)` of 0 to 255 (`rgb`, `color`, and named ones like
+  `red`); rectangles are records `(x; y; w; h)` in pixels (`rect`). Read
+  input with `nextEvent`, comparing its `type` with the event types
+  (`evtQuit`, `evtKeydown` and the rest) and its `key` with the key codes
+  (`keyEscape`, `keyA` and the rest).
+
+  A canvas (`createCanvas`) is a texture to draw on that keeps what is
+  drawn between frames: draw on it after `canvasTarget`, go back to the
+  window with `screenTarget`, and show it with `drawCanvas`.
+
+      sdl = import "sdl/sdl.mi"
+      main world =
+        win = sdl.init 400 300 "Test"
+        d1 = sdl.clear win sdl.black
+        d2 = sdl.fillRect win (sdl.rect 50 50 100 80) sdl.red
+        d3 = sdl.present win
+        d4 = sdl.delay 2000
+        sdl.quit win
+
+  Needs the SDL2, SDL2_ttf and SDL2_image headers and libraries
+  (`libsdl2-dev`, `libsdl2-ttf-dev`, `libsdl2-image-dev`). Text needs one
+  of the fonts in `fontPaths`.
+  """
+
+ann :? "The FFI annotations of the SDL types the bindings use: `SDL_Rect` and `SDL_Color` as structs, `SDL_Event` and `SDL_Surface` as opaque types with accessors for the fields read here."
 ann ffi ns = values =>
   ffi.struct "SDL_Rect" |> ffi.field "x" "int32" |> ffi.field "y" "int32" |> ffi.field "w" "int32" |> ffi.field "h" "int32"
   ffi.struct "SDL_Color" |> ffi.field "r" "uint8" |> ffi.field "g" "uint8" |> ffi.field "b" "uint8" |> ffi.field "a" "uint8"
@@ -47,52 +77,92 @@ img = import' "/usr/include/SDL2/SDL_image.h" ((
 ))
 
 -- Event types (auto-extracted from SDL2 enums)
+evtQuit :? "The event type of a request to quit (the window closed)."
 evtQuit = sdl.SDL_QUIT
+evtKeydown :? "The event type of a key pressed."
 evtKeydown = sdl.SDL_KEYDOWN
+evtKeyup :? "The event type of a key released."
 evtKeyup = sdl.SDL_KEYUP
+evtMousemotion :? "The event type of the pointer moved."
 evtMousemotion = sdl.SDL_MOUSEMOTION
+evtMousedown :? "The event type of a mouse button pressed."
 evtMousedown = sdl.SDL_MOUSEBUTTONDOWN
+evtMouseup :? "The event type of a mouse button released."
 evtMouseup = sdl.SDL_MOUSEBUTTONUP
 
 -- Mouse buttons (an event's button)
+buttonLeft :? "The left mouse button, as an event's `button`."
 buttonLeft = sdl.SDL_BUTTON_LEFT
+buttonMiddle :? "The middle mouse button, as an event's `button`."
 buttonMiddle = sdl.SDL_BUTTON_MIDDLE
+buttonRight :? "The right mouse button, as an event's `button`."
 buttonRight = sdl.SDL_BUTTON_RIGHT
 
 -- Key constants (all auto-extracted from SDL2 headers)
+keyEscape :? "The key code of Escape."
 keyEscape = sdl.SDLK_ESCAPE
+keySpace :? "The key code of the space bar."
 keySpace = sdl.SDLK_SPACE
+keyReturn :? "The key code of Return (Enter)."
 keyReturn = sdl.SDLK_RETURN
+keyUp :? "The key code of the up arrow."
 keyUp = sdl.SDLK_UP
+keyDown :? "The key code of the down arrow."
 keyDown = sdl.SDLK_DOWN
+keyLeft :? "The key code of the left arrow."
 keyLeft = sdl.SDLK_LEFT
+keyRight :? "The key code of the right arrow."
 keyRight = sdl.SDLK_RIGHT
+keyA :? "The key code of A."
 keyA = sdl.SDLK_a
+keyD :? "The key code of D."
 keyD = sdl.SDLK_d
+keyS :? "The key code of S."
 keyS = sdl.SDLK_s
+keyW :? "The key code of W."
 keyW = sdl.SDLK_w
+keyN :? "The key code of N."
 keyN = sdl.SDLK_n
+keyP :? "The key code of P."
 keyP = sdl.SDLK_p
+keyQ :? "The key code of Q."
 keyQ = sdl.SDLK_q
+keyR :? "The key code of R."
 keyR = sdl.SDLK_r
 
 -- Color constructors
+color :? "A color of red, green, blue and alpha, each 0 to 255: `(r; g; b; a)`."
 color r g b a = (r = r; g = g; b = b; a = a)
+rgb :? "An opaque color (alpha 255) of red, green and blue, each 0 to 255."
 rgb r g b = (r = r; g = g; b = b; a = 255)
+black :? "Opaque black."
 black = rgb 0 0 0
+white :? "Opaque white."
 white = rgb 255 255 255
+red :? "Opaque red."
 red = rgb 255 0 0
+green :? "Opaque green."
 green = rgb 0 255 0
+blue :? "Opaque blue."
 blue = rgb 0 0 255
+yellow :? "Opaque yellow."
 yellow = rgb 255 255 0
+cyan :? "Opaque cyan."
 cyan = rgb 0 255 255
+magenta :? "Opaque magenta."
 magenta = rgb 255 0 255
+gray :? "Opaque mid gray (128, 128, 128)."
 gray = rgb 128 128 128
 
--- Rect constructor
+rect :? "A rectangle: its top-left corner (`x`, `y`) and its width and height (`w`, `h`), in pixels."
 rect x y w h = (x = x; y = y; w = w; h = h)
 
 -- Window lifecycle
+init :? (
+  summary = "Start SDL (video and text), and open a window centered on the screen, with a renderer synchronized to the display and alpha blending on."
+  params = (w = "The window's width, in pixels."; h = "Its height, in pixels."; title = "Its title.")
+  returns = "The context every other call takes: a record of `window`, `renderer` and `event` (the buffer `nextEvent` reads into)."
+)
 init w h title = (window = win; renderer = ren; event = ev)
   d1 = sdl.SDL_Init sdl.SDL_INIT_VIDEO
   d2 = sdl.TTF_Init 0
@@ -101,6 +171,7 @@ init w h title = (window = win; renderer = ren; event = ev)
   ev = gc_manage (sdl.calloc 1 56).val sdl.free
   d3 = sdl.SDL_SetRenderDrawBlendMode ren sdl.SDL_BLENDMODE_BLEND
 
+quit :? "Close the window and its renderer, and stop SDL."
 quit ctx = r
   r1 = sdl.SDL_DestroyRenderer ctx.renderer
   r2 = sdl.SDL_DestroyWindow ctx.window
@@ -109,29 +180,40 @@ quit ctx = r
   r = sdl.SDL_Quit 0
 
 -- Drawing
+clear :? "Fill the whole target (the window, or a canvas) with the color `c`: 0 on success, negative on error."
 clear ctx c = r
   r1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   r = sdl.SDL_RenderClear ctx.renderer
 
+present :? "Show what has been drawn since the last `present` in the window."
 present ctx = sdl.SDL_RenderPresent ctx.renderer
 
+drawRect :? "Draw the outline of the rectangle `r` (a `rect`) in the color `c`: 0 on success, negative on error."
 drawRect ctx r c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderDrawRect ctx.renderer r
 
+fillRect :? "Fill the rectangle `r` (a `rect`) with the color `c`: 0 on success, negative on error."
 fillRect ctx r c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderFillRect ctx.renderer r
 
+drawLine :? "Draw a line from (`x1`, `y1`) to (`x2`, `y2`) in the color `c`: 0 on success, negative on error."
 drawLine ctx x1 y1 x2 y2 c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderDrawLine ctx.renderer x1 y1 x2 y2
 
+drawPoint :? "Draw the pixel at (`x`, `y`) in the color `c`: 0 on success, negative on error."
 drawPoint ctx x y c = result
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   result = sdl.SDL_RenderDrawPoint ctx.renderer x y
 
 -- Events
+nextEvent :? (
+  summary = "The next pending event, if any, taken from the queue."
+  params = (ctx = "The context from `init`.")
+  returns = "A record: `type` (0 when no event is pending; compare with `evtQuit`, `evtKeydown`, ...), `key` (the key code of a key event; compare with `keyEscape`, ...), `mx` and `my` (the pointer's position, for motion and button events) and `button` (for button events; compare with `buttonLeft`, ...). A field that does not apply to the event is 0."
+)
 nextEvent ctx = ev
   has = sdl.SDL_PollEvent ctx.event
   etype = if (has == 0) 0 (sdl.SDL_Event_type ctx.event)
@@ -141,39 +223,54 @@ nextEvent ctx = ev
   ebutton = if (etype == sdl.SDL_MOUSEBUTTONDOWN || etype == sdl.SDL_MOUSEBUTTONUP) (sdl.SDL_Event_button_button ctx.event) 0
   ev = (type = etype; key = ekey; mx = emx; my = emy; button = ebutton)
 
+pollEvent :? "Take the next pending event into `ctx.event`, for `eventType`, `eventKey`, `mouseX` and `mouseY` to read: 1 when there was one, 0 when none is pending. `nextEvent` does this and reads it in one call."
 pollEvent ctx = sdl.SDL_PollEvent ctx.event
+eventType :? "The type of the event `pollEvent` last took (compare with `evtQuit`, `evtKeydown`, ...)."
 eventType ctx = sdl.SDL_Event_type ctx.event
+eventKey :? "The key code of the event `pollEvent` last took, when it is a key event."
 eventKey ctx = sdl.SDL_Event_key_keysym_sym ctx.event
+mouseX :? "The pointer's x of the event `pollEvent` last took, when it is a motion event."
 mouseX ctx = sdl.SDL_Event_motion_x ctx.event
+mouseY :? "The pointer's y of the event `pollEvent` last took, when it is a motion event."
 mouseY ctx = sdl.SDL_Event_motion_y ctx.event
 
 -- Text rendering
+fontPaths :? "Where fonts are looked for, in order: DejaVu Sans, Liberation Sans and Noto Sans in the usual places of Linux distributions."
 fontPaths = ["/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf"]
 
+loadFont :? "The first font of `fontPaths` that opens, at `size` points, or 0 when none does. It is not closed by itself (`openFont` gives one that is)."
 loadFont size = findFont fontPaths size
 
+findFont :? "The first font of the list of files `paths` that opens, at `size` points, or 0 when none does."
 findFont paths size = paths ->
   Nil = 0
   Cons path rest = tryFont path rest size
 
--- Pointer null check (FFI pointers are now Maybe: Nothing=null, Just=valid)
+ptrIsNull :? "Whether an FFI pointer (a `Maybe`) is null: `Nothing`."
 ptrIsNull p = p == Nothing
 
+tryFont :? "The font at `path`, at `size` points, if it opens; otherwise the first of `rest` that does (`findFont`)."
 tryFont path rest size = result
   f = sdl.TTF_OpenFont path size
   result = if (ptrIsNull f) (findFont rest size) f.val
 
--- Text in a new font each call (openFont once and drawTextWith is faster)
+drawText :? (
+  summary = "Draw text with its top-left corner at (`x`, `y`), in a font of `fontPaths` opened for this call and closed after it (`openFont` once and `drawTextWith` is faster)."
+  params = (ctx = "The context from `init`."; text = "The text."; x = "Its left edge, in pixels."; y = "Its top edge, in pixels."; size = "The font's size, in points."; c = "Its color.")
+)
 drawText ctx text x y size c = r
   font = loadFont size
   w = drawTextWith ctx font text x y c
   r = sdl.TTF_CloseFont font
 
--- A font to draw with (0 if none of fontPaths is there); closed when
--- it is no longer used
+openFont :? "A font of `fontPaths` at `size` points, for `drawTextWith` (0 when none of them is there); it is closed when it is no longer used."
 openFont size = gc_manage (loadFont size) sdl.TTF_CloseFont
 
--- Draw text with a font from openFont; its width in pixels
+drawTextWith :? (
+  summary = "Draw text with its top-left corner at (`x`, `y`), in a font from `openFont`."
+  params = (ctx = "The context from `init`."; font = "A font from `openFont`."; text = "The text."; x = "Its left edge, in pixels."; y = "Its top edge, in pixels."; c = "Its color.")
+  returns = "The text's width, in pixels (0 for empty text, which draws nothing)."
+)
 drawTextWith ctx font text x y c = if (text == "") 0 w
   sc = (r = c.r; g = c.g; b = c.b; a = c.a)
   surf = (sdl.TTF_RenderText_Blended font text sc).val
@@ -186,13 +283,15 @@ drawTextWith ctx font text x y c = if (text == "") 0 w
   d3 = sdl.SDL_FreeSurface surf
   w = sw
 
--- Circles: filled (a line per row) and outlined (points around it)
+-- Circles
+fillCircle :? "Fill the circle of center (`cx`, `cy`) and `radius` pixels with the color `c`, a horizontal line per row."
 fillCircle ctx cx cy radius c =
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   fold (\acc dy -> acc + _circleRow ctx cx cy radius dy) 0 (range (0 - radius) (radius + 1))
 _circleRow ctx cx cy radius dy = sdl.SDL_RenderDrawLine ctx.renderer (cx - hw) (cy + dy) (cx + hw) (cy + dy)
   hw = floor (sqrt (radius * radius - dy * dy))
 
+drawCircle :? "Draw the outline of the circle of center (`cx`, `cy`) and `radius` pixels in the color `c`, as `max 8 (radius * 6)` straight segments."
 drawCircle ctx cx cy radius c =
   d1 = sdl.SDL_SetRenderDrawColor ctx.renderer c.r c.g c.b c.a
   steps = max 8 (radius * 6)
@@ -205,7 +304,11 @@ _circleSeg ctx cx cy radius steps i = sdl.SDL_RenderDrawLine ctx.renderer x1 y1 
   x2 = cx + round (float radius * cos a2)
   y2 = cy + round (float radius * sin a2)
 
--- Save what has been drawn (before present) as a PNG: 0 on success
+screenshot :? (
+  summary = "Save what has been drawn on the current target (before `present`) as a PNG file."
+  params = (ctx = "The context from `init`."; w = "The width to read, in pixels (the window's)."; h = "The height to read, in pixels."; path = "The file to write.")
+  returns = "0 on success, negative on error."
+)
 screenshot ctx w h path =
   surf = (sdl.SDL_CreateRGBSurfaceWithFormat 0 w h 32 sdl.SDL_PIXELFORMAT_ARGB8888).val
   d1 = sdl.SDL_RenderReadPixels ctx.renderer Nothing sdl.SDL_PIXELFORMAT_ARGB8888 (sdl.SDL_Surface_pixels surf) (sdl.SDL_Surface_pitch surf)
@@ -214,16 +317,23 @@ screenshot ctx w h path =
   r
 
 -- Timing
+delay :? "Wait `ms` milliseconds."
 delay ms = sdl.SDL_Delay ms
+ticks :? "The milliseconds since SDL started, read once, when the module is loaded; `now` reads the time at each call."
 ticks = sdl.SDL_GetTicks 0
--- Milliseconds since init, now (ticks is the time the module was loaded)
+now :? "The milliseconds since SDL started, now. `u` is any value (`now 0`): an argument makes it read the time at each call."
 now u = sdl.SDL_GetTicks u
 
 -- Window control
+setTitle :? "Change the window's title."
 setTitle ctx title = sdl.SDL_SetWindowTitle ctx.window title
 
 -- Canvas (render-to-texture for persistent drawing)
+createCanvas :? "A canvas of `w` by `h` pixels: a texture to draw on (after `canvasTarget`) that keeps what is drawn between frames. It is destroyed when it is no longer used."
 createCanvas ctx w h = gc_manage (sdl.SDL_CreateTexture ctx.renderer sdl.SDL_PIXELFORMAT_RGBA8888 sdl.SDL_TEXTUREACCESS_TARGET w h).val sdl.SDL_DestroyTexture
+canvasTarget :? "Draw on `canvas` from now on, instead of the window."
 canvasTarget ctx canvas = sdl.SDL_SetRenderTarget ctx.renderer canvas
+screenTarget :? "Draw on the window from now on (after `canvasTarget`)."
 screenTarget ctx = sdl.SDL_SetRenderTarget ctx.renderer 0
+drawCanvas :? "Copy the whole of `canvas` onto the current target, stretched to fill it."
 drawCanvas ctx canvas = sdl.SDL_RenderCopy ctx.renderer canvas Nothing Nothing

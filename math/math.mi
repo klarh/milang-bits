@@ -1,17 +1,35 @@
--- math: integer helpers (floating-point functions are in std/math)
---
---   m = import "math/math.mi"
---   m.gcd 12 18     -- 6
+module :? """
+  Integer helpers: limiting, signs, parity, factorials, greatest common
+  divisors and least common multiples.
+
+  Floating-point functions such as `sqrt`, `sin` and `log` are in
+  milang's `std/math`, not here.
+
+      m = import "math/math.mi"
+      m.gcd 12 18          -- 6
+      m.clamp 0 10 15      -- 10
+  """
 {product} = import "std/list"
 
 {abs} = import "std/math"
 
--- x limited to [lo, hi]
+clamp :? "`x` limited to the range `lo` .. `hi`: `lo` when `x` is below it, `hi` when it is above it, otherwise `x`."
 clamp lo hi x = if (x < lo) lo (if (x > hi) hi x)
--- -1, 0 or 1
+
+sign :? "The sign of `x`: 1 when it is positive, -1 when it is negative, 0 when it is zero."
 sign x = if (x > 0) 1 (if (x < 0) (0 - 1) 0)
+
+isEven :? "Whether the integer `n` is even (negative numbers included)."
 isEven n = n % 2 == 0
+
+isOdd :? "Whether the integer `n` is odd (negative numbers included)."
 isOdd n = n % 2 /= 0
+
+factorial :? "The product of the integers 1 .. `n`: `factorial 5` is 120; 1 when `n` is 0 or less."
 factorial n = product (range 1 (n + 1))
+
+gcd :? "The greatest common divisor of `a` and `b`, never negative; `gcd 0 0` is 0."
 gcd a b = if (b == 0) (abs a) (gcd b (a % b))
+
+lcm :? "The least common multiple of `a` and `b`, never negative; 0 when either is 0."
 lcm a b = if (a == 0 || b == 0) 0 (abs (a * b) / gcd a b)

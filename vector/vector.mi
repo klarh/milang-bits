@@ -1,77 +1,113 @@
--- vector: 2D and 3D vectors
---
--- (For n-dimensional vectors and matrices, see ndarray.)
---
--- A 2D vector is a record {x; y} and a 3D vector {x; y; z}, so any record
--- with those fields works. Components may be Ints or Floats.
---
---   v = import "vector/vector.mi"
---   a = v.vec2 3 4
---   v.length a                      -- 5.0
---   v.add2 a (v.vec2 1 1)           -- (x = 4; y = 5)
---   v.cross (v.vec3 1 0 0) (v.vec3 0 1 0)   -- (x = 0; y = 0; z = 1)
+module :? """
+  2D and 3D vectors: arithmetic, lengths, angles, rotation, interpolation,
+  projection and reflection. For n-dimensional vectors and matrices, see
+  the ndarray library.
+
+  A 2D vector is a record `{x; y}` and a 3D vector `{x; y; z}`, so any
+  record with those fields works. Components may be Ints or Floats;
+  lengths, angles and projections are Floats. Names ending in `2` or `3`
+  are for 2D or 3D vectors; of the others, `length`, `lengthSq`,
+  `distance`, `normalize`, `angle`, `angleBetween`, `rotate`, `perp` and
+  `fromAngle` are for 2D vectors and `cross` and `rotateAxis` for 3D ones
+  (`cross2` is the 2D cross product). Angles are in radians.
+
+      v = import "vector/vector.mi"
+      a = v.vec2 3 4
+      v.length a                      -- 5.0
+      v.add2 a (v.vec2 1 1)           -- (x = 4; y = 5)
+      v.cross (v.vec3 1 0 0) (v.vec3 0 1 0)   -- (x = 0; y = 0; z = 1)
+  """
 
 m = import "std/math"
 
 -- ── 2D ───────────────────────────────────────────────────────────
 
+vec2 :? "The 2D vector `(x = x; y = y)`."
 vec2 x y = (x = x; y = y)
+zero2 :? "The 2D zero vector."
 zero2 = vec2 0 0
 
+add2 :? "The sum `a + b` of two 2D vectors."
 add2 a b = vec2 (a.x + b.x) (a.y + b.y)
+sub2 :? "The difference `a - b` of two 2D vectors."
 sub2 a b = vec2 (a.x - b.x) (a.y - b.y)
+scale2 :? "The 2D vector `a` times the number `k`."
 scale2 k a = vec2 (k * a.x) (k * a.y)
+neg2 :? "The 2D vector `a` pointing the other way: `-a`."
 neg2 a = vec2 (0 - a.x) (0 - a.y)
+dot2 :? "The dot product of two 2D vectors."
 dot2 a b = a.x * b.x + a.y * b.y
--- The z component of the 3D cross product (signed parallelogram area):
--- positive when b is counter-clockwise from a
+cross2 :? "The z component of the 3D cross product of two 2D vectors: the signed area of their parallelogram, positive when `b` is counter-clockwise from `a`."
 cross2 a b = a.x * b.y - a.y * b.x
+length :? "The length of a 2D vector, as a Float."
 length a = m.sqrt (dot2 a a)
+lengthSq :? "The squared length of a 2D vector (no square root; an Int for Int components)."
 lengthSq a = dot2 a a
+distance :? "The distance between two 2D points."
 distance a b = length (sub2 a b)
--- The unit vector in a's direction (a itself when it is zero)
+normalize :? "The unit vector in the direction of the 2D vector `a`; `a` itself when it is zero."
 normalize a = _norm2 a (length a)
 _norm2 a l = if (l == 0) a (vec2 (a.x / l) (a.y / l))
--- The angle of a from the x axis, in radians (-pi .. pi)
+angle :? "The angle of the 2D vector `a` from the x axis, in radians, from -pi to pi."
 angle a = m.atan2 a.y a.x
--- The angle between a and b, in radians (0 .. pi)
+angleBetween :? "The angle between two 2D vectors, in radians, from 0 to pi."
 angleBetween a b = m.atan2 (_abs (cross2 a b)) (dot2 a b)
--- Rotate counter-clockwise by r radians
+rotate :? "The 2D vector `a` rotated counter-clockwise by `r` radians."
 rotate r a = _rot (m.cos r) (m.sin r) a
 _rot c s a = vec2 (c * a.x - s * a.y) (s * a.x + c * a.y)
--- Perpendicular (rotated a quarter turn counter-clockwise)
+perp :? "The 2D vector `a` rotated a quarter turn counter-clockwise: `(x = -a.y; y = a.x)`."
 perp a = vec2 (0 - a.y) a.x
--- The unit vector at angle r
+fromAngle :? "The 2D unit vector at the angle `r` radians from the x axis."
 fromAngle r = vec2 (m.cos r) (m.sin r)
--- Linear interpolation: t = 0 gives a, t = 1 gives b
+lerp2 :? "The 2D point a fraction `t` of the way from `a` to `b`: `t = 0` gives `a`, `t = 1` gives `b`."
 lerp2 t a b = vec2 (a.x + t * (b.x - a.x)) (a.y + t * (b.y - a.y))
--- The projection of a onto b
+project2 :? "The projection of the 2D vector `a` onto `b`, which must not be zero."
 project2 a b = scale2 (dot2 a b / (dot2 b b + 0.0)) b
--- a reflected about the line with unit normal n
+reflect2 :? "The 2D vector `a` reflected about the line with the unit normal `n`."
 reflect2 a n = sub2 a (scale2 (2 * dot2 a n) n)
+mid2 :? "The midpoint of two 2D points."
 mid2 a b = lerp2 0.5 a b
 
 -- ── 3D ───────────────────────────────────────────────────────────
 
+vec3 :? "The 3D vector `(x = x; y = y; z = z)`."
 vec3 x y z = (x = x; y = y; z = z)
+zero3 :? "The 3D zero vector."
 zero3 = vec3 0 0 0
 
+add3 :? "The sum `a + b` of two 3D vectors."
 add3 a b = vec3 (a.x + b.x) (a.y + b.y) (a.z + b.z)
+sub3 :? "The difference `a - b` of two 3D vectors."
 sub3 a b = vec3 (a.x - b.x) (a.y - b.y) (a.z - b.z)
+scale3 :? "The 3D vector `a` times the number `k`."
 scale3 k a = vec3 (k * a.x) (k * a.y) (k * a.z)
+neg3 :? "The 3D vector `a` pointing the other way: `-a`."
 neg3 a = vec3 (0 - a.x) (0 - a.y) (0 - a.z)
+dot3 :? "The dot product of two 3D vectors."
 dot3 a b = a.x * b.x + a.y * b.y + a.z * b.z
+cross :? "The cross product `a × b` of two 3D vectors: perpendicular to both, by the right-hand rule."
 cross a b = vec3 (a.y * b.z - a.z * b.y) (a.z * b.x - a.x * b.z) (a.x * b.y - a.y * b.x)
+length3 :? "The length of a 3D vector, as a Float."
 length3 a = m.sqrt (dot3 a a)
+lengthSq3 :? "The squared length of a 3D vector (no square root; an Int for Int components)."
 lengthSq3 a = dot3 a a
+distance3 :? "The distance between two 3D points."
 distance3 a b = length3 (sub3 a b)
+normalize3 :? "The unit vector in the direction of the 3D vector `a`; `a` itself when it is zero."
 normalize3 a = _norm3 a (length3 a)
 _norm3 a l = if (l == 0) a (vec3 (a.x / l) (a.y / l) (a.z / l))
+angleBetween3 :? "The angle between two 3D vectors, in radians, from 0 to pi."
 angleBetween3 a b = m.atan2 (length3 (cross a b)) (dot3 a b)
+lerp3 :? "The 3D point a fraction `t` of the way from `a` to `b`: `t = 0` gives `a`, `t = 1` gives `b`."
 lerp3 t a b = vec3 (a.x + t * (b.x - a.x)) (a.y + t * (b.y - a.y)) (a.z + t * (b.z - a.z))
+project3 :? "The projection of the 3D vector `a` onto `b`, which must not be zero."
 project3 a b = scale3 (dot3 a b / (dot3 b b + 0.0)) b
+reflect3 :? "The 3D vector `a` reflected about the plane with the unit normal `n`."
 reflect3 a n = sub3 a (scale3 (2 * dot3 a n) n)
--- Rotate about a unit axis by r radians (Rodrigues' formula)
+rotateAxis :? (
+  summary = "The 3D vector `a` rotated by `r` radians about `axis`, counter-clockwise looking down the axis toward the origin (Rodrigues' formula)."
+  params = (axis = "The axis, a 3D unit vector."; r = "The angle, in radians."; a = "The vector to rotate.")
+)
 rotateAxis axis r a = _rodrigues axis a (m.cos r) (m.sin r)
 _rodrigues k a c s = add3 (add3 (scale3 c a) (scale3 s (cross k a))) (scale3 (dot3 k a * (1 - c)) k)
 

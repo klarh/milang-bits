@@ -1,47 +1,63 @@
--- path: file path manipulation utilities for milang
---
--- Provides basename, dirname, extension, stem, joinPath, and more.
--- All functions are pure string manipulation (no filesystem access).
+module :? """
+  File path manipulation: `basename`, `dirname`, `extension`, `stem`,
+  `joinPath` and more, on `/`-separated paths.
+
+  Every function is pure string manipulation: none looks at the file
+  system, so nothing needs a capability.
+
+      path = import "path/path.mi"
+      path.basename "src/main.mi"           -- "main.mi"
+      path.stem "src/main.mi"               -- "main"
+      path.withExtension "src/main.mi" ".c" -- "src/main.c"
+      path.joinPath "src" "lib.mi"          -- "src/lib.mi"
+
+  A path's last component is whatever follows its last `/`, so a path
+  ending in `/` has an empty one.
+  """
 {init; last} = import "std/list"
 
 {startsWith; endsWith} = import "std/string"
 
--- basename: last component of a path
+basename :? "The last component of a path: what follows its last `/` (`\"b.txt\"` for `\"a/b.txt\"`; empty for a path ending in `/`)."
 basename p = default "" (last (split p "/"))
 
--- dirname: directory part (everything before last component)
+dirname :? "The directory part of a path: everything before its last `/` (`\"a/b\"` for `\"a/b/c.txt\"`; empty for `\"c.txt\"`, and also for `\"/c.txt\"`)."
 dirname p = join "/" (default [] (init (split p "/")))
 
--- extension: file extension including dot, or "" if none
+extension :? "The extension of the last component, with its dot: what follows its last `.` (`\".gz\"` for `\"a.tar.gz\"`), or `\"\"` when it has no `.`."
 extension p = if ((indexOf (basename p) ".") < 0) ("") \
   ("." + default "" (last (split (basename p) ".")))
 
--- stem: basename without its extension
+stem :? "The last component without its extension (`\"a.tar\"` for `\"dir/a.tar.gz\"`)."
 stem p = if ((indexOf (basename p) ".") < 0) (basename p) \
   (join "." (default [basename p] (init (split (basename p) "."))))
 
--- joinPath: join two path segments with /
+joinPath :? "Two paths joined with a `/` between them; just `b` when `a` is empty. No `/` is removed, so `joinPath \"a/\" \"b\"` is `\"a//b\"`."
 joinPath a b = if (a == "") (b) (a + "/" + b)
 
--- withExtension: replace or set extension
+withExtension :? (
+  summary = "The path with its extension replaced by `ext`, or `ext` added when it has none."
+  params = (p = "A path."; ext = "The new extension, with its dot (e.g. `\".c\"`), or `\"\"` to remove it.")
+)
 withExtension p ext = if (dirname p == "") (stem p + ext) (dirname p + "/" + stem p + ext)
 
--- hasExtension: does the path have a file extension?
+hasExtension :? "Whether the last component has a `.` in it (so an extension)."
 hasExtension p = (indexOf (basename p) ".") >= 0
 
--- splitExt: returns [stem, extension] pair
+splitExt :? "The list `[stem p, extension p]`."
 splitExt p = [stem p, extension p]
 
--- components: split path into non-empty components
+components :? "The non-empty components of a path, in order (`[\"a\", \"b\"]` for `\"/a//b/\"`)."
 components p = filter (\s -> len s > 0) (split p "/")
 
--- isAbsolute / isRelative
+isAbsolute :? "Whether the path starts with `/`."
 isAbsolute p = startsWith p "/"
+isRelative :? "1 when the path does not start with `/`, 0 when it does."
 isRelative p = if (startsWith p "/") (0) (1)
 
--- normalize: remove trailing slashes (except root "/")
+normalize :? "The path without a trailing `/` (only one is removed); `\"/\"` stays `\"/\"`. Nothing else is changed."
 normalize p = if (p == "/") ("/") \
   (if (endsWith p "/") (slice p 0 (len p - 1)) (p))
 
--- add_trailing_slash
+addSlash :? "The path ending in `/`: one is added when it does not already end in one."
 addSlash p = if (endsWith p "/") (p) (p + "/")

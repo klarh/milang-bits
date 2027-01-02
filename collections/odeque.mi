@@ -1,65 +1,91 @@
--- odeque: Okasaki Deque — purely functional double-ended queue
---
--- O(1) amortized push/pop from both ends.
--- Immutable: all operations return new deques.
--- Uses two cons lists (front and back) with split rebalancing.
--- O(1) reverse by swapping the two lists.
+module :? """
+  A purely functional double-ended queue (Okasaki's deque): push, peek
+  and pop at either end in amortized O(1), and `reverse` in O(1).
+
+  A deque is immutable: every operation gives a new deque and leaves the
+  one it was given unchanged. It holds any values. It is a record of two
+  lists and their lengths: `f`, the front half in order, and `b`, the back
+  half from the back (newest push first), with `fs` and `bs` their
+  lengths. When one side runs out, the other is split in half between
+  them, so neither side is left empty while the other holds more than one
+  element.
+
+      dq = import "collections/odeque.mi"
+      d = dq.pushBack 4 (dq.fromList [1, 2, 3])
+      dq.peekFront d      -- Just 1
+      dq.toList (dq.reverse d)  -- [4, 3, 2, 1]
+      r = default (val = 0; rest = dq.empty) (dq.popFront d)
+      r.val               -- 1
+
+  Build deques with `empty`, `fromList`, `pushFront` and `pushBack`, not
+  by writing the record: the operations rely on its lengths and its
+  balance.
+  """
 
 -- Helpers for record construction (avoids {}-as-where-clause parsing ambiguity)
+oqMk :? "Internal: the deque record `(f = f; b = b; fs = fs; bs = bs)`, as it is given."
 oqMk f b fs bs = (f = f; b = b; fs = fs; bs = bs)
+oqResult :? "Internal: the record `(val = v; rest = r)` that `popFront` and `popBack` give in a `Just`."
 oqResult v r = (val = v; rest = r)
 
--- Internal: reverse a list
+oqRev :? "Internal: a list reversed."
 oqRev xs = fold (\acc x -> concat [x] acc) [] xs
 
--- Internal: take first n elements (tail-recursive, caller guarantees len >= n)
+oqTake :? "Internal: the first `n` elements of `xs`; the caller makes sure there are at least `n`."
 oqTake n xs = oqRev (oqTakeGo n xs [])
+oqTakeGo :? "Internal: the loop of `oqTake`, gathering elements onto `acc` in reverse."
 oqTakeGo n xs acc = if (n <= 0) acc \
   (oqTakeGo (n - 1) (default [] (tail xs)) (concat [default 0 (head xs)] acc))
 
--- Internal: drop first n elements (tail-recursive)
+oqDrop :? "Internal: `xs` without its first `n` elements."
 oqDrop n xs = if (n <= 0) xs \
   (oqDrop (n - 1) (default [] (tail xs)))
 
--- Internal: rebalance when one side is empty and total > 1
+oqRebal :? "Internal: the deque rebalanced: when one side is empty and the other holds more than one element, that one is split in half between them."
 oqRebal dq = if (dq.fs == 0) \
   (if (dq.bs > 1) (oqSplitB dq) dq) \
   (if (dq.bs == 0) \
     (if (dq.fs > 1) (oqSplitF dq) dq) \
     dq)
 
+oqSplitB :? "Internal: the back list split in half between the two sides (the front being empty)."
 oqSplitB dq = oqMk (oqRev (oqDrop sbN dq.b)) (oqTake sbN dq.b) \
   (dq.bs - sbN) sbN
   sbN = dq.bs / 2
 
+oqSplitF :? "Internal: the front list split in half between the two sides (the back being empty)."
 oqSplitF dq = oqMk (oqTake sfN dq.f) (oqRev (oqDrop sfN dq.f)) \
   sfN (dq.fs - sfN)
   sfN = dq.fs / 2
 
--- Create an empty deque
+empty :? "The empty deque."
 empty = oqMk [] [] 0 0
 
--- Check if deque is empty
+isEmpty :? "1 when the deque has no elements, otherwise 0."
 isEmpty dq = dq.fs + dq.bs == 0
 
--- Number of elements
+size :? "The number of elements in the deque."
 size dq = dq.fs + dq.bs
 
--- Push element to front (O(1) amortized)
+pushFront :? "The deque with `x` added at the front (amortized O(1))."
 pushFront x dq = oqRebal (oqMk (concat [x] dq.f) dq.b (dq.fs + 1) dq.bs)
 
--- Push element to back (O(1) amortized)
+pushBack :? "The deque with `x` added at the back (amortized O(1))."
 pushBack x dq = oqRebal (oqMk dq.f (concat [x] dq.b) dq.fs (dq.bs + 1))
 
--- Peek at front element (returns Maybe)
+peekFront :? "The front element: `Just` it, or `Nothing` for an empty deque."
 peekFront dq = if (dq.fs > 0) (head dq.f) \
   (if (dq.bs > 0) (head dq.b) Nothing)
 
--- Peek at back element (returns Maybe)
+peekBack :? "The back element: `Just` it, or `Nothing` for an empty deque."
 peekBack dq = if (dq.bs > 0) (head dq.b) \
   (if (dq.fs > 0) (head dq.f) Nothing)
 
--- Pop from front: returns Just {val; rest} or Nothing
+popFront :? (
+  summary = "The front element and the deque without it (amortized O(1))."
+  params = (dq = "A deque.")
+  returns = "`Just (val = …; rest = …)`, the element and the rest of the deque, or `Nothing` for an empty deque."
+)
 popFront dq = if (dq.fs > 0) \
   (Just (oqResult (default 0 (head dq.f)) \
     (oqRebal (oqMk (default [] (tail dq.f)) dq.b (dq.fs - 1) dq.bs)))) \
@@ -67,7 +93,11 @@ popFront dq = if (dq.fs > 0) \
     (Just (oqResult (default 0 (head dq.b)) empty)) \
     Nothing)
 
--- Pop from back: returns Just {val; rest} or Nothing
+popBack :? (
+  summary = "The back element and the deque without it (amortized O(1))."
+  params = (dq = "A deque.")
+  returns = "`Just (val = …; rest = …)`, the element and the rest of the deque, or `Nothing` for an empty deque."
+)
 popBack dq = if (dq.bs > 0) \
   (Just (oqResult (default 0 (head dq.b)) \
     (oqRebal (oqMk dq.f (default [] (tail dq.b)) dq.fs (dq.bs - 1))))) \
@@ -75,32 +105,38 @@ popBack dq = if (dq.bs > 0) \
     (Just (oqResult (default 0 (head dq.f)) empty)) \
     Nothing)
 
--- Reverse a deque (O(1) — just swap front and back)
+reverse :? "The deque back to front, in O(1): its two sides swapped."
 reverse dq = oqMk dq.b dq.f dq.bs dq.fs
 
--- Create deque from list (front-to-back order)
+fromList :? "A deque of a list's elements, the list's first at the front; the list is split in half between the two sides."
 fromList xs = if (flTotal == 0) empty \
   (oqMk (oqTake flHalf xs) (oqRev (oqDrop flHalf xs)) \
     flHalf (flTotal - flHalf))
   flTotal = len xs
   flHalf = flTotal / 2
 
--- Convert deque to list (front-to-back order)
+toList :? "The deque's elements as a list, front to back."
 toList dq = concat dq.f (oqRev dq.b)
 
--- Fold from front to back
+foldLeft :? (
+  summary = "Combine the elements from front to back, as `fold` does a list."
+  params = (fn = "A function of the value so far and an element: `fn acc x`."; acc = "The starting value."; dq = "A deque.")
+  returns = "The last value of `fn`, or `acc` for an empty deque."
+)
 foldLeft fn acc dq = fold fn (fold fn acc dq.f) (oqRev dq.b)
 
--- Fold from back to front
+foldRight :? (
+  summary = "Combine the elements from back to front."
+  params = (fn = "A function of the value so far and an element: `fn acc x`, as for `foldLeft`."; acc = "The starting value."; dq = "A deque.")
+  returns = "The last value of `fn`, or `acc` for an empty deque."
+)
 foldRight fn acc dq = fold fn (fold fn acc dq.b) (oqRev dq.f)
 
--- Map a function over all elements
+dqMap :? "The deque of `fn` applied to each element, in the same order."
 dqMap fn dq = oqMk (map fn dq.f) (map fn dq.b) dq.fs dq.bs
 
--- Filter elements matching predicate
-dqFilter pred dq = oqMk filtF filtB (len filtF) (len filtB)
-  filtF = filter pred dq.f
-  filtB = filter pred dq.b
+dqFilter :? "The deque of the elements for which `pred` is true, in the same order (split in half between the two sides again, as `fromList` does)."
+dqFilter pred dq = fromList (filter pred (toList dq))
 
--- Check if deque contains an element (O(n))
+contains :? "1 when some element equals `x` (by `==`), otherwise 0. O(n)."
 contains dq x = fold (\acc e -> if (acc == 1) 1 (if (e == x) 1 0)) 0 (toList dq)

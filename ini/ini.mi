@@ -1,16 +1,27 @@
--- ini: INI / config files
---
---   ini = import "ini/ini.mi"
---   cfg = ini.parse "name = Alice\n[server]\nport = 8080\n"
---   cfg.name          -- "Alice"
---   cfg.server.port   -- "8080"
---
--- Lines are `key = value` (spaces around both trimmed), `[section]`
--- headers, comments starting with # or ;, and blank lines. Keys before the
--- first section are fields of the result; a section is a record field
--- holding its keys. Values are strings; a later key replaces an earlier one.
+module :? """
+  INI and config files, parsed to a record.
 
--- The record of a config file's keys and sections
+      ini = import "ini/ini.mi"
+      cfg = ini.parse "name = Alice\n[server]\nport = 8080\n"
+      cfg.name          -- "Alice"
+      cfg.server.port   -- "8080"
+
+  A file's lines are:
+
+  - `key = value`: spaces around the key and the value are trimmed, and the
+  value is everything after the first `=`;
+  - `[section]` headers;
+  - comments, starting with `#` or `;`;
+  - blank lines.
+
+  Keys before the first section are fields of the result; a section is a
+  field of the result holding its own keys as a record. Values are strings,
+  not unquoted or converted. A later key replaces an earlier one, and a
+  section that appears again adds to its earlier keys. Any other line is
+  ignored.
+  """
+
+parse :? "The record of a config file's keys and sections, from its text."
 parse text = _finish (fold _line (top = (); sec = ""; secVal = ()) (split text "\n"))
 
 _finish st = if (st.sec == "") st.top (setField st.top st.sec st.secVal)

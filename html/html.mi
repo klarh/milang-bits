@@ -1,50 +1,66 @@
--- html: HTML as values, rendered to a string (text escaped)
---
---   {el; text; attr; on; render} = import "html/html.mi"
---   view n = el "div" [attr "class" "counter"] [
---     el "button" [on "click" "dec"] [text "-"],
---     el "span" [] [text (toString n)],
---     el "button" [on "click" "inc"] [text "+"]]
---   render (view 3)
---   -- <div class="counter"><button data-on-click="dec">-</button>...
---
--- text is escaped, so a string from elsewhere (a fetch, the user) cannot
--- become markup; raw puts HTML in as it is (from the template package,
--- say: raw (tpl.render src data)). on event name is the attribute
--- data-on-EVENT="name", which the events package turns into messages:
--- html itself has no JavaScript, and works natively as on the web.
+module :? """
+  HTML as values: build a tree of elements, text and raw HTML, then
+  `render` it to a string with the text escaped.
 
+      {el; text; attr; on; render} = import "html/html.mi"
+      view n = el "div" [attr "class" "counter"] [
+        el "button" [on "click" "dec"] [text "-"],
+        el "span" [] [text (toString n)],
+        el "button" [on "click" "inc"] [text "+"]]
+      render (view 3)
+      -- <div class="counter"><button data-on-click="dec">-</button>...
+
+  `text` is escaped, so a string from elsewhere (a fetch, the user) cannot
+  become markup; `raw` puts HTML in as it is (from the template package,
+  say: `raw (tpl.render src data)`). `on event name` is the attribute
+  `data-on-EVENT="name"`, which milang-bits-web's events package turns
+  into messages: html itself has no JavaScript, and works natively as on
+  the web.
+  """
+
+Node :? """
+  A piece of HTML:
+
+  - `Element tag attrs children`: an element, with its tag name, its
+  attributes (records of `name` and `value`, as `attr`, `flag` and `on`
+  make them) and its child nodes;
+  - `Text s`: text, escaped when rendered;
+  - `Raw s`: HTML, rendered as it is.
+  """
 Node = {Element tag attrs children; Text s; Raw s}
 
--- | An element: tag, its attributes (attr, flag, on) and its children
+el :? (
+  summary = "An element."
+  params = (tag = "Its tag name, such as `\"div\"`."; attrs = "Its attributes, made with `attr`, `flag` and `on`."; children = "Its child nodes. A void element (`br`, `img`, `input` and the like) is rendered without them or a closing tag.")
+)
 el tag attrs children = Element tag attrs children
 
--- | Text, escaped as it is rendered
+text :? "A text node: `s`, escaped as it is rendered."
 text s = Text s
 
--- | HTML as it is (not escaped)
+raw :? "A node of HTML as it is, not escaped: only for markup that is trusted."
 raw s = Raw s
 
--- | An attribute, name="value" (the value escaped)
+attr :? "An attribute, rendered `name=\"value\"` with the value escaped. The name is not escaped."
 attr name value = (name = name; value = Just value)
 
--- | An attribute without a value: flag "disabled"
+flag :? "An attribute without a value, such as `flag \"disabled\"`."
 flag name = (name = name; value = Nothing)
 
--- | data-on-EVENT="name": the events package's message (name) for EVENT
+on :? "The attribute `data-on-EVENT=\"name\"` for `on event name`: it names the message milang-bits-web's events package sends when `event` happens on the element."
 on event name = attr ("data-on-" + event) name
 
 -- (elements that have no closing tag)
 _void = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
 
--- | Text escaped for HTML (&, <, >, ", ')
+escape :? "`s` escaped for HTML text or an attribute value: `&`, `<`, `>`, `\"` and `'` become character references."
 escape s = replace (replace (replace (replace (replace s "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;") "'" "&#39;"
 
 _attr a = a.value ->
   Just {val} = " " + a.name + "=\"" + escape val + "\""
   Nothing = " " + a.name
 
--- | The HTML for a node
+render :? "The HTML of a node: text escaped, raw HTML as it is, and an element with its attributes and rendered children (none for a void element)."
 render node = node ->
   Text {s} = escape s
   Raw {s} = s
@@ -52,7 +68,8 @@ render node = node ->
     open = "<" + tag + join "" (map _attr attrs) + ">"
     if (contains _void tag) open (open + renderAll children + "</" + tag + ">")
 
--- | The HTML for a list of nodes, one after another
+renderAll :? "The HTML of a list of nodes, one after another."
 renderAll nodes = join "" (map render nodes)
 
+contains :? "Whether the list `xs` has an item equal to `x`."
 contains xs x = xs -> [] = False; [y, ...rest] = if (y == x) True (contains rest x)

@@ -1,44 +1,48 @@
--- lists: list helpers beyond the prelude and std/list
---
---   l = import "lists/lists.mi"
---   l.takeWhile (\x -> x < 3) [1, 2, 3, 1]   -- [1, 2]
---   l.chunks 2 [1, 2, 3, 4, 5]             -- [[1, 2], [3, 4], [5]]
+module :? """
+  List helpers beyond the prelude and `std/list`: searching, splitting,
+  grouping and combining lists.
+
+      l = import "lists/lists.mi"
+      l.takeWhile (\x -> x < 3) [1, 2, 3, 1]   -- [1, 2]
+      l.chunks 2 [1, 2, 3, 4, 5]             -- [[1, 2], [3, 4], [5]]
+  """
 {drop; take} = import "std/list"
 
--- The first element satisfying pred (Just x), or Nothing
+find :? "`Just` the first element for which `pred` holds, or `Nothing` when there is none."
 find pred lst = lst -> Nil = Nothing; Cons h t = if (pred h) (Just h) (find pred t)
 
--- The index of the first element satisfying pred (Just i), or Nothing
+findIndex :? "`Just` the index (from 0) of the first element for which `pred` holds, or `Nothing` when there is none."
 findIndex pred lst = _findIndex_at pred lst 0
 _findIndex_at pred lst i = lst -> Nil = Nothing; Cons h t = if (pred h) (Just i) (_findIndex_at pred t (i + 1))
 
--- The longest prefix whose elements satisfy pred, and the rest
+takeWhile :? "The longest prefix of `lst` whose elements all satisfy `pred`."
 takeWhile pred lst = (span pred lst)._0
+dropWhile :? "What is left of `lst` after the longest prefix whose elements all satisfy `pred`."
 dropWhile pred lst = lst -> Nil = []; Cons h t = if (pred h) (dropWhile pred t) lst
+span :? "The longest prefix of `lst` whose elements all satisfy `pred`, and the rest, as a pair: `span p lst` is `(takeWhile p lst, dropWhile p lst)`."
 span pred lst = _span_acc pred lst []
 _span_acc pred lst acc = lst -> Nil = (reverse acc, []); Cons h t = if (pred h) (_span_acc pred t (Cons h acc)) (reverse acc, lst)
 
--- sep between consecutive elements: intersperse 0 [1, 2, 3] is [1, 0, 2, 0, 3]
+intersperse :? "`lst` with `sep` between consecutive elements: `intersperse 0 [1, 2, 3]` is `[1, 0, 2, 0, 3]`."
 intersperse sep lst = lst -> Nil = []; Cons h t = Cons h (reverse (fold (\acc x -> Cons x (Cons sep acc)) [] t))
 
--- Combine two lists element by element (stopping at the shorter)
+zipWith :? "`f` of corresponding elements of `xs` and `ys`, stopping at the end of the shorter."
 zipWith f xs ys = reverse (_zipWith_acc f xs ys [])
 _zipWith_acc f xs ys acc = if (null xs || null ys) acc (_zipWith_acc f xs.tail ys.tail (Cons (f xs.head ys.head) acc))
 
--- How many elements satisfy pred
+count :? "How many elements of `lst` satisfy `pred`."
 count pred lst = fold (\n x -> if (pred x) (n + 1) n) 0 lst
 
--- The sum of f over the elements
+sumBy :? "The sum of `f` of each element of `lst` (0 for an empty list)."
 sumBy f lst = fold (\s x -> s + f x) 0 lst
 
--- Consecutive groups of n elements (the last may be shorter; none when n
--- is below 1)
+chunks :? "`lst` cut into consecutive groups of `n` elements: the last may be shorter, and there are none when `n` is below 1."
 chunks n lst = if (n < 1) [] (reverse (_chunks_acc n lst []))
 _chunks_acc n lst acc = if (null lst) acc (_chunks_acc n (drop n lst) (Cons (take n lst) acc))
 
--- Every run of n consecutive elements: windows 2 [1, 2, 3] is [[1, 2], [2, 3]]
+windows :? "Every run of `n` consecutive elements, in order: `windows 2 [1, 2, 3]` is `[[1, 2], [2, 3]]`; none when `lst` has fewer than `n`."
 windows n lst = reverse (_windows_acc n (len lst) lst [])
 _windows_acc n k lst acc = if (k < n) acc (_windows_acc n (k - 1) lst.tail (Cons (take n lst) acc))
 
--- Drop elements equal to the one before them
+dedup :? "`lst` without the elements equal (by `==`) to the one before them: `dedup [1, 1, 2, 1]` is `[1, 2, 1]`."
 dedup lst = lst -> Nil = []; Cons h t = reverse (fold (\acc x -> if (x == acc.head) acc (Cons x acc)) [h] t)

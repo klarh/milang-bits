@@ -1,28 +1,40 @@
--- logging: leveled, structured log lines
---
--- A logger is a record holding a minimum level and a sink: any function
--- that takes a line of text, such as world.io.eprintln. It needs only the
--- capability it writes to, not all of world. Messages below the level are
--- dropped without being formatted.
---
---   log = import "logging/logging.mi"
---   main world =
---     lg = log.stderr world.io log.levels.info
---     log.info lg "starting"                    -- INFO starting
---     db = log.named "db" lg
---     log.warnWith db "slow query" [log.kv "ms" 812, log.kv "table" "users"]
---                                               -- WARN [db] slow query ms=812 table=users
---     log.debug lg "not shown"
---     timed = log.withClock world.time lg       -- lines start with an ISO time
---     log.error (log.json timed) "failed"       -- {"time":"...","level":"ERROR","msg":"failed"}
---
--- Logging calls return the sink's result (0 when nothing is written), so
--- they can be written as statements.
+module :? """
+  Leveled, structured log lines.
+
+  A logger is a record holding a minimum level and a sink: any function
+  that takes a line of text, such as `world.io.eprintln`. It needs only
+  the capability it writes to, not all of `world`. Messages below the
+  logger's level are dropped without being formatted. A logger can also
+  carry a component name (`named`), fields added to every line
+  (`withFields`), a clock for timestamps (`withClock`), and write JSON
+  instead of text (`json`).
+
+      logging = import "logging/logging.mi"
+      main world =
+        lg = logging.stderr world.io logging.levels.info
+        logging.info lg "starting"                -- INFO starting
+        db = logging.named "db" lg
+        logging.warnWith db "slow query" [logging.kv "ms" 812, logging.kv "table" "users"]
+                                                  -- WARN [db] slow query ms=812 table=users
+        logging.debug lg "not shown"
+        timed = logging.withClock world.time lg   -- lines start with an ISO time
+        logging.error (logging.json timed) "failed"
+                                                  -- {"time":"...","level":"ERROR","msg":"failed"}
+
+  A text line is the time (with a clock), the level, the `[name]`, the
+  message and the fields as `key=value`, separated by spaces; a field's
+  value is quoted (as a JSON string) when it is empty or holds a space, a
+  quote or `=`. A JSON line is one object with `time` (with a clock),
+  `logger` (with a name), `level`, `msg`, then the fields.
+
+  Logging calls give the sink's result (0 when nothing is written), so
+  they can be written as statements.
+  """
 
 j = import "../json/json.mi"
 dt = import "../datetime/datetime.mi"
 
--- Levels (any Int works; higher is more severe)
+levels :? "The standard levels, as a record of debug (10), info (20), warn (30), error (40) and off (1000, above the others: a logger at `levels.off` writes none of their messages). Any `Int` works as a level; higher is more severe."
 levels = (debug = 10; info = 20; warn = 30; error = 40; off = 1000)
 _Debug = levels.debug
 _Info = levels.info
@@ -30,13 +42,16 @@ _Warn = levels.warn
 _Error = levels.error
 _Off = levels.off
 
+levelName :? "The name shown for level `n`: `\"ERROR\"` from `levels.error` up, `\"WARN\"` from `levels.warn`, `\"INFO\"` from `levels.info`, and `\"DEBUG\"` below."
 levelName n = \
   if (n >= _Error) "ERROR" \
   (if (n >= _Warn) "WARN" \
   (if (n >= _Info) "INFO" "DEBUG"))
 
--- A level from its name (case-insensitive), e.g. from an environment
--- variable; d when the name is not recognised
+levelFromName :? (
+  summary = "A level from its name, as from an environment variable: `DEBUG`, `INFO`, `WARN` or `WARNING`, `ERROR`, `OFF` or `NONE`, in any case, with surrounding spaces ignored."
+  params = (d = "The level when the name is not one of these."; s = "The name.")
+)
 levelFromName d s = _levelFrom d (toUpper (trim s))
 _levelFrom d s = \
   if (s == "DEBUG") _Debug \
@@ -47,50 +62,69 @@ _levelFrom d s = \
 
 -- ── Loggers ──────────────────────────────────────────────────────
 
--- A logger writing lines with sink (a function Str -> anything)
+new :? (
+  summary = "A logger writing each line with `sink`."
+  params = (sink = "A function of a line of text (without a newline); its result is what the logging calls give."; level = "The lowest level written.")
+)
 new sink level = (sink = sink; level = level; name = ""; fields = []; clock = Nothing; format = 0)
 
--- Loggers for the console (pass world.io)
+stderr :? "A logger writing lines to standard error with `io.eprintln` (pass `world.io`), from `level` up."
 stderr io level = new (\line -> io.eprintln line) level
+stdout :? "A logger writing lines to standard output with `io.println` (pass `world.io`), from `level` up."
 stdout io level = new (\line -> io.println line) level
 
--- A logger appending to a file (pass world.fs.write, or world.fs)
+file :? "A logger appending each line, with a newline, to the file at `path` through `fsWrite.append` (pass `world.fs.write`), from `level` up."
 file fsWrite path level = new (\line -> fsWrite.append path (line + "\n")) level
 
 -- Variations of a logger
+withLevel :? "`lg` with its lowest level written changed to `level`."
 withLevel level lg = lg <- (level = level)
--- A component name, shown as [name]; nested names join with "."
+named :? "`lg` with a component name, shown as `[name]`; naming a named logger joins the names with a dot (`[db.pool]`)."
 named name lg = lg <- (name = if (lg.name == "") name (lg.name + "." + name))
--- Fields added to every line
+withFields :? "`lg` with the list of fields `fs` (made with `kv`) added to every line, after any it had."
 withFields fs lg = lg <- (fields = concat lg.fields fs)
--- Start each line with the UTC time (pass world.time)
+withClock :? "`lg` starting each line with the time, in UTC to the second, read with `time.now` (pass `world.time`)."
 withClock time lg = lg <- (clock = Just time)
--- One JSON object per line instead of text
+json :? "`lg` writing one JSON object per line instead of text."
 json lg = lg <- (format = 1)
 
+enabled :? "Whether `lg` writes messages of `level`: whether `level` is at least its lowest level."
 enabled level lg = level >= lg.level
 
--- A key-value field; the value may be any value
+kv :? "A field for a line: the string `key` and a value `val`, which may be any value."
 kv key val = (key = key; val = val)
 
 -- ── Logging ──────────────────────────────────────────────────────
 
--- The sink's result, or 0 when the level is below the logger's
+logWith :? (
+  summary = "Write a message with fields at a level."
+  params = (level = "The message's level."; lg = "The logger."; msg = "The message."; fields = "A list of fields, made with `kv`, after the logger's own.")
+  returns = "The sink's result, or 0 when `level` is below the logger's and nothing is written."
+)
 logWith level lg msg fields = if (level >= lg.level) (lg.sink (_line lg level msg fields)) 0
 
+log :? "Write `msg` at `level`, with no fields of its own: the sink's result, or 0."
 log level lg msg = logWith level lg msg []
+debug :? "Write `msg` at `levels.debug`: the sink's result, or 0."
 debug lg msg = logWith _Debug lg msg []
+info :? "Write `msg` at `levels.info`: the sink's result, or 0."
 info lg msg = logWith _Info lg msg []
+warn :? "Write `msg` at `levels.warn`: the sink's result, or 0."
 warn lg msg = logWith _Warn lg msg []
+error :? "Write `msg` at `levels.error`: the sink's result, or 0."
 error lg msg = logWith _Error lg msg []
+debugWith :? "Write `msg` at `levels.debug` with the list of `fields` (made with `kv`): the sink's result, or 0."
 debugWith lg msg fields = logWith _Debug lg msg fields
+infoWith :? "Write `msg` at `levels.info` with the list of `fields` (made with `kv`): the sink's result, or 0."
 infoWith lg msg fields = logWith _Info lg msg fields
+warnWith :? "Write `msg` at `levels.warn` with the list of `fields` (made with `kv`): the sink's result, or 0."
 warnWith lg msg fields = logWith _Warn lg msg fields
+errorWith :? "Write `msg` at `levels.error` with the list of `fields` (made with `kv`): the sink's result, or 0."
 errorWith lg msg fields = logWith _Error lg msg fields
 
 -- ── Formatting ───────────────────────────────────────────────────
 
--- The line a logger would write (without checking the level)
+format :? "The line `lg` would write for `msg` at `level` with `fields`, whatever its lowest level."
 format lg level msg fields = _line lg level msg fields
 
 _line lg level msg fields = _lineAll lg level msg (concat lg.fields fields)

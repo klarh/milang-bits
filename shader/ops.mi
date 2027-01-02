@@ -1,30 +1,39 @@
--- shader ops: + - * / of vectors and matrices, for shader code and the CPU
---
---   {(+); (-); (*); (/)} = import "shader/ops.mi"
---   clip v = v.proj * (v.view * (v.model * (x = v.pos.x; y = v.pos.y; z = v.pos.z; w = 1.0)))
---
--- A vector is a record of numbers x y (z (w)), or r g b (a); a matrix is
--- a record of its columns c0 c1 (c2 (c3)), each a vector. Vectors are
--- added, subtracted, multiplied and divided a component at a time, by
--- vectors of their size or by numbers; matrices are added and subtracted
--- by matrices, and multiplied by matrices, by vectors (m * v: v a column)
--- and by numbers. Numbers (and strings) go on to the primitives.
---
--- In shader code (the shader package) these are the GPU's own operators;
--- on the CPU they compute the same. Import them where shader code is
--- written: other uses of the operators there check, when what they are
--- given is not known when compiling, whether it is a record.
+module :? """
+  `+ - * /` of vectors and matrices, for shader code and the CPU.
 
+  A vector is a record of numbers `x y` (`z` (`w`)), or `r g b` (`a`); a
+  matrix is a record of its columns `c0 c1` (`c2` (`c3`)), each a vector.
+  Vectors are added, subtracted, multiplied and divided a component at a
+  time, by vectors of their size or by numbers. Matrices are added and
+  subtracted by matrices, and multiplied by matrices, by vectors (`m * v`,
+  `v` a column) and by numbers. Numbers (and strings) go on to the
+  primitives: these are extensions of the prelude's operators.
+
+      {(+); (-); (*); (/)} = import "shader/ops.mi"
+      clip v = v.proj * (v.view * (v.model * (x = v.pos.x; y = v.pos.y; z = v.pos.z; w = 1.0)))
+
+  In shader code (the shader package) these are the GPU's own operators;
+  on the CPU they compute the same. Import them where shader code is
+  written: other uses of the operators there check, when what they are
+  given is not known when compiling, whether it is a record.
+
+  Two vectors of different sizes, or a matrix and a vector of different
+  sizes, are an error.
+  """
+
+(+) :? "The sum of two matrices or two vectors, or of a vector and a number (the number added to each component)."
 (+) a b = (l = _kind a; r = _kind b) ->
   {l = "m"; r = "m"} = _each2 (\x y -> x + y) a b
   {l = "v"; r = "v"} = _each2 (\x y -> x + y) a b
   {l = "v"; r = "s"} = _each (\x -> x + b) a
   {l = "s"; r = "v"} = _each (\y -> a + y) b
+(-) :? "The difference of two matrices or two vectors, or of a vector and a number (a component at a time)."
 (-) a b = (l = _kind a; r = _kind b) ->
   {l = "m"; r = "m"} = _each2 (\x y -> x - y) a b
   {l = "v"; r = "v"} = _each2 (\x y -> x - y) a b
   {l = "v"; r = "s"} = _each (\x -> x - b) a
   {l = "s"; r = "v"} = _each (\y -> a - y) b
+(*) :? "The product of two matrices, of a matrix and a vector (a column), of a matrix or a vector and a number, or of two vectors a component at a time."
 (*) a b = (l = _kind a; r = _kind b) ->
   {l = "m"; r = "m"} = _each (\c -> _mv a c) b
   {l = "m"; r = "v"} = _mv a b
@@ -33,6 +42,7 @@
   {l = "v"; r = "v"} = _each2 (\x y -> x * y) a b
   {l = "v"; r = "s"} = _each (\x -> x * b) a
   {l = "s"; r = "v"} = _each (\y -> a * y) b
+(/) :? "The quotient of two vectors a component at a time, or of a vector and a number (each component divided by it, or it by each)."
 (/) a b = (l = _kind a; r = _kind b) ->
   {l = "v"; r = "v"} = _each2 (\x y -> x / y) a b
   {l = "v"; r = "s"} = _each (\x -> x / b) a

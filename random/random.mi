@@ -1,20 +1,23 @@
--- random: a pure, splittable pseudo-random number generator
---
--- A generator is a value: every function takes one and returns the result
--- together with the next generator, {val; rng}. The same seed always gives
--- the same sequence, in every backend. `split` derives two independent
--- generators, so separate parts of a program can draw numbers without
--- threading one generator through all of them.
---
--- The core is mulberry32 (32-bit state, period 2^32). It is fast and well
--- distributed but NOT cryptographically secure; use world.random.bytes for
--- secrets.
---
---   r = import "random/random.mi"
---   g = r.seed 42
---   a = r.int 1 6 g            -- a.val is a die roll, a.rng the next generator
---   b = r.int 1 6 a.rng
---   main world = world.io.println (r.shuffle [1, 2, 3, 4] (r.fromWorld world)).val
+module :? """
+  A pure, splittable pseudo-random number generator.
+
+  A generator is a value, a record `(state = ...)`. Each function that
+  draws takes one and gives a record `(val = ...; rng = ...)`: the value
+  drawn and the next generator, to draw the next value from. The same
+  seed always gives the same sequence, in every backend. `split` derives
+  two independent generators, so separate parts of a program can draw
+  numbers without threading one generator through all of them.
+
+      r = import "random/random.mi"
+      g = r.seed 42
+      a = r.int 1 6 g            -- a.val is a die roll, a.rng the next generator
+      b = r.int 1 6 a.rng
+      main world = world.io.println (r.shuffle [1, 2, 3, 4] (r.fromWorld world)).val
+
+  The core is mulberry32 (32-bit state, period 2^32). It is fast and well
+  distributed but **not** cryptographically secure: use
+  `world.random.bytes` for secrets.
+  """
 {drop; push; take} = import "std/list"
 
 _mask32 = 4294967295
@@ -22,10 +25,10 @@ _m32 x = bitAnd x _mask32
 _imul a b = _m32 (a * b)
 _shr x k = x / (2 ** k)
 
--- A generator from any integer seed
+seed :? "A generator from any integer seed `n` (only its low 32 bits count)."
 seed n = (state = _m32 n)
 
--- A generator seeded from the OS (needs the `random` capability)
+fromWorld :? "A generator seeded by the operating system, through `world.random.seed` (pass `world`, or a record with its `random`)."
 fromWorld world = seed (world.random.seed 0)
 
 -- mulberry32 output for a state
@@ -33,58 +36,65 @@ _mix a = _mix2 (_imul (bitXor a (_shr a 15)) (bitOr a 1))
 _mix2 t = _mix3 (bitXor t (_m32 (t + _imul (bitXor t (_shr t 7)) (bitOr t 61))))
 _mix3 t = bitXor t (_shr t 14)
 
--- The next 32-bit unsigned integer (0 .. 2^32 - 1)
+next :? "The next 32-bit unsigned integer, 0 .. 2^32 - 1, and the next generator: `(val = ...; rng = ...)`."
 next rng = _next1 (_m32 (rng.state + 1831565813))
 _next1 s = (val = _mix s; rng = (state = s))
 
--- An integer in lo .. hi (inclusive). Uses multiply-shift, so the bias is
--- at most (hi - lo + 1) / 2^32.
+int :? (
+  summary = "An integer in `lo` .. `hi`, both included, and the next generator: `(val = ...; rng = ...)`."
+  params = (lo = "The smallest value."; hi = "The largest value, at least `lo`."; rng = "A generator.")
+  returns = "The record of the integer and the next generator. It is made by multiply-shift, so the bias is at most (`hi` - `lo` + 1) / 2^32; the range should have fewer than 2^31 values, or the product overflows."
+)
 int lo hi rng = _int1 lo hi (next rng)
 _int1 lo hi r = (val = lo + _shr (r.val * (hi - lo + 1)) 32; rng = r.rng)
 
--- A Float in [0, 1)
+float :? "A `Float` in [0, 1) (0 included, 1 not), and the next generator."
 float rng = _float1 (next rng)
 _float1 r = (val = (r.val + 0.0) / 4294967296.0; rng = r.rng)
 
--- A Float in [lo, hi)
+floatIn :? "A `Float` in [`lo`, `hi`) (`lo` included, `hi` not), and the next generator."
 floatIn lo hi rng = _floatIn1 lo hi (float rng)
 _floatIn1 lo hi r = (val = lo + r.val * (hi - lo); rng = r.rng)
 
--- 1 or 0, each with probability 1/2
+bool :? "1 or 0, each with probability 1/2, and the next generator."
 bool rng = _bool1 (next rng)
 _bool1 r = (val = _shr r.val 31; rng = r.rng)
 
--- 1 with probability p (0.0 .. 1.0)
+chance :? "1 with probability `p` (0.0 .. 1.0), otherwise 0, and the next generator."
 chance p rng = _chance1 p (float rng)
 _chance1 p r = (val = if (r.val < p) 1 0; rng = r.rng)
 
--- Two independent generators derived from one
+split :? "Two independent generators derived from `rng`, as a record `(left = ...; right = ...)` (not `val` and `rng`)."
 split rng = _split1 (next rng) (next (seed (bitXor rng.state 2654435769)))
 _split1 a b = (left = seed (bitXor a.val 1013904223); right = seed (_imul b.val 2246822519 + 1))
 
--- n draws of a generator function g (rng -> {val; rng})
+replicate :? (
+  summary = "`n` draws of `g`, one after the other."
+  params = (n = "How many values to draw."; g = "A function of a generator giving `(val = ...; rng = ...)`, such as `float` or `int 1 6`."; rng = "A generator.")
+  returns = "`(val = ...; rng = ...)`: the list of the values drawn, in order, and the generator after the last."
+)
 replicate n g rng = fold (\acc _ -> _rep1 acc (g acc.rng)) (val = []; rng = rng) (range 0 n)
 _rep1 acc r = (val = push acc.val r.val; rng = r.rng)
 
--- n integers in lo .. hi
+ints :? "`n` integers in `lo` .. `hi` (both included), as a list, and the next generator."
 ints n lo hi rng = replicate n (int lo hi) rng
 
--- A random element of a non-empty list: (val = Just x; rng), or Nothing for []
+pick :? "A random element of the list `xs` and the next generator: `val` is `Just` the element, or `Nothing` when `xs` is empty."
 pick xs rng = _pick1 xs (int 0 (len xs - 1) rng)
 _pick1 xs r = (val = if (len xs == 0) Nothing (head (drop r.val xs)); rng = r.rng)
 
--- The list in random order (Fisher-Yates over a list of the remaining items)
+-- (Fisher-Yates over a list of the remaining items)
+shuffle :? "The list `xs` in random order, and the next generator."
 shuffle xs rng = _shuf (fold (\acc _ -> _shufStep acc (int 0 (len acc.rest - 1) acc.rng)) (val = []; rest = xs; rng = rng) xs)
 _shufStep acc r = _shufTake acc r.val r.rng
 _shufTake acc i g = (val = push acc.val (default 0 (head (drop i acc.rest))); rest = concat (take i acc.rest) (drop (i + 1) acc.rest); rng = g)
 _shuf st = (val = st.val; rng = st.rng)
 
--- k distinct elements of xs (all of them when k >= len xs)
+sample :? "`k` elements of `xs` at distinct positions, in random order (all of `xs` shuffled when `k` is at least its length), and the next generator."
 sample k xs rng = _sample1 k (shuffle xs rng)
 _sample1 k r = (val = take k r.val; rng = r.rng)
 
--- An index chosen with the given non-negative weights, e.g. weighted [1, 3]
--- gives 1 three times as often as 0
+weighted :? "An index of the list of non-negative weights `ws`, each chosen in proportion to its weight (`weighted [1, 3]` gives 1 three times as often as 0), and the next generator. The weights must not all be 0."
 weighted ws rng = _weighted1 ws (floatIn 0.0 (sum ws + 0.0) rng)
 _weighted1 ws r = (val = _wpick ws r.val; rng = r.rng)
 _wpick ws x = (fold (\acc w -> if (acc.done) acc (if (x < acc.total + w) (done = 1; total = acc.total; idx = acc.idx) (done = 0; total = acc.total + w; idx = acc.idx + 1))) (done = 0; total = 0.0; idx = 0) ws).idx
