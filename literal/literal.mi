@@ -1,8 +1,14 @@
--- literal: milang values as milang source, and back (show, read, module)
---
--- (This module has no module docstring: it has a name `module` of its own,
--- and milang takes `module :?` as that name's docstring. Its documentation
--- is in the docstrings of show, read and module.)
+module :? """
+  Milang values as milang source, and back: `show` writes the expression
+  that makes a value, `module` a file of it that a program can `import`,
+  and `read` reads the text back, making tagged records with the unions it
+  is given (as msgpack's `load` does).
+
+      lit = import "literal/literal.mi"
+      Shape = {Circle r; Rect w h; Dot}
+      lit.show [Circle 1.5, Dot]                        -- "[Circle (r = 1.5), Dot ()]"
+      lit.read Shape "[Circle (r = 1.5), Dot ()]"      -- Ok [Circle (r = 1.5), Dot]
+  """
 
 mp = import "../msgpack/msgpack.mi"
 
@@ -39,6 +45,9 @@ _showKind k v = k ->
   "Record" = _rec (tag v) v
   _ = error ("literal.show: a " + k + " cannot be written")
 
+-- (the module's docstring is the first :? above, the first one that
+-- documents no value; this one, the last before it, is module's own:
+-- milang 0.13 and older take the first as module's too)
 module :? """
   A file of the value: a module, `value = ...` with the value as `show`
   writes it. `read` reads it back, and a program can also import it:
