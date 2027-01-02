@@ -46,12 +46,18 @@ packed = import "../packed/packed.mi"
 _pre = import "prelude.mi"
 _l = import "std/list"
 
--- (the backends: each the same two primitives, parallel_for and
--- parallel_reduce, in cpu/prelude.hpp; a new one is another #if there and
--- its flags in _flags)
+-- (the backends: each a namespace of the same two primitives,
+-- parallel_for and parallel_reduce, in cpu/prelude.hpp (be_serial,
+-- be_openmp); a new one is another there, and its flags in _flags)
 _backends = ["serial", "openmp"]
 _flags backend = if (backend == "openmp") "-fopenmp" ""
-_define backend = if (backend == "openmp") "#define MG_OPENMP 1\n" ""
+_be backend = "be_" + backend + "::"
+-- (what every source starts with: -O3 and the prelude)
+_head = "#pragma GCC optimize(\"O3\")\n" + _pre.text + "\n"
+-- (a buffer field's edge: how it reads outside its elements)
+_edges = ["zero", "clamp", "wrap"]
+_edgeOf b = default "zero" (getField b "edge")
+_edgeNum b = if (_edgeOf b == "clamp") 1 (if (_edgeOf b == "wrap") 2 0)
 
 kernel name params f = kernelWith (backend = "serial") name params f
 kernelWith opts name params f = _made opts name params (sh.compileFor "cpp" "mgmain" params f) True
@@ -74,16 +80,19 @@ _made opts name params c isKernel =
   nstr = 1 + len bufs
   backend = opts.backend
   header = _header fname isKernel nstr own c.result
-  source = _source backend fname isKernel bufs own extra c
+  unit = _unit backend fname isKernel bufs own extra c
+  source = _head + unit
   options = if isKernel \
     (code = header; source = source; source_lang = "c++"; flags = _flags backend; annotate = _annBytes fname (nstr + 1)) \
     (code = header; source = source; source_lang = "c++"; flags = _flags backend)
-  made = (kind = if isKernel "kernel" "compiled"; name = name; fname = fname; result = c.result; uniforms = c.uniforms; \
-    buffers = bufs; params = extra; own = own; code = c.code; header = header; source = source; options = options)
+  made = (kind = if isKernel "kernel" "compiled"; name = name; fname = fname; backend = backend; result = c.result; uniforms = c.uniforms; \
+    buffers = bufs; params = extra; own = own; code = c.code; header = header; unit = unit; source = source; options = options)
+  badEdge = filter (\b -> not (_p2 (_edgeOf b) _edges)) bufs
   if (not (_p2 opts.backend _backends)) (error ("cpu: no backend " + opts.backend + " (" + join ", " _backends + ")")) \
+    (if (len badEdge > 0) (error ("cpu: buffer " + (_nth badEdge 0).name + "'s edge is " + _edgeOf (_nth badEdge 0) + " (" + join ", " _edges + ")")) \
     (if (isKernel && (len own == 0 || not (_p2 (tag (_nth own (len own - 1)).ty) ["TI"]))) (error "cpu: a kernel's last parameter is the index (sh.i32)") \
     (if (isKernel && not (_elemOk c.result)) (error ("cpu: a kernel computes numbers or vectors of floats, not a " + _tyName c.result)) \
-    (if (not isKernel && not (_scalar c.result)) (error "cpu: compile gives a number (a kernel launched computes vectors)") made)))
+    (if (not isKernel && not (_scalar c.result)) (error "cpu: compile gives a number (a kernel launched computes vectors)") made))))
 
 -- | Run kernel k, imported as m (import' name k.options), for the indices
 -- 0 .. n-1: its n results, a packed array (a reduction: the one value they
@@ -136,13 +145,14 @@ _ownParams own = join "" (map (\q -> ", " + _cArg q.ty + " p" + toString q.i) ow
 _annBytes fname idx ffi ns = values =>
   ffi.bytes fname idx |> ffi.free "free"
 
-_source backend fname isKernel bufs own extra c =
+_unit backend fname isKernel bufs own extra c =
   ns = "k_" + fname
   members = join "" (map (\b -> "  Buf<" + _tyName b.ty + "> mgb_" + sh.safe b.name + ";\n") bufs) + \
     join "" (map (\u -> "  " + _tyName u.ty + " mgu_" + u.id + ";\n") c.uniforms)
   strs = join ", " (map (\i -> "const char *s" + toString i) (range 0 (1 + len bufs)))
   setBufs = join "" (map (\i -> "  k.mgb_" + sh.safe (_nth bufs i).name + ".p = (const " + _tyName (_nth bufs i).ty + " *)s" + toString (i + 1) + \
-    "; std::memcpy(&k.mgb_" + sh.safe (_nth bufs i).name + ".n, s0 + off, 8); off += 8;\n") (range 0 (len bufs)))
+    "; std::memcpy(&k.mgb_" + sh.safe (_nth bufs i).name + ".n, s0 + off, 8); off += 8; k.mgb_" + sh.safe (_nth bufs i).name + \
+    ".edge = " + toString (_edgeNum (_nth bufs i)) + ";\n") (range 0 (len bufs)))
   setUnis = join "" (map (\u -> "  std::memcpy(&k.mgu_" + u.id + ", s0 + off, sizeof k.mgu_" + u.id + "); off += sizeof k.mgu_" + u.id + ";\n") c.uniforms)
   setExtra = join "" (map (\q -> "  " + _tyName q.ty + " a" + toString q.i + "; std::memcpy(&a" + toString q.i + ", s0 + off, sizeof a" + toString q.i + "); off += sizeof a" + toString q.i + ";\n") extra)
   kargs = join "" (map (\q -> "a" + toString q.i + ", ") extra)
@@ -152,13 +162,12 @@ _source backend fname isKernel bufs own extra c =
     ("extern \"C\" unsigned char *" + fname + "(long n, " + strs + ", size_t *outlen) {\n" + \
      "  using namespace mg; " + ns + "::K k; long off = 0;\n" + setBufs + setUnis + setExtra + \
      "  if (n < 0) n = 0;\n  " + r + " *out = (" + r + " *)std::malloc(n * sizeof(" + r + ") + 1);\n" + \
-     "  parallel_for(n, [&](long i) { out[i] = k.mgmain(" + kargs + "int(i)); });\n" + \
+     "  " + _be backend + "parallel_for(n, [&](long i) { out[i] = k.mgmain(" + kargs + "int(i)); });\n" + \
      "  *outlen = n * sizeof(" + r + "); return (unsigned char *)out;\n}\n") \
     ("extern \"C\" " + _cArg c.result + " " + fname + "(" + strs + _ownParams own + ") {\n" + \
      "  using namespace mg; " + ns + "::K k; long off = 0;\n" + setBufs + setUnis + \
      "  return " + _cArg c.result + "(k.mgmain(" + args + "));\n}\n")
-  _define backend + "#pragma GCC optimize(\"O3\")\n" + _pre.text + "\n" + \
-    "namespace mg { namespace " + ns + " {\nstruct K {\n" + members + _indent c.code + "};\n} }\n" + body
+  "namespace mg { namespace " + ns + " {\nstruct K {\n" + members + _indent c.code + "};\n} }\n" + body
 _ownArg q = "(" + _tyName q.ty + ")p" + toString q.i
 _indent code = join "" (map (\l -> "  " + l + "\n") (filter (\l -> l /= "") (split code "\n")))
 
@@ -175,7 +184,8 @@ _reduction opts k c identity =
     join "" (map (\u -> "  " + _tyName u.ty + " mgu_" + u.id + ";\n") k.uniforms)
   strs = join ", " (map (\i -> "const char *s" + toString i) (range 0 (1 + len k.buffers)))
   setBufs = join "" (map (\i -> "  k.mgb_" + sh.safe (_nth k.buffers i).name + ".p = (const " + _tyName (_nth k.buffers i).ty + " *)s" + toString (i + 1) + \
-    "; std::memcpy(&k.mgb_" + sh.safe (_nth k.buffers i).name + ".n, s0 + off, 8); off += 8;\n") (range 0 (len k.buffers)))
+    "; std::memcpy(&k.mgb_" + sh.safe (_nth k.buffers i).name + ".n, s0 + off, 8); off += 8; k.mgb_" + sh.safe (_nth k.buffers i).name + \
+    ".edge = " + toString (_edgeNum (_nth k.buffers i)) + ";\n") (range 0 (len k.buffers)))
   setU obj u = "  std::memcpy(&" + obj + ".mgu_" + u.id + ", s0 + off, sizeof " + obj + ".mgu_" + u.id + "); off += sizeof " + obj + ".mgu_" + u.id + ";\n"
   setUnis = join "" (map (setU "k") k.uniforms) + join "" (map (setU "c") c.uniforms)
   setId = "  " + r + " id; std::memcpy(&id, s0 + off, sizeof id); off += sizeof id;\n"
@@ -184,15 +194,32 @@ _reduction opts k c identity =
   body = "extern \"C\" unsigned char *" + k.fname + "(long n, " + strs + ", size_t *outlen) {\n" + \
     "  using namespace mg; " + ns + "::K k; " + ns + "::C c; long off = 0;\n" + setBufs + setUnis + setId + setExtra + \
     "  if (n < 0) n = 0;\n" + \
-    "  " + r + " res = parallel_reduce(n, id, [&](long i) { return k.mgmain(" + kargs + "int(i)); }, [&](" + r + " a, " + r + " b) { return c.mgmain(a, b); });\n" + \
+    "  " + r + " res = " + _be opts.backend + "parallel_reduce(n, id, [&](long i) { return k.mgmain(" + kargs + "int(i)); }, [&](" + r + " a, " + r + " b) { return c.mgmain(a, b); });\n" + \
     "  " + r + " *out = (" + r + " *)std::malloc(sizeof(" + r + ")); *out = res;\n" + \
     "  *outlen = sizeof(" + r + "); return (unsigned char *)out;\n}\n"
-  source = _define opts.backend + "#pragma GCC optimize(\"O3\")\n" + _pre.text + "\n" + \
-    "namespace mg { namespace " + ns + " {\nstruct K {\n" + members + _indent k.code + "};\n" + \
+  unit = "namespace mg { namespace " + ns + " {\nstruct K {\n" + members + _indent k.code + "};\n" + \
     "struct C {\n" + cmembers + _indent c.code + "};\n} }\n" + body
-  made = k <- (kind = "reduction"; uniforms = concat (concat k.uniforms c.uniforms) [idU]; source = source; \
+  source = _head + unit
+  made = k <- (kind = "reduction"; uniforms = concat (concat k.uniforms c.uniforms) [idU]; unit = unit; source = source; \
     options = k.options <- (source = source))
   if (_tyName c.result /= r) (error ("cpu: a reduction's combine gives a " + _tyName c.result + ", not the " + r + " its elements are")) made
+
+-- | Many kernels (kernels, reductions, compiled functions) as one import:
+-- import' name (cpu.bundle ks).options, then each launched (or called)
+-- with that one module. Their backends may differ. (launched, in the
+-- result, is what annotate holds: there, it is computed with the result,
+-- which can then be known at compile time.)
+bundle ks =
+  names = map (\k -> k.fname) ks
+  dups = filter (\n -> len (filter (\m -> m == n) names) > 1) names
+  launched = filter (\k -> k.kind /= "compiled") ks
+  flags = join " " (_l.nub (filter (\f -> f /= "") (map (\k -> _flags k.backend) ks)))
+  header = join "" (map (\k -> k.header) ks)
+  source = _head + join "" (map (\k -> k.unit) ks)
+  options = (code = header; source = source; source_lang = "c++"; flags = flags; annotate = _annAll launched)
+  if (len dups > 0) (error ("cpu: two kernels of a bundle are named " + _nth dups 0)) \
+    (kernels = ks; launched = launched; header = header; source = source; options = options)
+_annAll launched ffi ns = map (\k -> ffi.bytes k.fname (len k.buffers + 2) |> ffi.free "free") launched
 
 -- (the value a reduction's bytes hold: a number, or a vector)
 _valueOf t bytes = if (tag t == "TV") (_vecOf t.n (unpack "f32" bytes)) (default 0 (unpackAt (_fmt t) bytes 0))

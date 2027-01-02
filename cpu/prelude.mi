@@ -11,7 +11,7 @@ text = """
   #include <cstddef>
   #include <type_traits>
   #include <vector>
-  #if defined(MG_OPENMP)
+  #if defined(_OPENMP)
   #include <omp.h>
   #endif
 
@@ -201,19 +201,42 @@ text = """
   // (a buffer a kernel reads: its elements, n of them; outside them, an
   // element of zeros, as a GPU's robust reads give: milang code reads no
   // memory but its own)
+  // A buffer read at any index: outside 0 .. n-1 by its edge, zeros (0),
+  // the nearest element (1, clamp) or i mod n (2, wrap); an empty one reads
+  // zeros.
   template<class T> struct Buf {
-    const T* p; long n;
-    T operator[](long i) const { if (i >= 0 && i < n) { T v; std::memcpy(&v, p + i, sizeof(T)); return v; } return T{}; }
+    const T* p; long n; int edge = 0;
+    T operator[](long i) const {
+      if (i < 0 || i >= n) {
+        if (n <= 0 || edge == 0) return T{};
+        i = edge == 1 ? (i < 0 ? 0 : n - 1) : ((i % n) + n) % n;
+      }
+      T v; std::memcpy(&v, p + i, sizeof(T)); return v;
+    }
   };
 
   // ── Running a kernel over 0 .. n-1 ─────────────────────────────────
-  // The backend: parallel_for(n, f) calls f(i) for each i in 0 .. n-1, and
-  // parallel_reduce(n, id, f, c) combines f(0) .. f(n-1) with c, associative
-  // with identity id. Serial by default; MG_OPENMP: the range split over
-  // OpenMP's threads, each folding a share of it in order from id, the
-  // shares then combined in order (the same result for the same number of
-  // threads). Another backend is another #if here, of the same two.
-  #if defined(MG_OPENMP)
+  // The backends, each a namespace of two primitives: parallel_for(n, f)
+  // calls f(i) for each i in 0 .. n-1, and parallel_reduce(n, id, f, c)
+  // combines f(0) .. f(n-1) with c, associative with identity id. A kernel
+  // calls its backend's (be_serial::, be_openmp::), so kernels of different
+  // backends can be compiled together. be_openmp (compiled with -fopenmp):
+  // the range split over OpenMP's threads, each folding a share of it in
+  // order from id, the shares then combined in order (the same result for
+  // the same number of threads). Another backend is another namespace of
+  // the same two.
+  namespace be_serial {
+  template<class F> void parallel_for(long n, F f) {
+    for (long i = 0; i < n; i++) f(i);
+  }
+  template<class T, class F, class C> T parallel_reduce(long n, T id, F f, C c) {
+    T acc = id;
+    for (long i = 0; i < n; i++) acc = c(acc, f(i));
+    return acc;
+  }
+  }
+  #if defined(_OPENMP)
+  namespace be_openmp {
   template<class F> void parallel_for(long n, F f) {
     _Pragma("omp parallel for schedule(static)")
     for (long i = 0; i < n; i++) f(i);
@@ -233,14 +256,6 @@ text = """
     for (int t = 0; t < nt; t++) acc = c(acc, part[t]);
     return acc;
   }
-  #else
-  template<class F> void parallel_for(long n, F f) {
-    for (long i = 0; i < n; i++) f(i);
-  }
-  template<class T, class F, class C> T parallel_reduce(long n, T id, F f, C c) {
-    T acc = id;
-    for (long i = 0; i < n; i++) acc = c(acc, f(i));
-    return acc;
   }
   #endif
 
