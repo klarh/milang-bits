@@ -1,0 +1,134 @@
+-- Test cpu: each kernel's results against the same function run as milang
+cpu = import "../cpu.mi"
+sh = import "../../shader/shader.mi"
+p = import "../../packed/packed.mi"
+m = import "std/math"
+_l = import "std/list"
+{(+); (-); (*); (/)} = sh.ops
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+
+-- (floats as f32s compute them: within a relative 1e-5)
+near a b = m.abs (a - b) <= 1.0e-5 * (1.0 + m.abs b)
+closeTo label got expected world = \
+  if (len got == len expected && fold (\ok i -> ok && near (_at got i) (_at expected i)) True (range 0 (len got))) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+_at xs i = default 0.0 (_l.at xs i)
+
+-- (a buffer as milang reads it: element i, 0 outside)
+reader xs = \i -> default 0.0 (_l.at xs i)
+-- (a vector's numbers)
+comps v = [v.x, v.y, v.z]
+-- (what milang gives for i in 0 .. n-1, flattened as launch's are)
+expectNum f n = map (\i -> float (f i)) (range 0 n)
+expectVec f n = _l.flatMap (\i -> map float (comps (f i))) (range 0 n)
+
+xs = [0.5, 1.25, 0.0 - 2.0, 3.75, 0.1, 0.0 - 0.6]
+ys = [2.0, 0.0 - 1.5, 0.25, 4.0, 0.0 - 0.3, 1.0]
+bufsP = sh.buffers [sh.field "x" sh.f32, sh.field "y" sh.f32]
+given = (x = p.f32s xs; y = p.f32s ys)
+mil = (x = reader xs; y = reader ys)
+
+-- arithmetic, math, branches
+arith b i =
+  a = b.x i
+  c = b.y i
+  if (a > c) (a * c - m.sqrt (m.abs c) + m.sin a) (a / (c + 3.0) + m.exp (c * 0.5) - m.atan2 a c)
+kArith = cpu.kernel "arith" [bufsP, sh.i32] arith
+mArith = import' "arith" kArith.options
+
+-- vectors: dot, cross, normalize, mix, clamp, smoothstep
+vecs b i =
+  u = (x = b.x i; y = b.y i; z = 1.0)
+  v = (x = b.y i; y = 0.5; z = b.x i)
+  w = sh.normalize (sh.cross u v + (x = 0.0; y = 0.0; z = 0.01))
+  sh.mix w (sh.clamp (0.0 - 1.0) 1.0 u) (sh.smoothstep 0.0 1.0 (sh.dot u v * 0.1))
+kVecs = cpu.kernel "vecs" [bufsP, sh.i32] vecs
+mVecs = import' "vecs" kVecs.options
+
+-- matrices: m * v, transpose, determinant
+rot a = (c0 = (x = m.cos a; y = m.sin a; z = 0.0); c1 = (x = 0.0 - m.sin a; y = m.cos a; z = 0.0); c2 = (x = 0.0; y = 0.0; z = 2.0))
+mats b i =
+  r = rot (b.x i)
+  v = (x = b.y i; y = 1.0; z = 0.5)
+  sh.transpose r * v * sh.determinant r
+kMats = cpu.kernel "mats" [bufsP, sh.i32] mats
+mMats = import' "mats" kMats.options
+
+-- structs, matches, a loop (tail recursion), integers
+area s = s.kind ->
+  0 = 3.0 * s.r * s.r
+  _ = s.r * s.r
+collatz x k = if (x <= 1) k (collatz (if (x % 2 == 0) (x / 2) (3 * x + 1)) (k + 1))
+mixed b i =
+  s = (kind = i % 2; r = if (i % 2 == 0) (b.x i) (b.y i))
+  float (collatz (i + 7) 0) + area s + float (bitXor (i * 5) 3)
+kMixed = cpu.kernel "mixed" [bufsP, sh.i32] mixed
+mMixed = import' "mixed" kMixed.options
+
+-- a parameter given at launch, OpenMP, and reads past the buffers' end
+scaled b k i = (b.x i + b.y i) * k
+kScaled = cpu.kernelWith (backend = "openmp") "scaled" [bufsP, sh.f32, sh.i32] scaled
+mScaled = import' "scaled" kScaled.options
+
+-- u32s: wrapping as milang's UInt' 32 does
+hash b i =
+  h = UInt' 32 (i * 2654435761)
+  bitXor h (UInt' 32 (h / 65536))
+kHash = cpu.kernel "hash" [sh.buffers [], sh.i32] hash
+mHash = import' "hash" kHash.options
+
+-- the general form: a sum over a buffer
+dotAll b n =
+  go j acc = if (j >= n) acc (go (j + 1) (acc + b.x j * b.y j))
+  go 0 0.0
+kDot = cpu.compile "dotAll" [bufsP, sh.i32] dotAll
+mDot = import' "dotAll" kDot.options
+
+-- reductions: a float sum (serial, openmp), an int max, a vector sum, a
+-- launch parameter, and an empty range (the identity)
+sq b i = b.x i * b.y i
+kSum = cpu.reduce "sum" [bufsP, sh.i32] sq (\a c -> a + c) 0.0
+mSum = import' "sum" kSum.options
+kSumP = cpu.reduceWith (backend = "openmp") "sump" [bufsP, sh.i32] sq (\a c -> a + c) 0.0
+mSumP = import' "sump" kSumP.options
+spread b i = (i * 37) % 11
+kMax = cpu.reduce "imax" [sh.buffers [], sh.i32] spread (\a c -> if (a > c) a c) 0
+mMax = import' "imax" kMax.options
+vsum b i = (x = b.x i; y = b.y i; z = 1.0)
+kVsum = cpu.reduceWith (backend = "openmp") "vsum" [bufsP, sh.i32] vsum (\a c -> a + c) (x = 0.0; y = 0.0; z = 0.0)
+mVsum = import' "vsum" kVsum.options
+kScaledSum = cpu.reduce "ssum" [bufsP, sh.f32, sh.i32] scaled (\a c -> a + c) 0.0
+mScaledSum = import' "ssum" kScaledSum.options
+-- (a long one, over OpenMP's threads: an integer sum, exact)
+big b i = i % 7
+kBig = cpu.reduceWith (backend = "openmp") "big" [sh.buffers [], sh.i32] big (\a c -> a + c) 0
+mBig = import' "big" kBig.options
+
+main world =
+  n = len xs + len world.argv - 1
+  closeTo "arith" (p.toList (cpu.launch kArith mArith n given)) (expectNum (arith mil) n) world
+  closeTo "vectors" (p.toList (cpu.launch kVecs mVecs n given)) (expectVec (vecs mil) n) world
+  closeTo "matrices" (p.toList (cpu.launch kMats mMats n given)) (expectVec (mats mil) n) world
+  closeTo "structs, matches, loops" (p.toList (cpu.launch kMixed mMixed n given)) (expectNum (mixed mil) n) world
+  closeTo "launch parameter, openmp, past the end" (p.toList (cpu.launch kScaled mScaled (n + 2) (x = given.x; y = given.y; k = 2.5))) \
+    (expectNum (scaled mil 2.5) (n + 2)) world
+  check "u32 wrapping" (p.toList (cpu.launch kHash mHash 4 ())) (map (\i -> hash () i) (range 0 4)) world
+  closeTo "compile: a sum" [cpu.call kDot mDot given n] [dotAll mil n] world
+  check "the result's format" (cpu.launch kArith mArith 1 given).fmt "f32" world
+  check "empty launch" (p.toList (cpu.launch kArith mArith 0 given)) [] world
+  msum = fold (\a i -> a + sq mil i) 0.0 (range 0 n)
+  closeTo "reduce: a sum" [cpu.launch kSum mSum n given] [msum] world
+  closeTo "reduce: a sum, openmp" [cpu.launch kSumP mSumP n given] [msum] world
+  check "reduce: an int max" (cpu.launch kMax mMax 40 ()) (fold (\a i -> if (a > spread () i) a (spread () i)) 0 (range 0 40)) world
+  vs = cpu.launch kVsum mVsum n given
+  closeTo "reduce: a vector sum" (comps vs) (comps (fold (\a i -> (x = a.x + (vsum mil i).x; y = a.y + (vsum mil i).y; z = a.z + 1.0)) (x = 0.0; y = 0.0; z = 0.0) (range 0 n))) world
+  closeTo "reduce: a launch parameter" [cpu.launch kScaledSum mScaledSum n (x = given.x; y = given.y; k = 2.5)] \
+    [fold (\a i -> a + scaled mil 2.5 i) 0.0 (range 0 n)] world
+  check "reduce: empty gives the identity" (cpu.launch kSum mSum 0 given) 0.0 world
+  check "reduce: a long int sum, openmp" (cpu.launch kBig mBig 1000003 ()) (fold (\a i -> a + i % 7) 0 (range 0 1000003)) world
