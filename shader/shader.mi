@@ -213,14 +213,18 @@ shl x k = x * (2 ** k)
 -- code (of an i32, a division, as on the CPU: toward zero)
 shr x k = x / (2 ** k)
 
--- | A type's name in "glsl" or "wgsl"
+-- (GLSL, or C++ written as GLSL is: see cpu.mi, whose prelude gives C++
+-- GLSL's types and functions)
+_gl lang = lang == "glsl" || lang == "cpp"
+
+-- | A type's name in "glsl", "wgsl" or "cpp"
 typeName lang t = t ->
-  TF = if (lang == "glsl") "float" "f32"
-  TI = if (lang == "glsl") "int" "i32"
-  TU = if (lang == "glsl") "uint" "u32"
+  TF = if (_gl lang) "float" "f32"
+  TI = if (_gl lang) "int" "i32"
+  TU = if (_gl lang) "uint" "u32"
   TB = "bool"
-  TV = if (lang == "glsl") (_glslPre (_elemOf t) + "vec" + toString t.n) ("vec" + toString t.n + _elemOf t)
-  TM = if (lang == "glsl") ("mat" + toString t.n) ("mat" + toString t.n + "x" + toString t.n + "f")
+  TV = if (_gl lang) (_glslPre (_elemOf t) + "vec" + toString t.n) ("vec" + toString t.n + _elemOf t)
+  TM = if (_gl lang) ("mat" + toString t.n) ("mat" + toString t.n + "x" + toString t.n + "f")
   TS = t.name
   TBufs = error "shader: buffers are read, b.name i: they are not a value"
   TLI = typeName lang TI
@@ -303,7 +307,7 @@ _safeByte b = if ((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b 
 
 _member n = "m" + safe n
 -- (a uniform, by its id: its name made safe, after the prefix asked for)
-_uniform lang id = if (lang == "glsl") ("mgu_" + id) ("mgu.u_" + id)
+_uniform lang id = if (_gl lang) ("mgu_" + id) ("mgu.u_" + id)
 
 -- (a struct for a record's fields: named by its tag and fields)
 _structOf tg fields = TS ("S" + (if (tg == "") "" (safe tg + "T")) + join "" (map (\f -> safe f.name + "Y" + _tyCode f.ty) fields)) tg fields
@@ -352,12 +356,25 @@ compile name params f = _compileR "" name params (reflect f)
 -- | compile, with options: prefix, put before each uniform's id (for
 -- functions in one program: a vertex stage's and a fragment stage's)
 compileWith opts name params f = _compileR opts.prefix name params (reflect f)
-_compileR up name params r =
+_compileR up name params r = _finish name params (_bodyOfR up name params r)
+_bodyOfR up name params r =
   n = len params
   code = _hoisted r.code
   ps = _lamParams code n
   if (len ps < n) (error ("shader: " + name + " takes " + toString n + " parameters")) \
-    (_finish name params (_bodyOf up r params ps (_lamBody code n)))
+    (_bodyOf up r params ps (_lamBody code n))
+-- | compile, for one language (lang: "glsl", "wgsl", or "cpp", C++ written
+-- as GLSL is, for the CPU: see cpu/cpu.mi): (code; result; uniforms;
+-- names, the function's parameters' names)
+compileFor lang name params f =
+  r = reflect f
+  _finishFor lang name params (_bodyOfR "" name params r) (_lamParams (_hoisted r.code) (len params))
+_finishFor lang name params ce names =
+  t = _default ce.ty
+  g = _gen ce lang t
+  pdecls = _l.flatMap _needs params
+  (code = _fnText lang name params t (_typed t (g <- (decls = concat pdecls g.decls))); \
+   result = t; uniforms = _uniqueBy (\u -> u.id) g.unis; names = names)
 _bodyOf up r params ps body =
   c0 = (env = []; defs = r.defs; outer = r.env; p = "t"; loops = []; loop = Nothing; up = up)
   args = map (\i -> (name = default "" (_l.at ps i); ent = _paramEnt (default TF (_l.at params i)) i (default "" (_l.at ps i)))) (range 0 (len ps))
@@ -388,14 +405,21 @@ _fnText lang name params t o =
   sdecls = join "\n" (filter (\x -> x /= "") (map (\d -> _structText lang d) decls))
   ps = filter (\q -> _isOwn q.ty) (map (\i -> (i = i; ty = default TF (_l.at params i))) (range 0 (len params)))
   body = join "" (map (\s -> "  " + s + "\n") o.stmts)
-  head = if (lang == "glsl") \
+  head = if (_gl lang) \
     (typeName lang t + " " + name + "(" + join ", " (map (\q -> typeName lang q.ty + " p" + toString q.i) ps) + ") {\n") \
     ("fn " + name + "(" + join ", " (map (\q -> "p" + toString q.i + ": " + typeName lang q.ty) ps) + ") -> " + typeName lang t + " {\n")
   sdecls + (if (sdecls == "") "" "\n") + head + body + "  return " + o.code + ";\n}\n"
 _structText lang s = if (tag s /= "TS") (s.text lang) (_structTextOf lang s)
-_structTextOf lang s = if (lang == "glsl") \
+_structTextOf lang s = if (lang == "cpp") (_structCpp s) (if (_gl lang) \
   ("struct " + s.name + " { " + join " " (map (\f -> typeName lang (_default f.ty) + " " + _member f.name + ";") s.fields) + " };") \
-  ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + (if (_isHalf f) (_halfTy f.ty) (typeName lang (_default f.ty))) + ",") s.fields) + " }")
+  ("struct " + s.name + " { " + join " " (map (\f -> _member f.name + ": " + (if (_isHalf f) (_halfTy f.ty) (typeName lang (_default f.ty))) + ",") s.fields) + " }"))
+
+-- (a struct in C++: made as GLSL makes one, S(a, b))
+_structCpp s =
+  fs = map (\i -> (i = i; f = _nth s.fields i)) (range 0 (len s.fields))
+  "struct " + s.name + " { " + join " " (map (\x -> typeName "glsl" (_default x.f.ty) + " " + _member x.f.name + ";") fs) + \
+    " " + s.name + "() = default; " + s.name + "(" + join ", " (map (\x -> typeName "glsl" (_default x.f.ty) + " a" + toString x.i) fs) + ") : " + \
+    join ", " (map (\x -> _member x.f.name + "(a" + toString x.i + ")") fs) + " {} };"
 
 -- | The declarations type t needs in lang (its structs, those of their
 -- fields first): for a program using values of it from elsewhere
@@ -470,7 +494,10 @@ _spineFn ast = if (tag ast == "App") (_spineFn ast.fn) ast
 _spineArgs ast acc = if (tag ast == "App") (_spineArgs ast.fn (Cons ast.arg acc)) acc
 
 -- (a literal: its text at the type it meets)
-_lit t v = _ce t (\lang tt -> _pure (_litText tt v))
+_lit t v = _ce t (\lang tt -> _pure (_litTextL lang tt v))
+-- (in C++, a float literal is an f32's, 1.5f: 1.5 is a double)
+_litTextL lang tt v = if (lang == "cpp" && (_same tt TF || _same tt TLF)) (_floatSuffix (_litText tt v)) (_litText tt v)
+_floatSuffix s = if (byteAt s 0 == Just 40) ("(" + slice s 1 (len s - 1) + "f)") (s + "f")
 _litText tt v = tt ->
   TF = _floatText v
   TLF = _floatText v
@@ -544,7 +571,7 @@ _declared ce t v r = r ->
   RVal = RVal (_ce r.ce.ty (\lang tt -> _then (_letOut lang v t (_gen ce lang t)) (_gen r.ce lang tt)))
   _ = error "shader: a function made after computing values (shader code calls functions where they are made)"
 _letOut lang v t o = _typed t (o <- (stmts = concat o.stmts [_letStmt lang v t o.code]; code = ""))
-_letStmt lang v t code = if (lang == "glsl") (typeName lang t + " " + v + " = " + code + ";") ("let " + v + ": " + typeName lang t + " = " + code + ";")
+_letStmt lang v t code = if (_gl lang) (typeName lang t + " " + v + " = " + code + ";") ("let " + v + ": " + typeName lang t + " = " + code + ";")
 
 _with c bs body i = bs ->
   [] = _compile (_sub c "e") body
@@ -629,7 +656,7 @@ _crEnt cr t i = cr ->
 -- (the call, its function declared before it: the structs it needs, the
 -- helpers its body calls, then itself)
 _emitted lang fname vals tys rt fo argOuts =
-  head = if (lang == "glsl") \
+  head = if (_gl lang) \
     (typeName lang rt + " " + fname + "(" + join ", " (map (\i -> typeName lang (_nth tys i) + " mga" + toString i) vals) + ") {\n") \
     ("fn " + fname + "(" + join ", " (map (\i -> "mga" + toString i + ": " + typeName lang (_nth tys i)) vals) + ") -> " + typeName lang rt + " {\n")
   txt = head + join "" (map (\s -> "  " + s + "\n") fo.stmts) + "  return " + fo.code + ";\n}\n"
@@ -665,7 +692,7 @@ _shiftOf c op a k ra = if (_isInt a.ty && (_isInt k.ty || _same k.ty TLI)) (_shi
 _shiftCE op a k = if (op == "*") (_shiftText "<<" a k) \
   (if (_same a.ty TU) (_shiftText ">>" a k) (_ce a.ty (\lang tt -> _binOf "/" (_gen a lang a.ty) (_gen (_shiftText "<<" (_lit a.ty 1) k) lang a.ty))))
 _shiftText sym a k = _ce a.ty (\lang tt -> _binOf sym (_gen a lang a.ty) (_amount lang k))
-_amount lang k = if (lang == "glsl") (_gen k lang (_default k.ty)) \
+_amount lang k = if (_gl lang) (_gen k lang (_default k.ty)) \
   (if (_same k.ty TI) (_fxo (_gen k lang TI) (\a -> "u32(" + a + ")")) (_gen k lang TU))
 _isCmp op = _p.any (\o -> o == op) ["==", "/=", "<", ">", "<=", ">="]
 _isOpName n = _isCmp n || _p.any (\o -> o == n) ["+", "-", "*", "/", "%", "**"]
@@ -715,7 +742,7 @@ _powCE a b = _ce TF (\lang tt -> _callOf "pow" [_genF lang a TF, _genF lang b TF
 _genF lang ce t = if ((_same ce.ty TI || _same ce.ty TU) && _same t TF) (_convF lang (_gen ce lang ce.ty)) \
   (if (_vecN ce.ty > 0 && _vecN t == _vecN ce.ty && not (_same ce.ty t)) (_vecConv lang t (_gen ce lang ce.ty)) (_gen ce lang t))
 _vecConv lang t o = o <- (code = typeName lang t + "(" + o.code + ")")
-_convF lang o = o <- (code = (if (lang == "glsl") "float(" "f32(") + o.code + ")")
+_convF lang o = o <- (code = (if (_gl lang) "float(" "f32(") + o.code + ")")
 _callOf name outs = _then (_alls outs) (_pure (name + "(" + join ", " (map (\o -> o.code) outs) + ")"))
 
 -- ── Records ─────────────────────────────────────────────────────
@@ -863,10 +890,10 @@ _tanhText l n a =
   _pick l n ("((" + e + " - 1.0) / (" + e + " + 1.0))") ("(" + a + " * (1.0 - " + a + " * " + a + " * 0.33333333))") (_lt l n ("abs(" + a + ")") (_k l n "0.01"))
 -- (text of: a constant c as a number, or a vector of n of it; a < b, a ==
 -- b, of each; f, or t where c is (select: each component by c's))
-_k l n c = if (n == 0) c ((if (l == "glsl") "vec" "vec") + toString n + (if (l == "glsl") "" "f") + "(" + c + ")")
-_lt l n a b = if (n > 0 && l == "glsl") ("lessThan(" + a + ", " + b + ")") ("(" + a + " < " + b + ")")
-_eq l n a b = if (n > 0 && l == "glsl") ("equal(" + a + ", " + b + ")") ("(" + a + " == " + b + ")")
-_pick l n f t c = if (l == "glsl") (if (n == 0) ("(" + c + " ? " + t + " : " + f + ")") ("mix(" + f + ", " + t + ", " + c + ")")) ("select(" + f + ", " + t + ", " + c + ")")
+_k l n c = if (n == 0) c ((if (_gl l) "vec" "vec") + toString n + (if (_gl l) "" "f") + "(" + c + ")")
+_lt l n a b = if (n > 0 && _gl l) ("lessThan(" + a + ", " + b + ")") ("(" + a + " < " + b + ")")
+_eq l n a b = if (n > 0 && _gl l) ("equal(" + a + ", " + b + ")") ("(" + a + " == " + b + ")")
+_pick l n f t c = if (_gl l) (if (n == 0) ("(" + c + " ? " + t + " : " + f + ")") ("mix(" + f + ", " + t + ", " + c + ")")) ("select(" + f + ", " + t + ", " + c + ")")
 _fx name x = _fxWith x (\a -> name + "(" + a + ")")
 _fxWith x f = _ce (_floatTy x.ty) (\lang tt -> _fxo (_genF lang x (_floatTy x.ty)) f)
 _fxo o f = o <- (code = f o.code)
@@ -882,7 +909,7 @@ _f2 lang v name x y = _then (_letOut lang (v + "x") TF x) (_then (_letOut lang (
 -- negative base to an integer power that of |x|, negated for an odd one;
 -- as the CPU's)
 _f2text lang name x y = name ->
-  "atan2" = _pick lang 0 ((if (lang == "glsl") "atan(" "atan2(") + x + ", " + y + ")") "0.0" ("(" + x + " == 0.0 && " + y + " == 0.0)")
+  "atan2" = _pick lang 0 ((if (_gl lang) "atan(" "atan2(") + x + ", " + y + ")") "0.0" ("(" + x + " == 0.0 && " + y + " == 0.0)")
   "hypot" = "length(" + typeName lang (TV 2 "f") + "(" + x + ", " + y + "))"
   "fmod2" = "(" + x + " - " + y + " * trunc(" + x + " / " + y + "))"
   _ = _pick lang 0 (_pick lang 0 (_pick lang 0 ("pow(" + x + ", " + y + ")") ("(pow(abs(" + x + "), " + y + ") * " + _pick lang 0 "1.0" "-1.0" ("(abs(" + y + " - 2.0 * trunc(0.5 * " + y + ")) == 1.0)") + ")") ("(" + x + " < 0.0 && " + y + " == trunc(" + y + "))")) \
@@ -959,17 +986,17 @@ _gpu c name args = if (name == "table") (_tableCE c args) \
 -- puts the module together: the GPU's, or a subgroup of one's; in GLSL a
 -- subgroup of one's, written out)
 _sgNullary name = name ->
-  "subgroupElect" = _ce TB (\lang tt -> _pure (if (lang == "glsl") "true" "mg_sgElect_bool()"))
-  "subgroupLane" = _ce TI (\lang tt -> _pure (if (lang == "glsl") "0" "mg_sgLane_i32()"))
-  _ = _ce TI (\lang tt -> _pure (if (lang == "glsl") "1" "mg_sgSize_i32()"))
+  "subgroupElect" = _ce TB (\lang tt -> _pure (if (_gl lang) "true" "mg_sgElect_bool()"))
+  "subgroupLane" = _ce TI (\lang tt -> _pure (if (_gl lang) "0" "mg_sgLane_i32()"))
+  _ = _ce TI (\lang tt -> _pure (if (_gl lang) "1" "mg_sgSize_i32()"))
 _sgOp name x = _sgOpOf name x (_default x.ty)
 _sgOpOf name x t = if (not (_isScalar t || _vecN t > 0) || _same t TB) (error ("shader: " + name + " of a number or a vector, not a " + _show t)) \
-  (_ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") (if (name == "subgroupExclusiveAdd") (typeName lang t + "(0)") (_nth cs 0)) \
+  (_ce t (\lang tt -> _textOf (\cs -> if (_gl lang) (if (name == "subgroupExclusiveAdd") (typeName lang t + "(0)") (_nth cs 0)) \
     ("mg_sg" + slice name 8 (len name) + "_" + typeName lang t + "(" + _nth cs 0 + ")")) [_gen x lang t]))
-_sgBool name x = _ce TB (\lang tt -> _textOf (\cs -> if (lang == "glsl") (_nth cs 0) ("mg_sg" + slice name 8 (len name) + "_bool(" + _nth cs 0 + ")")) [_gen (_truthyCE x) lang TB])
+_sgBool name x = _ce TB (\lang tt -> _textOf (\cs -> if (_gl lang) (_nth cs 0) ("mg_sg" + slice name 8 (len name) + "_bool(" + _nth cs 0 + ")")) [_gen (_truthyCE x) lang TB])
 _sgShuffle x lane = _sgShuffleOf x (_default x.ty) lane
 _sgShuffleOf x t lane = if (not (_isScalar t || _vecN t > 0) || _same t TB) (error ("shader: subgroupShuffle of a number or a vector, not a " + _show t)) \
-  (_ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") (_nth cs 0) ("mg_sgShuffle_" + typeName lang t + "(" + _nth cs 0 + ", " + _nth cs 1 + ")")) [_gen x lang t, _gen lane lang TI]))
+  (_ce t (\lang tt -> _textOf (\cs -> if (_gl lang) (_nth cs 0) ("mg_sgShuffle_" + typeName lang t + "(" + _nth cs 0 + ", " + _nth cs 1 + ")")) [_gen x lang t, _gen lane lang TI]))
 -- (textures: by a name known when compiling; each a declaration naming it,
 -- its own declared by whoever puts the program together (WGSL: a binding,
 -- GLSL: a uniform sampler2D, mgtex_<name>, and WGSL's sampler
@@ -987,14 +1014,14 @@ _texCE c name n args =
   samp = "mgsamp_" + safe n
   decl = (name = id; text = \l -> ""; texture = n)
   name ->
-    "texSize" = _ce (vec 2) (\lang tt -> _out [] (if (lang == "glsl") ("vec2(textureSize(" + id + ", 0))") ("vec2f(textureDimensions(" + id + "))")) [decl] [])
-    "sample" = _texAt (_arg c args 1) "f" decl (\lang u -> if (lang == "glsl") ("textureLod(" + id + ", " + u + ", 0.0)") ("textureSampleLevel(" + id + ", " + samp + ", " + u + ", 0.0)"))
+    "texSize" = _ce (vec 2) (\lang tt -> _out [] (if (_gl lang) ("vec2(textureSize(" + id + ", 0))") ("vec2f(textureDimensions(" + id + "))")) [decl] [])
+    "sample" = _texAt (_arg c args 1) "f" decl (\lang u -> if (_gl lang) ("textureLod(" + id + ", " + u + ", 0.0)") ("textureSampleLevel(" + id + ", " + samp + ", " + u + ", 0.0)"))
     "sampleLevel" = _texMany (vec 4) decl [(x = _arg c args 1; t = vec 2), (x = _arg c args 2; t = TF)] \
-      (\lang cs -> if (lang == "glsl") ("textureLod(" + id + ", " + join ", " cs + ")") ("textureSampleLevel(" + id + ", " + samp + ", " + join ", " cs + ")"))
+      (\lang cs -> if (_gl lang) ("textureLod(" + id + ", " + join ", " cs + ")") ("textureSampleLevel(" + id + ", " + samp + ", " + join ", " cs + ")"))
     "sampleGrad" = _texMany (vec 4) decl [(x = _arg c args 1; t = vec 2), (x = _arg c args 2; t = vec 2), (x = _arg c args 3; t = vec 2)] \
-      (\lang cs -> if (lang == "glsl") ("textureGrad(" + id + ", " + join ", " cs + ")") ("textureSampleGrad(" + id + ", " + samp + ", " + join ", " cs + ")"))
+      (\lang cs -> if (_gl lang) ("textureGrad(" + id + ", " + join ", " cs + ")") ("textureSampleGrad(" + id + ", " + samp + ", " + join ", " cs + ")"))
     "shadow" = _texMany TF decl [(x = _arg c args 1; t = vec 3)] (\lang cs -> "mg_shadow_" + safe n + "(" + join ", " cs + ")")
-    _ = _texAt (_arg c args 1) "i" decl (\lang u -> if (lang == "glsl") ("texelFetch(" + id + ", " + u + ", 0)") ("textureLoad(" + id + ", " + u + ", 0)"))
+    _ = _texAt (_arg c args 1) "i" decl (\lang u -> if (_gl lang) ("texelFetch(" + id + ", " + u + ", 0)") ("textureLoad(" + id + ", " + u + ", 0)"))
 -- (at, converted to a vector of 2 of e: of its own size, checked)
 _texAt at e decl text = _texAtTy at (_vecE (_vecN (_default at.ty)) e) decl text
 _texAtTy at t decl text = if (_vecN (_default at.ty) /= 2) (error ("shader: a texture is read at a vector of 2, not a " + _show at.ty)) \
@@ -1020,16 +1047,16 @@ _gpuCall p name xs = name ->
   "toUvec" = _toVec "u" (_nth xs 0)
   "toVecf" = _toVec "f" (_nth xs 0)
   "sign" = if (_same (_default (_nth xs 0).ty) TU) (error "shader: sign of a u32") (_cw xs 0 (\lang -> _fn "sign"))
-  "saturate" = _cw xs 1 (\lang -> if (lang == "glsl") (\cs -> "clamp(" + _nth cs 0 + ", 0.0, 1.0)") (_fn "saturate"))
+  "saturate" = _cw xs 1 (\lang -> if (_gl lang) (\cs -> "clamp(" + _nth cs 0 + ", 0.0, 1.0)") (_fn "saturate"))
   "fract" = _cw xs 1 (\lang -> _fn "fract")
-  "dpdx" = _cw xs 1 (\lang -> _fn (if (lang == "glsl") "dFdx" "dpdx"))
-  "dpdy" = _cw xs 1 (\lang -> _fn (if (lang == "glsl") "dFdy" "dpdy"))
+  "dpdx" = _cw xs 1 (\lang -> _fn (if (_gl lang) "dFdx" "dpdx"))
+  "dpdy" = _cw xs 1 (\lang -> _fn (if (_gl lang) "dFdy" "dpdy"))
   "fwidth" = _cw xs 1 (\lang -> _fn "fwidth")
   "step" = _cw xs 1 (\lang -> _fn "step")
   "smoothstep" = _cw xs 1 (\lang -> _fn "smoothstep")
   "mix" = _cw xs 1 (\lang -> _fn "mix")
-  "fma" = _cw xs 1 (\lang -> if (lang == "glsl") (\cs -> "((" + _nth cs 0 + " * " + _nth cs 1 + ") + " + _nth cs 2 + ")") (_fn "fma"))
-  "inverseSqrt" = _cw xs 1 (\lang -> _fn (if (lang == "glsl") "inversesqrt" "inverseSqrt"))
+  "fma" = _cw xs 1 (\lang -> if (_gl lang) (\cs -> "((" + _nth cs 0 + " * " + _nth cs 1 + ") + " + _nth cs 2 + ")") (_fn "fma"))
+  "inverseSqrt" = _cw xs 1 (\lang -> _fn (if (_gl lang) "inversesqrt" "inverseSqrt"))
   "select" = _selectCE (_truthyCE (_nth xs 0)) (_nth xs 1) (_nth xs 2)
   "dot" = _vfn "dot" xs TF
   "cross" = if (_vw xs /= 3) (error "shader: cross of two vec3s") (_vfn "cross" xs (TV 3 "f"))
@@ -1038,7 +1065,7 @@ _gpuCall p name xs = name ->
   "normalize" = _vfn "normalize" xs (TV (_vw xs) "f")
   "reflected" = _vfn "reflect" xs (TV (_vw xs) "f")
   "refract" = _refractCE xs
-  "faceForward" = _vfnL (\lang -> if (lang == "glsl") "faceforward" "faceForward") xs (TV (_vw xs) "f")
+  "faceForward" = _vfnL (\lang -> if (_gl lang) "faceforward" "faceForward") xs (TV (_vw xs) "f")
   "transpose" = _matFn "transpose" (_nth xs 0) (_nth xs 0).ty
   "determinant" = _matFn "determinant" (_nth xs 0) TF
   "countOneBits" = _bitsFn p name (_nth xs 0)
@@ -1109,8 +1136,9 @@ _tableAt name t items i = _ce t (\lang tt -> _then (_gen i lang (_default i.ty))
 _tableText lang name t items =
   n = toString (len items)
   vals = join ", " (map (\x -> (_genF lang x t).code) items)
-  if (lang == "glsl") ("const " + typeName lang t + " " + name + "[" + n + "] = " + typeName lang t + "[" + n + "](" + vals + ");") \
-    ("var<private> " + name + ": array<" + typeName lang t + ", " + n + "> = array<" + typeName lang t + ", " + n + ">(" + vals + ");")
+  if (lang == "cpp") ("static constexpr " + typeName lang t + " " + name + "[" + n + "] = {" + vals + "};") \
+  (if (_gl lang) ("const " + typeName lang t + " " + name + "[" + n + "] = " + typeName lang t + "[" + n + "](" + vals + ");") \
+    ("var<private> " + name + ": array<" + typeName lang t + ", " + n + "> = array<" + typeName lang t + ", " + n + ">(" + vals + ");"))
 
 -- (a call's text, of its arguments' code)
 _fn name = \cs -> name + "(" + join ", " cs + ")"
@@ -1131,7 +1159,7 @@ _splat lang t o = o <- (code = typeName lang t + "(" + o.code + ")")
 
 -- (select: without a branch, of numbers or vectors; of bools too)
 _selectCE c a b = _selectOf c a b (if (_same a.ty TB && _same b.ty TB) TB (_cwTy [a, b] 0))
-_selectOf c a b t = _ce t (\lang tt -> _textOf (\cs -> if (lang == "glsl") ("(" + _nth cs 0 + " ? " + _nth cs 1 + " : " + _nth cs 2 + ")") \
+_selectOf c a b t = _ce t (\lang tt -> _textOf (\cs -> if (_gl lang) ("(" + _nth cs 0 + " ? " + _nth cs 1 + " : " + _nth cs 2 + ")") \
   ("select(" + _nth cs 2 + ", " + _nth cs 1 + ", " + _nth cs 0 + ")")) [_gen c lang TB, _selArg lang t a, _selArg lang t b])
 _selArg lang t x = if (_same t TB) (_gen x lang TB) (_cwArg lang t x)
 
@@ -1280,7 +1308,7 @@ _both2 a b = b ->
 _altsOut lang p value tt alts = _altsWith lang value tt alts ("r" + p) \
   (if (_p.any (\a -> tag a.guard == "Just") alts) (_flagged lang ("d" + p) ("r" + p) value tt alts) (_chain lang ("r" + p) value tt alts))
 _altsWith lang value tt alts rv arms = if value (_then (_typed tt (_stmts [_varDecl lang rv tt])) (arms <- (code = rv))) arms
-_varDecl lang v t = if (lang == "glsl") (typeName lang t + " " + v + ";") ("var " + v + ": " + typeName lang t + ";")
+_varDecl lang v t = if (_gl lang) (typeName lang t + " " + v + ";") ("var " + v + ": " + typeName lang t + ";")
 _chain lang rv value tt alts = alts ->
   [] = _pure ""
   [a, ...rest] = if (len a.tests == 0) (_arm lang rv value tt a) (_ifElse (join " && " a.tests) (_arm lang rv value tt a) (_chain lang rv value tt rest))
@@ -1289,7 +1317,7 @@ _armOf rv value o = if value (o <- (stmts = concat o.stmts [rv + " = " + o.code 
 _ifElse cond a b = _out (concat (Cons ("if (" + cond + ") {") (map _ind a.stmts)) (concat (Cons "} else {" (map _ind b.stmts)) ["}"])) "" (concat a.decls b.decls) (concat a.unis b.unis)
 _ifOnly cond o = o <- (stmts = concat (Cons ("if (" + cond + ") {") (map _ind o.stmts)) ["}"])
 -- (with guards: a flag, d, says an alternative was taken)
-_flagged lang d rv value tt alts = _then (_stmts [if (lang == "glsl") ("bool " + d + " = false;") ("var " + d + ": bool = false;")]) \
+_flagged lang d rv value tt alts = _then (_stmts [if (_gl lang) ("bool " + d + " = false;") ("var " + d + ": bool = false;")]) \
   (_alls (map (\a -> _flagArm lang d (_flagSet d (_arm lang rv value tt a)) a) alts))
 _flagSet d o = o <- (stmts = Cons (d + " = true;") o.stmts)
 _flagArm lang d arm a = _flagArmOf lang (join " && " (Cons ("!" + d) a.tests)) arm a.guard
@@ -1319,8 +1347,8 @@ _loopWith c name env body vars = _loopBody vars ("R" + c.p) \
                 loop = Just {name = name; vars = vars}; p = c.p + "L"; rv = "R" + c.p)) body)
 _loopBody vars rv tb = _ce tb.ty (\lang tt -> _loopOut lang vars rv tt (_gen tb lang tt))
 _loopOut lang vars rv tt body = _then (_alls (map (\x -> _varInit lang x.v x.ty (_genF lang x.init x.ty)) vars)) \
-  (_typed tt (_out (concat [_varDecl lang rv tt, if (lang == "glsl") "for (;;) {" "loop {"] (concat (map _ind body.stmts) ["}"])) rv body.decls body.unis))
-_varInit lang v t o = _typed t (o <- (stmts = concat o.stmts [if (lang == "glsl") (typeName lang t + " " + v + " = " + o.code + ";") ("var " + v + ": " + typeName lang t + " = " + o.code + ";")]; code = ""))
+  (_typed tt (_out (concat [_varDecl lang rv tt, if (_gl lang) "for (;;) {" "loop {"] (concat (map _ind body.stmts) ["}"])) rv body.decls body.unis))
+_varInit lang v t o = _typed t (o <- (stmts = concat o.stmts [if (_gl lang) (typeName lang t + " " + v + " = " + o.code + ";") ("var " + v + ": " + typeName lang t + " = " + o.code + ";")]; code = ""))
 
 -- (a loop's body: its steps)
 _tail c ast = tag ast ->
