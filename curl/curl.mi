@@ -1,25 +1,31 @@
--- curl: HTTP(S) and other URL transfers with libcurl (links libcurl)
---
--- Each call makes one blocking request and returns Ok response or
--- Err msg. Err means the transfer failed (no connection, DNS failure,
--- timeout, ...); an HTTP error status such as 404 is still Ok, so check
--- response.status. A response is {status; headers; body; url}: headers is a
--- list of {name; value}, body the raw bytes, url the final URL after
--- redirects.
---
---   http = import "curl/curl.mi"
---   show r = r ->
---     Ok = toString r.value.status + " " + r.value.body
---     Err = "failed: " + r.msg
---   main world =
---     world.io.println (show (http.get "https://example.com/"))
---     world.io.println (show (http.post "https://httpbin.org/post" "application/json" "{\"a\": 1}"))
---     -- anything else: start from http.request and change fields
---     world.io.println (show (http.send (http.request "https://example.com/" <- (method = "HEAD"; timeout = 5))))
---
--- Note that C calls are outside milang's capability model: code that can
--- import this module can reach the network and read local files (file://
--- URLs). See --no-ffi / --no-remote-ffi.
+module :? """
+  HTTP(S) and other URL transfers with libcurl (links `libcurl`).
+
+  Each call makes one blocking request and gives `Ok response` or
+  `Err msg`. `Err` means the transfer failed (no connection, DNS failure,
+  timeout, ...); an HTTP error status such as 404 is still `Ok`, so check
+  the response's `status` (or use `bodyOf`).
+
+  A response is a record `{status; headers; body; url}`: `status` the
+  HTTP status code, `headers` a list of `{name; value}` records (those of
+  the last response, after redirects), `body` the raw bytes, and `url`
+  the final URL after redirects.
+
+      http = import "curl/curl.mi"
+      show r = r ->
+        Ok = toString r.value.status + " " + r.value.body
+        Err = "failed: " + r.msg
+      main world =
+        world.io.println (show (http.get "https://example.com/"))
+        world.io.println (show (http.post "https://httpbin.org/post" "application/json" "[1, 2]"))
+        -- anything else: start from http.request and change fields
+        world.io.println (show (http.send (http.request "https://example.com/" <- (method = "HEAD"; timeout = 5))))
+
+  The C calls are outside milang's capability model: code that can import
+  this module can reach the network and read local files (`file://` URLs),
+  with no `world`. The compiler's `--no-ffi` refuses every C FFI import,
+  and `--no-remote-ffi` those in modules imported by URL.
+  """
 {push} = import "std/list"
 
 _ann ffi ns = values =>
@@ -28,11 +34,18 @@ _c = import' "curl_ffi.h" (src = "curl_ffi.c"; flags = "-lcurl"; annotate = _ann
 
 _s m = default "" m
 
--- A request with the defaults: GET, no body or extra headers, a 30 second
--- timeout, following redirects. Change fields with <-, then send it.
--- headers are "Name: value" strings.
+request :? """
+  A request for `url` with the defaults, to change with `<-` and then
+  `send`: a record of `method` (`"GET"`), `url`, `body` (`""`),
+  `headers` (a list of `"Name: value"` strings; none), `timeout` (in
+  seconds, fractions allowed; 30, and 0 for none) and `follow` (1:
+  follow redirects; 0 not to).
+
+      http.send (http.request url <- (method = "HEAD"; timeout = 5))
+  """
 request url = (method = "GET"; url = url; body = ""; headers = []; timeout = 30; follow = 1)
 
+send :? "Make a request (a record as `request` makes): `Ok` the response, or `Err msg` when the transfer fails."
 send req = _response (gc_manage (_c.miu_request req.method req.url req.body (len req.body) (join "\n" req.headers) (floor (req.timeout * 1000)) req.follow) _c.miu_free)
 _response h = if (_c.miu_ok h) (Ok (_resp h)) (Err (_s (_c.miu_error h)))
 _resp h = (status = _c.miu_status h; headers = _parseHeaders (_s (_c.miu_headers h)); body = _body h; url = _s (_c.miu_effective_url h))
@@ -47,34 +60,46 @@ _headerAt acc line colon = \
 
 {startsWith} = import "std/string"
 
+get :? "A GET request for `url`, with the defaults of `request`: `Ok` the response, or `Err msg`."
 get url = send (request url)
+post :? (
+  summary = "A POST request with a body, with the defaults of `request` otherwise."
+  params = (url = "The URL."; contentType = "The body's `Content-Type`."; body = "The body (any bytes).")
+  returns = "`Ok` the response, or `Err msg`."
+)
 post url contentType body = send (request url <- (method = "POST"; body = body; headers = ["Content-Type: " + contentType]))
+put :? (
+  summary = "A PUT request with a body, with the defaults of `request` otherwise."
+  params = (url = "The URL."; contentType = "The body's `Content-Type`."; body = "The body (any bytes).")
+  returns = "`Ok` the response, or `Err msg`."
+)
 put url contentType body = send (request url <- (method = "PUT"; body = body; headers = ["Content-Type: " + contentType]))
+delete :? "A DELETE request for `url`, with the defaults of `request`: `Ok` the response, or `Err msg`."
 delete url = send (request url <- (method = "DELETE"))
 
--- The value of a response header (name matched without regard to case)
+header :? "`Just` the value of a response's header (its name in any case), or `Nothing`. With several of that name, the first."
 header name resp = _header (toLower name) resp.headers
 _header lname hs = fold (\acc h -> if (acc == Nothing && toLower h.name == lname) (Just h.value) acc) Nothing hs
 
--- 1 for a 2xx status
+isSuccess :? "Whether a response's status is a success (2xx)."
 isSuccess resp = resp.status >= 200 && resp.status < 300
 
--- The body of a successful (2xx) response: Ok body, or Err with the status
--- or transfer error
+bodyOf :? "The body of a successful (2xx) response, from what `send` gives: `Ok body`, or `Err` with the transfer's error or `\"HTTP \"` and the status (e.g. `\"HTTP 404\"`)."
 bodyOf r = r ->
   Ok = if (isSuccess r.value) (Ok r.value.body) (Err ("HTTP " + toString r.value.status))
   Err = r
 
--- Percent-encoding for URL parts, and decoding
+escape :? "`s` percent-encoded for a part of a URL: every byte but `A-Z a-z 0-9 - . _ ~` becomes `%XX`."
 escape s = _s (_c.miu_escape s (len s))
+unescape :? "`s` with its `%XX` escapes decoded (it ends at a decoded 0 byte)."
 unescape s = _s (_c.miu_unescape s (len s))
 
--- A query string from {key; val} pairs: "a=1&b=x%20y"
+query :? "A query string from a list of `{key; val}` records, each part encoded with `escape`: e.g. `\"a=1&b=x%20y\"`."
 query pairs = join "&" (map (\p -> escape p.key + "=" + escape p.val) pairs)
 
--- The file:// URL of a local path (Nothing when it does not exist)
+fileUrl :? "`Just` the `file://` URL of a local path (made absolute, with links resolved), or `Nothing` when it does not exist."
 fileUrl path = _fileUrl (_s (_c.miu_file_url path))
 _fileUrl u = if (u == "") Nothing (Just u)
 
--- The libcurl version string
+version :? "The version string of the libcurl linked, e.g. `\"libcurl/8.5.0 ...\"`."
 version = _s (_c.miu_version 0)

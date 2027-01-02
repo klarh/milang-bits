@@ -1,20 +1,39 @@
--- json: parse and write JSON (RFC 8259), including nested values
---
--- A JSON value is one of
---   JNull | JBool b | JNum n | JStr s | JArr items | JObj entries
--- where entries is a list of {key; val} records in document order.
---
---   j = import "json/json.mi"
---   doc = j.parse "{\"name\": \"milang\", \"tags\": [\"fp\", \"small\"]}"
---   doc -> Ok = j.stringify (default j.JNull (j.get "tags" doc.value))
---   -- "[\"fp\",\"small\"]"
---   j.encode (name = "x"; sizes = [1, 2])   -- "{\"name\":\"x\",\"sizes\":[1,2]}"
---
--- parse returns Ok value or Err msg (with the byte offset).
+module :? """
+  JSON (RFC 8259): parse text into values, write values as text, build
+  values from ordinary milang values, and read and edit them.
+
+  A JSON value is a `Json`: `JNull`, `JBool b`, `JNum n`, `JStr s`,
+  `JArr items` or `JObj entries`, where `entries` is a list of records
+  `(key = …; val = …)` in document order.
+
+  ```milang
+  j = import "json/json.mi"
+  doc = j.parse "{\"name\": \"milang\", \"tags\": [\"fp\", \"small\"]}"
+  doc -> Ok = j.stringify (default j.JNull (j.get "tags" doc.value))
+  -- "[\"fp\",\"small\"]"
+  j.encode (name = "x"; sizes = [1, 2])   -- "{\"name\":\"x\",\"sizes\":[1,2]}"
+  ```
+
+  `parse` gives `Ok value`, or `Err msg` with the byte offset of the
+  problem. Read a value with `get`, `at`, `path` or `pointer` and the
+  `asStr`, `asNum`, `asBool` and `asList` conversions; change an object
+  with `set`.
+  """
 {drop; push} = import "std/list"
 
 {fromCodepoint} = import "std/string"
 
+Json :? """
+  A JSON value:
+
+  - `JNull`: `null`;
+  - `JBool b`: `true` (`b` is 1) or `false` (`b` is 0);
+  - `JNum n`: a number, an `Int` or a `Float`;
+  - `JStr s`: a string, as UTF-8 text;
+  - `JArr items`: an array, a list of `Json` values;
+  - `JObj entries`: an object, a list of records `(key = …; val = …)` of a
+  string key and a `Json` value, in document order.
+  """
 Json = {JNull; JBool b; JNum n; JStr s; JArr items; JObj entries}
 
 -- ── Parsing ──────────────────────────────────────────────────────
@@ -26,7 +45,18 @@ _byte s i = default (0 - 1) (byteAt s i)
 _isWs b = b == 32 || b == 9 || b == 10 || b == 13
 _ws s i = if (_isWs (_byte s i)) (_ws s (i + 1)) i
 
--- Parse a JSON document: Ok value, or Err "message at offset N"
+parse :? (
+  summary = "The JSON document in the text `s`, parsed."
+  params = (s = "JSON text: one value, with whitespace around it allowed.")
+  returns = """
+    `Ok value` with the `Json` value, or `Err msg` with a message that ends
+    with the byte offset of the problem (`{"a" 1}` gives "expected ':' at
+    offset 5"); anything but whitespace after the value is an error too. A
+    number with a fraction or an exponent is a `Float`, otherwise an `Int`.
+    Escapes are decoded, a UTF-16 surrogate pair (`\ud83d\ude00`) into one
+    character.
+    """
+)
 parse s = _finish s (_value s (_ws s 0))
 _finish s r = \
   if (r.ok == 0) (Err (r.err + " at offset " + toString r.pos)) \
@@ -137,7 +167,7 @@ _escByte b = \
   (if (b == 10) "\\n" (if (b == 13) "\\r" (if (b == 9) "\\t" \
   (if (b < 32) ("\\u00" + _hexDigit (b / 16) + _hexDigit (b % 16)) "")))))
 
--- A JSON string literal (quotes added; non-ASCII is written as UTF-8)
+quote :? "The JSON string literal of `str`: in double quotes, with `\"`, backslash, newline, carriage return and tab escaped, other control characters as `\\u00XX`, and everything else (non-ASCII too) as it is."
 quote str = "\"" + _quoteRun str 0 0 "" + "\""
 _plain b = b >= 32 && b /= 34 && b /= 92
 _quoteRun str start i acc = \
@@ -147,7 +177,7 @@ _quoteRun str start i acc = \
 
 _num n = if (n /= n || n * 2 == n && n /= 0) "null" (toString n)
 
--- Compact JSON text for a Json value
+stringify :? "The JSON text of the `Json` value `v`, compact (no spaces or newlines). Objects keep their entries' order; a number that is not finite (NaN, an infinity) is written `null`."
 stringify v = v ->
   JNull = "null"
   JBool = if (v.b) "true" "false"
@@ -156,7 +186,11 @@ stringify v = v ->
   JArr = "[" + join "," (map stringify v.items) + "]"
   JObj = "{" + join "," (map (\e -> quote e.key + ":" + stringify e.val) v.entries) + "}"
 
--- Indented JSON text (indent spaces per level)
+pretty :? (
+  summary = "The JSON text of the `Json` value `v`, indented: each array item and object entry on a line of its own, and `\"key\": value` with a space after the colon."
+  params = (indent = "The spaces for each level of nesting (at most 32)."; v = "A `Json` value.")
+  returns = "The text, without a newline at the end; an empty array or object is `[]` or `{}`."
+)
 pretty indent v = _pretty indent "" v
 _pretty ind pad v = v ->
   JArr = if (len v.items == 0) "[]" \
@@ -168,9 +202,14 @@ _spaces n = slice "                                " 0 n
 
 -- ── Building and reading values ──────────────────────────────────
 
--- Json for an ordinary milang value: records become objects, lists arrays,
--- Strs strings, numbers numbers, Nothing null and Just x the JSON for x.
--- Json values are kept as they are. Functions become null.
+fromValue :? """
+  The `Json` for an ordinary milang value: a record becomes an object of
+  its fields, a list an array, a string a string, a number a number,
+  `Nothing` null and `Just x` the JSON for `x`. A `Json` value is kept as
+  it is, and a function becomes null. A value of another union becomes an
+  object of its fields, without its constructor's name; so `True` and
+  `False`, which have no fields, become `{}`: use `JBool` for booleans.
+  """
 fromValue v = _fromKind v (typeOf v)
 _fromKind v k = \
   if (k == "Str") (JStr v) \
@@ -184,22 +223,25 @@ _fromRecord v t = \
   (JObj (map (\n -> (key = n; val = fromValue (default 0 (getField v n)))) (fieldNames v))))))
 _isJson t = t == "JNull" || t == "JBool" || t == "JNum" || t == "JStr" || t == "JArr" || t == "JObj"
 
--- JSON text for an ordinary milang value (see fromValue)
+encode :? "The compact JSON text of an ordinary milang value, converted as `fromValue` does: `encode (name = \"x\"; sizes = [1, 2])` is `{\"name\":\"x\",\"sizes\":[1,2]}`."
 encode v = stringify (fromValue v)
 
--- The value of a key in an object: Just value, or Nothing
+get :? "`Just` the value of `key` in the object `v` (its first entry with that key), or `Nothing` when `v` has no such key or is not an object."
 get key v = v ->
   JObj = _lookup key v.entries
   _ = Nothing
 _lookup key entries = fold (\acc e -> if (acc == Nothing && e.key == key) (Just e.val) acc) Nothing entries
 
--- The element at an index of an array: Just value, or Nothing
+at :? "`Just` the item at index `i` (from 0) of the array `v`, or `Nothing` when `i` is out of range or `v` is not an array."
 at i v = v ->
   JArr = if (i >= 0 && i < len v.items) (head (drop i v.items)) Nothing
   _ = Nothing
 
--- Follow a path of steps: a key in an object, an index (as a Str) in an
--- array: path ["tags", "0"] doc
+path :? (
+  summary = "The value reached from `v` by following `steps` in turn: `path [\"tags\", \"0\"] doc` is the first tag."
+  params = (steps = "A list of strings: in an object, a key; in an array, an index written as a number."; v = "The `Json` value to start from.")
+  returns = "`Just` the value, or `Nothing` when a step does not lead anywhere."
+)
 path steps v = fold (\acc st -> _step acc st) (Just v) steps
 _step acc st = acc ->
   Nothing = Nothing
@@ -208,32 +250,35 @@ _stepInto st v = v ->
   JArr = at (default (0 - 1) (toInt st)) v
   _ = get st v
 
--- A JSON Pointer (RFC 6901): pointer "/tags/0" doc. "" is the whole document.
+pointer :? "The value a JSON Pointer (RFC 6901) names in `v`, as `path` finds it: `pointer \"/tags/0\" doc` is the first tag, `\"\"` the whole document, and `~1` and `~0` in a step stand for `/` and `~`. `Nothing` when there is no such value."
 pointer p v = if (p == "") (Just v) (path (map _unescapePtr (default [] (tail (split p "/")))) v)
 _unescapePtr s = replace (replace s "~1" "/") "~0" "~"
 
--- The keys of an object, in order ([] for other values)
+keys :? "The keys of the object `v`, in order; `[]` when `v` is not an object."
 keys v = v ->
   JObj = map (\e -> e.key) v.entries
   _ = []
 
--- Plain values out of Json: a Str / number / list / Bool-as-Int, or d
+asStr :? "The string of `v` when it is a `JStr`, otherwise `d`."
 asStr d v = v ->
   JStr = v.s
   _ = d
+asNum :? "The number of `v` when it is a `JNum`, otherwise `d`."
 asNum d v = v ->
   JNum = v.n
   _ = d
+asBool :? "1 or 0 when `v` is a `JBool` (`true` or `false`), otherwise `d`."
 asBool d v = v ->
   JBool = v.b
   _ = d
+asList :? "The items of `v` when it is a `JArr`, otherwise `[]`."
 asList v = v ->
   JArr = v.items
   _ = []
 
--- Build an object from {key; val} entries whose vals are Json
+object :? "The object of a list of entries: records `(key = …; val = …)` of a string key and a `Json` value, in order."
 object entries = JObj entries
--- Add or replace a key of an object
+set :? "The object `v` with `key` set to the `Json` value `val`: each entry with that key replaced where it is, or a new entry added at the end; `v` unchanged when it is not an object."
 set key val v = v ->
   JObj = JObj (_setEntry key val v.entries)
   _ = v

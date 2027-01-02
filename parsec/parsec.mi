@@ -1,120 +1,205 @@
--- parsec: parser combinator library for milang
---
--- A parser is a function: input -> pos -> result
--- Results: (ok = 1; val = matched; pos = newPos)
---       or (ok = 0; err = message; pos = pos)
+module :? """
+  Parser combinators: small parsers of characters and strings, and the
+  functions that combine them into parsers of sequences, alternatives,
+  repetitions and operator chains.
+
+  A parser is a function of the input text and a byte position in it,
+  `p input pos`, giving a result record:
+
+  - on success, `(ok = 1; val = …; err = ""; pos = …)`: the value parsed and
+  the position after it;
+  - on failure, `(ok = 0; val = ""; err = …; pos = …)`: a message and the
+  position it failed at.
+
+  Use `run` to parse from the start, and read `ok`, `val` and `err`.
+
+      pc = import "parsec/parsec.mi"
+      number = pc.pmap (\ds -> join "" ds) (pc.many1 pc.digit)
+      list = pc.between (pc.char "[") (pc.char "]") (pc.sepBy (pc.char ",") number)
+      (pc.run list "[1,22,333]").val     -- ["1", "22", "333"]
+
+  A character is one byte. `alt`, `choice` and the repetitions backtrack
+  without being asked: after a failure they go on from where the failed
+  parser started, however much of the input it read. The repetitions (`many`, `many1`,
+  `sepBy`, `sepBy1`, `chainl1`) try at most one more item for each byte of
+  the input, so repeating a parser that succeeds without consuming input
+  ends.
+
+  Many names here (`charMatch`, `seqFirst`, `manyStep` and the like) are
+  the steps other parsers are made of, public but rarely called directly.
+  """
 {push} = import "std/list"
 
--- Result constructors
+okR :? "A successful result: the value `val`, parsed up to `pos`."
 okR val pos = (ok = 1; val = val; err = ""; pos = pos)
+errR :? "A failed result: the message `msg`, failing at `pos`."
 errR msg pos = (ok = 0; val = ""; err = msg; pos = pos)
 
--- Run a parser on input from position 0
+run :? "The result of the parser `p` on `input` from its start (position 0). It need not reach the end: add `eof` for that."
 run p input = p input 0
 
--- Match a specific character
+charMatch :? "A step of `char`: `c` when the byte at `pos` is `c`, otherwise a failure `expected 'c'`."
 charMatch c input pos = if (slice input pos (pos + 1) == c) (okR c (pos + 1)) (errR ("expected '" + c + "'") pos)
+char :? "A parser of the one-character string `c`, giving `c`."
 char c input pos = if (pos < len input) (charMatch c input pos) (errR "unexpected end of input" pos)
 
--- Match any single character
+anyChar :? "A parser of any one character, giving it; it fails only at the end of the input."
 anyChar input pos = if (pos < len input) (okR (slice input pos (pos + 1)) (pos + 1)) (errR "unexpected end of input" pos)
 
--- Match any char from a set
+oneOfMatch :? "A step of `oneOf`: the byte at `pos` when it is one of `chars`, otherwise a failure."
 oneOfMatch chars input pos = if (indexOf chars (slice input pos (pos + 1)) >= 0) (okR (slice input pos (pos + 1)) (pos + 1)) (errR ("expected one of '" + chars + "'") pos)
+oneOf :? "A parser of one character that is one of the characters of the string `chars`, giving it."
 oneOf chars input pos = if (pos < len input) (oneOfMatch chars input pos) (errR "unexpected end of input" pos)
 
--- Match any char NOT in a set
+noneOfMatch :? "A step of `noneOf`: the byte at `pos` when it is not one of `chars`, otherwise a failure."
 noneOfMatch chars input pos = if (indexOf chars (slice input pos (pos + 1)) < 0) (okR (slice input pos (pos + 1)) (pos + 1)) (errR ("unexpected char") pos)
+noneOf :? "A parser of one character that is none of the characters of the string `chars`, giving it."
 noneOf chars input pos = if (pos < len input) (noneOfMatch chars input pos) (errR "unexpected end of input" pos)
 
--- Match exact string
+stringMatch :? "A step of `string`: `s` when the input at `pos` starts with it, otherwise a failure."
 stringMatch s input pos = if (slice input pos (pos + len s) == s) (okR s (pos + len s)) (errR ("expected '" + s + "'") pos)
+string :? "A parser of the exact text `s`, giving `s`."
 string s input pos = if (pos + len s <= len input) (stringMatch s input pos) (errR ("expected '" + s + "'") pos)
 
--- Transform parser result value
+pmap :? "A parser like `p` whose value is `f` of `p`'s value."
 pmap f p input pos = pmapApply f (p input pos)
+pmapApply :? "A step of `pmap`: the result `r` with `f` applied to its value, or `r` itself when it failed."
 pmapApply f r = if (r.ok == 1) (okR (f r.val) r.pos) (r)
 
--- Sequence two parsers, return pair [a, b]
+seq2 :? "A parser of `pa` then `pb`, giving both values as a list `[a, b]` (so they are of one type); it fails where either fails."
 seq2 pa pb input pos = seqFirst (pa input pos) pb input
+seqFirst :? "A step of `seq2`: `pb` after the result `ra` of `pa`, or `ra` when it failed."
 seqFirst ra pb input = if (ra.ok == 1) (seqSecond ra (pb input ra.pos)) (ra)
+seqSecond :? "A step of `seq2`: the pair of the values of `ra` and `rb`, or `rb` when it failed."
 seqSecond ra rb = if (rb.ok == 1) (okR [ra.val, rb.val] rb.pos) (rb)
 
--- Keep left result
+keepLeft :? "A parser of `pa` then `pb`, giving the value of `pa`."
 keepLeft pa pb input pos = keepL (pa input pos) pb input
+keepL :? "A step of `keepLeft`: `pb` after the result `ra` of `pa`, or `ra` when it failed."
 keepL ra pb input = if (ra.ok == 1) (keepL2 ra (pb input ra.pos)) (ra)
+keepL2 :? "A step of `keepLeft`: the value of `ra` at the position after `rb`, or `rb` when it failed."
 keepL2 ra rb = if (rb.ok == 1) (okR ra.val rb.pos) (rb)
 
--- Keep right result
+keepRight :? "A parser of `pa` then `pb`, giving the value of `pb`."
 keepRight pa pb input pos = keepR (pa input pos) pb input
+keepR :? "A step of `keepRight`: `pb` after the result `ra` of `pa`, or `ra` when it failed."
 keepR ra pb input = if (ra.ok == 1) (pb input ra.pos) (ra)
 
--- Alternative: try first parser, on fail try second
+alt :? "A parser of `pa`, or of `pb` from the same position when `pa` fails (with `pb`'s error when both fail)."
 alt pa pb input pos = altTry (pa input pos) pb input pos
+altTry :? "A step of `alt`: the result `ra` of `pa` when it succeeded, otherwise `pb` at `pos`."
 altTry ra pb input pos = if (ra.ok == 1) (ra) (pb input pos)
 
--- Choice: try parsers in order
+choiceStep :? "A step of `choice`: `acc` when it succeeded, otherwise the parser `p` at `pos`."
 choiceStep acc p input pos = if (acc.ok == 1) (acc) (p input pos)
+choice :? "A parser of the first of the list of parsers `ps` that succeeds, each tried from the same position; when all fail, the last one's error (`no alternatives` for an empty list)."
 choice ps input pos = fold (\acc p -> choiceStep acc p input pos) (errR "no alternatives" pos) ps
 
--- Zero or more (fold-based)
+manyStep :? "A step of `many` and `many1`: one more item of `p` in the state `acc` (`done`, `items`, `pos`), or `acc` when it is done."
 manyStep p input acc = if (acc.done == 1) (acc) (manyTry (p input acc.pos) acc)
+manyTry :? "A step of `many`: the state `acc` with the value of `r` added, or marked done when `r` failed."
 manyTry r acc = if (r.ok == 1) (done = 0; items = push acc.items r.val; pos = r.pos) (done = 1; items = acc.items; pos = acc.pos)
+many :? "A parser of `p` as many times as it succeeds, zero or more, giving the list of its values; it never fails."
 many p input pos = manyFinish (fold (\acc idx -> manyStep p input acc) (done = 0; items = []; pos = pos) (range 0 (len input)))
+manyFinish :? "A step of `many`: the result of the state `acc`, its items at its position."
 manyFinish acc = okR acc.items acc.pos
 
--- One or more (fold-based)
+many1 :? "A parser of `p` one or more times, giving the list of its values; it fails as `p` does when `p` fails the first time."
 many1 p input pos = many1Check (p input pos) p input
+many1Check :? "A step of `many1`: the rest of the items after the first result `r`, or `r` when it failed."
 many1Check r p input = if (r.ok == 1) (many1Rest r p input) (r)
+many1Rest :? "A step of `many1`: as many more items of `p` as succeed, after the first result `r`."
 many1Rest r p input = many1Finish (fold (\acc idx -> manyStep p input acc) (done = 0; items = [r.val]; pos = r.pos) (range 0 (len input)))
+many1Finish :? "A step of `many1`: the result of the state `acc`, its items at its position."
 many1Finish acc = okR acc.items acc.pos
 
--- Between: opening, content, closing — keep content
+between :? (
+  summary = "A parser of `open`, then `content`, then `close`, giving the value of `content`."
+  params = (open = "The parser of what comes before, such as `char \"(\"`."; close = "The parser of what comes after."; content = "The parser of what is kept.")
+)
 between open close content input pos = between1 (open input pos) close content input
+between1 :? "A step of `between`: `content` after the result `ro` of `open`, or `ro` when it failed."
 between1 ro close content input = if (ro.ok == 1) (between2 (content input ro.pos) close input) (ro)
+between2 :? "A step of `between`: `close` after the result `rc` of `content`, or `rc` when it failed."
 between2 rc close input = if (rc.ok == 1) (between3 rc (close input rc.pos)) (rc)
+between3 :? "A step of `between`: the value of `rc` at the position after `rcl`, or `rcl` when it failed."
 between3 rc rcl = if (rcl.ok == 1) (okR rc.val rcl.pos) (rcl)
 
--- Sep by
+sepStep :? "A step of `sepBy1`: one more separator and item in the state `acc`, or `acc` when it is done."
 sepStep sep p input acc = if (acc.done == 1) (acc) (sepTry (sep input acc.pos) p input acc)
+sepTry :? "A step of `sepBy1`: the next item after the separator's result `sr`, or the state `acc` marked done when `sr` failed."
 sepTry sr p input acc = if (sr.ok == 1) (sepItem (p input sr.pos) acc) (done = 1; items = acc.items; pos = acc.pos)
+sepItem :? "A step of `sepBy1`: the state `acc` with the value of `r` added, or marked done, before the separator, when `r` failed."
 sepItem r acc = if (r.ok == 1) (done = 0; items = push acc.items r.val; pos = r.pos) (done = 1; items = acc.items; pos = acc.pos)
 
+sepBy1 :? (
+  summary = "A parser of one or more items of `p` with `sep` between them, giving the list of the items' values."
+  params = (sep = "The parser of a separator; its values are dropped."; p = "The parser of an item.")
+  returns = "The items; a failure when the first item fails. A separator not followed by an item is left unparsed."
+)
 sepBy1 sep p input pos = sepCheck (p input pos) sep p input
+sepCheck :? "A step of `sepBy1`: the rest of the items after the first result `r`, or `r` when it failed."
 sepCheck r sep p input = if (r.ok == 1) (sepRest r sep p input) (r)
+sepRest :? "A step of `sepBy1`: as many more separators and items as succeed, after the first result `r`."
 sepRest r sep p input = sepFinish (fold (\acc idx -> sepStep sep p input acc) (done = 0; items = [r.val]; pos = r.pos) (range 0 (len input)))
+sepFinish :? "A step of `sepBy1`: the result of the state `acc`, its items at its position."
 sepFinish acc = okR acc.items acc.pos
 
+sepBy :? "A parser of zero or more items of `p` with `sep` between them, as `sepBy1` but giving an empty list, without failing, when there is no first item."
 sepBy sep p input pos = alt (sepBy1 sep p) (\inp ps -> okR [] ps) input pos
 
--- Optional
+optional :? "A parser of `p`, or, when `p` fails, a success with the value `def` at the position `p` failed at (where it started, for a parser of one step)."
 optional def p input pos = optTry (p input pos) def
+optTry :? "A step of `optional`: `r` when it succeeded, otherwise `def` at its position."
 optTry r def = if (r.ok == 1) (r) (okR def r.pos)
 
--- End of input
+eof :? "A parser of the end of the input, giving `\"\"`; it fails if any input is left."
 eof input pos = if (pos >= len input) (okR "" pos) (errR "expected end of input" pos)
 
--- Skip
+skip :? "A parser like `p` whose value is `\"\"`: for what is parsed and dropped."
 skip p input pos = skipApply (p input pos)
+skipApply :? "A step of `skip`: `r` with the value `\"\"`, or `r` itself when it failed."
 skipApply r = if (r.ok == 1) (okR "" r.pos) (r)
 
--- Label
+label :? "A parser like `p` whose error, when it fails, is `msg`."
 label msg p input pos = labelApply msg (p input pos)
+labelApply :? "A step of `label`: `r` when it succeeded, otherwise a failure `msg` at its position."
 labelApply msg r = if (r.ok == 1) (r) (errR msg r.pos)
 
--- Chainl1: left-associative binary operator chain
+chainStep :? "A step of `chainl1`: one more operator and operand in the state `acc`, or `acc` when it is done."
 chainStep op p input acc = if (acc.done == 1) (acc) (chainOp (op input acc.pos) p input acc)
+chainOp :? "A step of `chainl1`: the next operand after the operator's result `opr`, or the state `acc` marked done when `opr` failed."
 chainOp opr p input acc = if (opr.ok == 1) (chainVal opr (p input opr.pos) acc) (done = 1; val = acc.val; pos = acc.pos)
+chainVal :? "A step of `chainl1`: the operator of `opr` applied to the value so far and the operand of `vr`, or the state `acc` marked done, before the operator, when `vr` failed."
 chainVal opr vr acc = if (vr.ok == 1) (done = 0; val = opr.val acc.val vr.val; pos = vr.pos) (done = 1; val = acc.val; pos = acc.pos)
 
+chainl1 :? (
+  summary = "A parser of one or more operands of `p` with operators of `op` between them, combined from the left: `a - b - c` is `(a - b) - c`."
+  params = (p = "The parser of an operand."; op = "The parser of an operator, whose value is the function of two operands it stands for.")
+  returns = "The combined value; a failure when the first operand fails. An operator not followed by an operand is left unparsed."
+  example = """
+    The sum of numbers joined by `+`:
+
+        num = pc.pmap (\ds -> toInt (join "" ds) |> default 0) (pc.many1 pc.digit)
+        plus = pc.pmap (\_ -> \a b -> a + b) (pc.char "+")
+        (pc.run (pc.chainl1 num plus) "1+2+3").val    -- 6
+    """
+)
 chainl1 p op input pos = chainl1First (p input pos) op p input
+chainl1First :? "A step of `chainl1`: the rest of the chain after the first operand's result `r`, or `r` when it failed."
 chainl1First r op p input = if (r.ok == 1) (chainl1Rest r op p input) (r)
+chainl1Rest :? "A step of `chainl1`: as many more operators and operands as succeed, after the first result `r`."
 chainl1Rest r op p input = chainl1Fin (fold (\acc idx -> chainStep op p input acc) (done = 0; val = r.val; pos = r.pos) (range 0 (len input)))
+chainl1Fin :? "A step of `chainl1`: the result of the state `acc`, its value at its position."
 chainl1Fin acc = okR acc.val acc.pos
 
--- Convenience: match a single digit
+digit :? "A parser of one ASCII digit, `0` to `9`."
 digit input pos = oneOf "0123456789" input pos
+letter :? "A parser of one ASCII letter."
 letter input pos = oneOf "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" input pos
+lower :? "A parser of one ASCII lower-case letter."
 lower input pos = oneOf "abcdefghijklmnopqrstuvwxyz" input pos
+upper :? "A parser of one ASCII upper-case letter."
 upper input pos = oneOf "ABCDEFGHIJKLMNOPQRSTUVWXYZ" input pos
+space :? "A parser of one space or newline (not a tab)."
 space input pos = oneOf " \n" input pos

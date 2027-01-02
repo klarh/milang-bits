@@ -1,14 +1,25 @@
--- shader gpu: the GPU's built-in functions, as the CPU computes them
---
--- shader.mi re-exports these (sh.mix, sh.clamp, ...). In shader code each
--- is the GPU's own function (mix(), clamp(), ...); on the CPU each computes
--- the same, of numbers and of vectors (records x y (z (w)), or r g b (a)),
--- a number given with vectors taken as a vector of it.
---
--- Each is runtime: its calls are not inlined, so that shader code finds
--- them by name (mgGpu_<name>). On the CPU that means a call is not folded
--- at compile time even of known arguments: use them in shader code, or
--- where that does not matter.
+module :? """
+  The GPU's built-in functions, as the CPU computes them.
+
+  `shader` re-exports these without their `mgGpu_` prefix (`sh.mix`,
+  `sh.clamp`, ...), and that is the way to use them. In shader code each
+  is the GPU's own function (`mix()`, `clamp()`, ...); on the CPU each
+  computes the same, of numbers and of vectors (records `x y` (`z` (`w`)),
+  or `r g b` (`a`)), a number given with vectors taken as a vector of it.
+
+      sh = import "shader/shader.mi"
+      sh.mix (r = 0.0; g = 0.0; b = 0.0) (r = 1.0; g = 0.5; b = 0.0) 0.25
+
+  Each is `runtime`: its calls are not inlined, so that shader code finds
+  them by name (`mgGpu_<name>`). On the CPU that means a call is not
+  folded at compile time even of known arguments: use them in shader
+  code, or where that does not matter.
+
+  On the CPU an i32 is an ordinary integer and a u32 a number that wraps,
+  `UInt' 32 n`. What only a GPU has is a stand-in there: textures read as
+  zeros (`mgGpu_shadow` as 1.0, lit), a value does not change from pixel
+  to pixel (`mgGpu_dpdx` is 0), and a subgroup is one thread.
+  """
 
 _m = import "std/math"
 
@@ -37,31 +48,55 @@ _smooth lo hi x =
   t = _clamp ((_fl x - lo) / (hi - lo)) 0.0 1.0
   t * t * (3.0 - 2.0 * t)
 
+mgGpu_min :? "`mgGpu_min a b`: the smaller of `a` and `b`, a component at a time."
 mgGpu_min = runtime (\a b -> _map2 _min a b)
+mgGpu_max :? "`mgGpu_max a b`: the larger of `a` and `b`, a component at a time."
 mgGpu_max = runtime (\a b -> _map2 _max a b)
+mgGpu_clamp :? "`mgGpu_clamp lo hi x`: `x` kept between `lo` and `hi`, a component at a time (the bounds first, so `mgGpu_clamp 0.0 1.0` is a function)."
 mgGpu_clamp = runtime (\lo hi x -> _map3 _clamp x lo hi)
+mgGpu_saturate :? "`mgGpu_saturate x`: `x` kept between 0.0 and 1.0, a component at a time, as floats."
 mgGpu_saturate = runtime (\x -> _map1 (\v -> _clamp (_fl v) 0.0 1.0) x)
+mgGpu_sign :? "`mgGpu_sign x`: the sign of `x`, a component at a time: 1 above 0, -1 below (1.0 and -1.0 of a float), and `x` itself at 0."
 mgGpu_sign = runtime (\x -> _map1 _sign x)
+mgGpu_fract :? "`mgGpu_fract x`: the fractional part of `x`, `x - floor x` (from 0.0 up to 1.0), a component at a time."
 mgGpu_fract = runtime (\x -> _map1 _fract x)
+mgGpu_step :? "`mgGpu_step edge x`: 0.0 where `x` is below `edge`, 1.0 elsewhere, a component at a time."
 mgGpu_step = runtime (\edge x -> _map2 (\e v -> if (_fl v < e) 0.0 1.0) edge x)
+mgGpu_smoothstep :? "`mgGpu_smoothstep lo hi x`: 0.0 at or below `lo`, 1.0 at or above `hi`, and a smooth (Hermite) curve between them, a component at a time."
 mgGpu_smoothstep = runtime (\lo hi x -> _map3 _smooth lo hi x)
+mgGpu_mix :? "`mgGpu_mix a b t`: `a` blended toward `b` by `t`, `a + (b - a) * t`, a component at a time."
 mgGpu_mix = runtime (\a b t -> _map3 (\x y s -> x + (y - x) * s) a b t)
+mgGpu_fma :? "`mgGpu_fma a b c`: `a * b + c`, a component at a time."
 mgGpu_fma = runtime (\a b c -> _map3 (\x y z -> x * y + z) a b c)
+mgGpu_inverseSqrt :? "`mgGpu_inverseSqrt x`: `1.0 / sqrt x`, a component at a time."
 mgGpu_inverseSqrt = runtime (\x -> _map1 (\v -> 1.0 / _m.sqrt v) x)
+mgGpu_toIvec :? "`mgGpu_toIvec v`: a vector (or a number) as i32s, each component toward zero, wrapping."
 mgGpu_toIvec = runtime (\v -> _map1 (\c -> Int' 32 (default 0 (toInt c))) v)
+mgGpu_toUvec :? "`mgGpu_toUvec v`: a vector (or a number) as u32s, each component toward zero, wrapping."
 mgGpu_toUvec = runtime (\v -> _map1 (\c -> UInt' 32 (default 0 (toInt c))) v)
+mgGpu_toVecf :? "`mgGpu_toVecf v`: a vector (or a number) as floats."
 mgGpu_toVecf = runtime (\v -> _map1 (\c -> float c) v)
--- (how a value changes from pixel to pixel: on the CPU, none)
+mgGpu_dpdx :? "`mgGpu_dpdx x`: how `x` changes from pixel to pixel across the screen (`dFdx`); on the CPU, 0."
 mgGpu_dpdx = runtime (\x -> _map1 (\v -> 0.0 * v) x)
+mgGpu_dpdy :? "`mgGpu_dpdy x`: how `x` changes from pixel to pixel down the screen (`dFdy`); on the CPU, 0."
 mgGpu_dpdy = runtime (\x -> _map1 (\v -> 0.0 * v) x)
+mgGpu_fwidth :? "`mgGpu_fwidth x`: how much `x` changes from pixel to pixel in all (`fwidth`); on the CPU, 0."
 mgGpu_fwidth = runtime (\x -> _map1 (\v -> 0.0 * v) x)
+mgGpu_table :? "`mgGpu_table xs i`: element `i` of the list `xs` (counting from 0); past its end, an error."
 mgGpu_table = runtime (\xs i -> _at xs i)
+mgGpu_sample :? "`mgGpu_sample name uv`: a texture's color at `uv`; on the CPU, a `vec4` of zeros."
 mgGpu_sample = runtime (\name uv -> (x = 0.0; y = 0.0; z = 0.0; w = 0.0))
+mgGpu_load :? "`mgGpu_load name ij`: a texture's texel at `ij`; on the CPU, a `vec4` of zeros."
 mgGpu_load = runtime (\name ij -> (x = 0.0; y = 0.0; z = 0.0; w = 0.0))
+mgGpu_texSize :? "`mgGpu_texSize name`: a texture's width and height; on the CPU, `(x = 0.0; y = 0.0)`."
 mgGpu_texSize = runtime (\name -> (x = 0.0; y = 0.0))
+mgGpu_sampleLevel :? "`mgGpu_sampleLevel name uv lod`: a texture's color at `uv` in mipmap `lod`; on the CPU, a `vec4` of zeros."
 mgGpu_sampleLevel = runtime (\name uv lod -> (x = 0.0; y = 0.0; z = 0.0; w = 0.0))
+mgGpu_sampleGrad :? "`mgGpu_sampleGrad name uv dx dy`: a texture's color at `uv` in the mipmaps `dx` and `dy` pick; on the CPU, a `vec4` of zeros."
 mgGpu_sampleGrad = runtime (\name uv dx dy -> (x = 0.0; y = 0.0; z = 0.0; w = 0.0))
+mgGpu_shadow :? "`mgGpu_shadow name p`: how lit point `p` is in a depth texture's frame; on the CPU, 1.0 (lit)."
 mgGpu_shadow = runtime (\name p -> 1.0)
+mgGpu_select :? "`mgGpu_select cond a b`: `a` if `cond`, else `b` (in shader code, without a branch)."
 mgGpu_select = runtime (\cond a b -> if cond a b)
 
 -- ── Vectors and matrices ─────────────────────────────────────────
@@ -71,28 +106,35 @@ _scale a k = _map1 (\v -> v * k) a
 _sub a b = _map2 (\x y -> x - y) a b
 _len a = if (_rec a) (_m.sqrt (_dot a a)) (if (a < 0) (0.0 - _fl a) (_fl a))
 
+mgGpu_dot :? "`mgGpu_dot a b`: the dot product of two vectors, a float."
 mgGpu_dot = runtime (\a b -> _dot a b)
+mgGpu_cross :? "`mgGpu_cross a b`: the cross product of two 3-vectors (`a`'s other fields kept)."
 mgGpu_cross = runtime (\a b -> a <- (x = a.y * b.z - a.z * b.y; y = a.z * b.x - a.x * b.z; z = a.x * b.y - a.y * b.x))
+mgGpu_length :? "`mgGpu_length a`: the length of a vector, or the absolute value of a number, a float."
 mgGpu_length = runtime (\a -> _len a)
+mgGpu_distance :? "`mgGpu_distance a b`: the distance between two points (vectors) or numbers, `mgGpu_length (a - b)`."
 mgGpu_distance = runtime (\a b -> _len (_sub a b))
+mgGpu_normalize :? "`mgGpu_normalize a`: a vector scaled to length 1."
 mgGpu_normalize = runtime (\a -> _scale a (1.0 / _len a))
--- (buffer name of b, read at i: b.name i, the name a string known when the
--- code is made, as a library builds it)
+mgGpu_read :? "`mgGpu_read b name i`: element `i` of buffer `name` of the buffers `b` (`b.name i`, the name a string known when the code is made, as a library builds it); an error when `b` has no buffer `name`."
 mgGpu_read = runtime (\b name i -> _readAt (getField b name) name i)
 _readAt m name i = m ->
   Just {val = f} = f i
   Nothing = error ("shader: no buffer " + name)
+mgGpu_reflected :? "`mgGpu_reflected i n`: direction `i` reflected off a surface of normal `n` (a unit vector): `i - 2 (n . i) n`."
 mgGpu_reflected = runtime (\i n -> _sub i (_scale n (2.0 * _dot n i)))
+mgGpu_refract :? "`mgGpu_refract i n eta`: direction `i` refracted through a surface of normal `n`, `eta` the ratio of the indices of refraction; a vector of zeros where it is totally reflected."
 mgGpu_refract = runtime _refract
 _refract i n eta =
   d = _dot n i
   k = 1.0 - eta * eta * (1.0 - d * d)
   if (k < 0.0) (_scale i 0.0) (_sub (_scale i eta) (_scale n (eta * d + _m.sqrt k)))
+mgGpu_faceForward :? "`mgGpu_faceForward n i nref`: `n` if `nref . i` is below 0, else `n` negated: a normal facing against `i`."
 mgGpu_faceForward = runtime (\n i nref -> if (_dot nref i < 0.0) n (_scale n (0.0 - 1.0)))
 
 _cols m = filter (\c -> any (\k -> k == c) (fieldNames m)) ["c0", "c1", "c2", "c3"]
 _comps v = filter (\c -> any (\k -> k == c) (fieldNames v)) ["x", "y", "z", "w"]
--- (the transpose: column j's component i is column i's component j)
+mgGpu_transpose :? "`mgGpu_transpose m`: a matrix's transpose, its columns made its rows."
 mgGpu_transpose = runtime _transpose
 _transpose m =
   cs = _cols m
@@ -101,7 +143,7 @@ _transpose m =
 _at xs i = xs ->
   [x, ...rest] = if (i == 0) x (_at rest (i - 1))
   _ = error "shader: (internal) no such column"
--- (by cofactors along the first column)
+mgGpu_determinant :? "`mgGpu_determinant m`: a square matrix's determinant (by cofactors along its first column)."
 mgGpu_determinant = runtime (\m -> _det (map (\c -> map (\k -> _get (_get m c) k) (_comps (_get m c))) (_cols m)))
 _det cols = if (len cols == 1) (_at (_at cols 0) 0) \
   (fold (\acc i -> acc + (if (i % 2 == 0) 1.0 (0.0 - 1.0)) * _at (_at cols 0) i * _det (_minor cols i)) 0.0 (range 0 (len cols)))
@@ -113,7 +155,7 @@ _drop1 xs = xs ->
 _without xs i = map (\k -> _at xs k) (filter (\k -> k /= i) (range 0 (len xs)))
 
 -- ── Bits ─────────────────────────────────────────────────────────
--- (of i32 and u32: on the CPU a u32 is a number that wraps, UInt' 32 n;
+-- (of i32 and u32; on the CPU a u32 is a number that wraps, UInt' 32 n;
 -- other numbers are i32s)
 
 _u x = UInt' 32 x
@@ -122,15 +164,16 @@ _back x u = if (_isU32 x) (_u u) (Int' 32 u)
 -- (whether x wraps as a u32: 0 - 1 of it is not below 0)
 _isU32 x = (x - x) - 1 > 0
 _ones x = fold (\acc b -> acc + b) 0 (_bitsOf x)
+mgGpu_countOneBits :? "`mgGpu_countOneBits x`: how many of `x`'s 32 bits are 1, an i32 or a u32 as `x` is."
 mgGpu_countOneBits = runtime (\x -> _back x (_ones x))
+mgGpu_reverseBits :? "`mgGpu_reverseBits x`: `x`'s 32 bits in reverse order, an i32 or a u32 as `x` is."
 mgGpu_reverseBits = runtime (\x -> _back x (fold (\acc k -> acc * 2 + _at (_bitsOf x) k) 0 (range 0 32)))
--- (the lowest bit set; all ones (-1) of 0)
+mgGpu_firstTrailingBit :? "`mgGpu_firstTrailingBit x`: the index of `x`'s lowest bit set (0 the lowest); all ones (-1 as an i32) of 0."
 mgGpu_firstTrailingBit = runtime (\x -> _back x (_lowest (_bitsOf x) 0))
 _lowest bs k = bs ->
   [] = 4294967295
   [b, ...rest] = if (b == 1) k (_lowest rest (k + 1))
--- (the highest bit set; of a negative i32, the highest bit clear; -1 of 0
--- and of -1)
+mgGpu_firstLeadingBit :? "`mgGpu_firstLeadingBit x`: the index of `x`'s highest bit set (of a negative i32, its highest bit clear); all ones (-1 as an i32) of 0 and of -1."
 mgGpu_firstLeadingBit = runtime (\x -> _back x (_highest (_bitsOf (if (not (_isU32 x) && x < 0) (0 - 1 - x) x)) 0 4294967295))
 _highest bs k found = bs ->
   [] = found
@@ -138,10 +181,11 @@ _highest bs k found = bs ->
 
 -- ── Bit casts ────────────────────────────────────────────────────
 
--- | An f32's bits (a u32), of a float (rounded to the nearest f32)
+mgGpu_bitcastU32 :? "`mgGpu_bitcastU32 x`: an f32's bits as a u32 (a float rounded to the nearest f32 first); of an i32, its bits as a u32."
 mgGpu_bitcastU32 = runtime (\x -> if (typeOf x == "Float") (_u (_floatBits x 8 23)) (_u x))
+mgGpu_bitcastI32 :? "`mgGpu_bitcastI32 x`: an f32's bits as an i32 (a float rounded to the nearest f32 first); of a u32, its bits as an i32."
 mgGpu_bitcastI32 = runtime (\x -> if (typeOf x == "Float") (Int' 32 (_floatBits x 8 23)) (Int' 32 x))
--- | The f32 whose bits are an i32's or a u32's
+mgGpu_bitcastF32 :? "`mgGpu_bitcastF32 x`: the f32 whose bits are those of an i32 or a u32."
 mgGpu_bitcastF32 = runtime (\x -> _bitsFloat (UInt' 32 x) 8 23)
 
 -- (a float's bits as a binary float of eb exponent and mb mantissa bits,
@@ -185,30 +229,52 @@ _field u width k = _plain (bitAnd (_u u / 2 ** (width * k)) (2 ** width - 1))
 -- (a u32 as a number that does not wrap)
 _plain x = default 0 (toInt x)
 _toSigned v width = if (v >= 2 ** (width - 1)) (v - 2 ** width) v
+mgGpu_pack4x8unorm :? "`mgGpu_pack4x8unorm v`: a `vec4`'s components, each kept in 0.0 to 1.0 and made a byte (times 255, rounded), in a u32, `x` in the lowest byte."
 mgGpu_pack4x8unorm = runtime (\v -> _put (map (\c -> _byte (_q (_clamp c 0.0 1.0) 255.0)) [v.x, v.y, v.z, v.w]) 8)
+mgGpu_pack4x8snorm :? "`mgGpu_pack4x8snorm v`: a `vec4`'s components, each kept in -1.0 to 1.0 and made a signed byte (times 127, rounded), in a u32, `x` in the lowest byte."
 mgGpu_pack4x8snorm = runtime (\v -> _put (map (\c -> _byte (_q (_clamp c (0.0 - 1.0) 1.0) 127.0)) [v.x, v.y, v.z, v.w]) 8)
+mgGpu_pack2x16unorm :? "`mgGpu_pack2x16unorm v`: a `vec2`'s components, each kept in 0.0 to 1.0 and made 16 bits (times 65535, rounded), in a u32, `x` in the low half."
 mgGpu_pack2x16unorm = runtime (\v -> _put (map (\c -> _word (_q (_clamp c 0.0 1.0) 65535.0)) [v.x, v.y]) 16)
+mgGpu_pack2x16snorm :? "`mgGpu_pack2x16snorm v`: a `vec2`'s components, each kept in -1.0 to 1.0 and made 16 signed bits (times 32767, rounded), in a u32, `x` in the low half."
 mgGpu_pack2x16snorm = runtime (\v -> _put (map (\c -> _word (_q (_clamp c (0.0 - 1.0) 1.0) 32767.0)) [v.x, v.y]) 16)
+mgGpu_pack2x16float :? "`mgGpu_pack2x16float v`: a `vec2`'s components as f16s (rounded to the nearest), in a u32, `x` in the low half."
 mgGpu_pack2x16float = runtime (\v -> _put (map (\c -> _floatBits c 5 10) [v.x, v.y]) 16)
+mgGpu_unpack4x8unorm :? "`mgGpu_unpack4x8unorm u`: the `vec4` a u32 packs by `mgGpu_pack4x8unorm`: each byte over 255."
 mgGpu_unpack4x8unorm = runtime (\u -> (x = float (_field u 8 0) / 255.0; y = float (_field u 8 1) / 255.0; z = float (_field u 8 2) / 255.0; w = float (_field u 8 3) / 255.0))
+mgGpu_unpack4x8snorm :? "`mgGpu_unpack4x8snorm u`: the `vec4` a u32 packs by `mgGpu_pack4x8snorm`: each signed byte over 127, at least -1.0."
 mgGpu_unpack4x8snorm = runtime (\u -> (x = _sn u 8 0; y = _sn u 8 1; z = _sn u 8 2; w = _sn u 8 3))
 _sn u width k = _max (float (_toSigned (_field u width k) width) / float (2 ** (width - 1) - 1)) (0.0 - 1.0)
+mgGpu_unpack2x16unorm :? "`mgGpu_unpack2x16unorm u`: the `vec2` a u32 packs by `mgGpu_pack2x16unorm`: each half over 65535."
 mgGpu_unpack2x16unorm = runtime (\u -> (x = float (_field u 16 0) / 65535.0; y = float (_field u 16 1) / 65535.0))
+mgGpu_unpack2x16snorm :? "`mgGpu_unpack2x16snorm u`: the `vec2` a u32 packs by `mgGpu_pack2x16snorm`: each signed half over 32767, at least -1.0."
 mgGpu_unpack2x16snorm = runtime (\u -> (x = _sn u 16 0; y = _sn u 16 1))
+mgGpu_unpack2x16float :? "`mgGpu_unpack2x16float u`: the `vec2` a u32 packs by `mgGpu_pack2x16float`: each half an f16."
 mgGpu_unpack2x16float = runtime (\u -> (x = _bitsFloat (_field u 16 0) 5 10; y = _bitsFloat (_field u 16 1) 5 10))
 
 -- ── Subgroups: as a subgroup of one ─────────────────────────────
 -- (the GPU's where the device has them, in kernels; elsewhere, and on the
 -- CPU, a subgroup of one thread: each value its own sum, and so on)
+mgGpu_subgroupAdd :? "`mgGpu_subgroupAdd x`: the sum of `x` over a subgroup; on the CPU (a subgroup of one), `x`."
 mgGpu_subgroupAdd = runtime (\x -> x)
+mgGpu_subgroupMin :? "`mgGpu_subgroupMin x`: the least `x` of a subgroup; on the CPU, `x`."
 mgGpu_subgroupMin = runtime (\x -> x)
+mgGpu_subgroupMax :? "`mgGpu_subgroupMax x`: the greatest `x` of a subgroup; on the CPU, `x`."
 mgGpu_subgroupMax = runtime (\x -> x)
+mgGpu_subgroupInclusiveAdd :? "`mgGpu_subgroupInclusiveAdd x`: the sum of `x` over a subgroup's threads up to this one; on the CPU, `x`."
 mgGpu_subgroupInclusiveAdd = runtime (\x -> x)
+mgGpu_subgroupExclusiveAdd :? "`mgGpu_subgroupExclusiveAdd x`: the sum of `x` over a subgroup's threads before this one; on the CPU, 0 (of `x`'s shape)."
 mgGpu_subgroupExclusiveAdd = runtime (\x -> _map1 (\v -> v * 0) x)
+mgGpu_subgroupBroadcastFirst :? "`mgGpu_subgroupBroadcastFirst x`: the first thread's `x`; on the CPU, `x`."
 mgGpu_subgroupBroadcastFirst = runtime (\x -> x)
+mgGpu_subgroupShuffle :? "`mgGpu_subgroupShuffle x lane`: thread `lane`'s `x`; on the CPU, `x`."
 mgGpu_subgroupShuffle = runtime (\x lane -> x)
+mgGpu_subgroupAll :? "`mgGpu_subgroupAll b`: whether `b` holds in every thread of a subgroup; on the CPU, `b`."
 mgGpu_subgroupAll = runtime (\b -> b)
+mgGpu_subgroupAny :? "`mgGpu_subgroupAny b`: whether `b` holds in any thread of a subgroup; on the CPU, `b`."
 mgGpu_subgroupAny = runtime (\b -> b)
+mgGpu_subgroupElect :? "`mgGpu_subgroupElect ()`: `True` in one thread of a subgroup; on the CPU, `True`."
 mgGpu_subgroupElect = runtime (\u -> True)
+mgGpu_subgroupLane :? "`mgGpu_subgroupLane ()`: this thread's index in its subgroup; on the CPU, 0."
 mgGpu_subgroupLane = runtime (\u -> 0)
+mgGpu_subgroupSize :? "`mgGpu_subgroupSize ()`: how many threads a subgroup has; on the CPU, 1."
 mgGpu_subgroupSize = runtime (\u -> 1)

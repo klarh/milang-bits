@@ -1,24 +1,34 @@
--- csv: RFC 4180 CSV reading and writing
---
--- Fields may be quoted with double quotes; a quoted field can hold the
--- delimiter, newlines and doubled quotes (""). Lines may end in \n or \r\n.
--- A final newline does not produce an empty row. Parsing is lenient: an
--- unterminated quote runs to the end of the input, and text after a closing
--- quote is kept.
---
---   c = import "csv/csv.mi"
---   c.parse "name,note\nann,\"likes \"\"tea\"\", cake\"\n"
---     -- [["name", "note"], ["ann", "likes \"tea\", cake"]]
---   c.records "name,age\nann,31"      -- [(name = "ann"; age = "31")]
---   c.format [["a", "b,c"], ["1", "2"]]  -- "a,\"b,c\"\n1,2\n"
---
--- Every field is a string; convert with toInt / toFloat as needed.
+module :? """
+  RFC 4180 CSV: reading text into rows or records, and writing them back.
+
+  ```milang
+  c = import "csv/csv.mi"
+  c.parse "name,note\nann,\"likes \"\"tea\"\", cake\"\n"
+  -- [["name", "note"], ["ann", "likes \"tea\", cake"]]
+  c.records "name,age\nann,31"           -- [(name = "ann"; age = "31")]
+  c.format [["a", "b,c"], ["1", "2"]]    -- "a,\"b,c\"\n1,2\n"
+  ```
+
+  A row is a list of fields, and every field read is a string: convert with
+  `toInt` or `toFloat` as needed. Fields may be quoted with double quotes; a
+  quoted field can hold the delimiter, newlines and doubled quotes (`""`).
+  Lines may end in `\n` or `\r\n`, and a final newline does not make an
+  empty row.
+
+  Parsing is lenient: an unterminated quote runs to the end of the input,
+  text after a closing quote is kept, and a quote inside an unquoted field
+  is an ordinary character. A carriage return outside quotes is dropped
+  wherever it is.
+  """
 {drop; push} = import "std/list"
 
--- Parse CSV text into rows (lists of fields)
+parse :? "The rows of CSV text, as lists of string fields, with `,` between fields."
 parse text = parseWith "," text
 
--- Parse with another single-character delimiter (e.g. "\t" or ";")
+parseWith :? (
+  summary = "The rows of delimited text, as lists of string fields, with another delimiter than `,`."
+  params = (delim = "The delimiter, one character: `\"\\t\"` or `\";\"`, say."; text = "The text to parse.")
+)
 parseWith delim text = _finish (fold (\acc c -> _step delim acc c) _start (split text ""))
 
 -- Parser state: st 0 = in an unquoted field, 1 = inside quotes, 2 = just
@@ -42,25 +52,23 @@ _finish acc = \
   if (len acc.row > 0 || acc.field /= "" || acc.q == 1) (push acc.rows (push acc.row acc.field)) \
   acc.rows
 
--- The first row as headers and the rest as rows: {headers; rows}
+table :? "CSV text as a record `(headers = …; rows = …)`: its first row as the headers (empty when there is none) and the rest as rows."
 table text = _table (parse text)
 _table rows = (headers = default [] (head rows); rows = drop 1 rows)
 
--- Rows as records keyed by the header row. Missing fields are "", extra
--- fields are dropped.
+records :? "The rows of CSV text after the first, as records whose field names are the first row's headers: a field missing from a row is `\"\"`, and fields past the headers are dropped."
 records text = _records (parse text)
 _records rows = _recordsOf (default [] (head rows)) (drop 1 rows)
 _recordsOf hs rows = map (\r -> _record hs r) rows
 _record hs r = (fold (\acc h -> _recField acc h) (rec = (); rest = r) hs).rec
 _recField acc h = (rec = setField acc.rec h (default "" (head acc.rest)); rest = drop 1 acc.rest)
 
--- Column i of every row ("" where a row is too short)
+column :? "Field `i` (from 0) of every row of `rows`, as a list; `\"\"` where a row is too short."
 column i rows = map (\r -> default "" (head (drop i r))) rows
 
 -- ── Writing ──────────────────────────────────────────────────────
 
--- A field, quoted when it holds the delimiter, a quote, a newline or
--- leading/trailing spaces
+quoteField :? "The field `s` as written with the delimiter `delim`: in double quotes, with its quotes doubled, when it holds the delimiter, a quote, a newline or carriage return, or starts or ends with a space; otherwise as it is."
 quoteField delim s = if (_needsQuote delim s) ("\"" + replace s "\"" "\"\"" + "\"") s
 _needsQuote delim s = \
   indexOf s delim >= 0 || indexOf s "\"" >= 0 || indexOf s "\n" >= 0 || indexOf s "\r" >= 0 \
@@ -68,14 +76,20 @@ _needsQuote delim s = \
 
 {startsWith; endsWith} = import "std/string"
 
--- One row (fields may be any values; non-strings go through toString)
+formatRow :? "One row as a line of CSV, without a line ending: the fields quoted as `quoteField` does, with `,` between them. Fields that are not strings go through `toString`."
 formatRow row = formatRowWith "," row
+formatRowWith :? "One row as a line of delimited text, as `formatRow` writes it but with the delimiter `delim`."
 formatRowWith delim row = join delim (map (\f -> quoteField delim (_str f)) row)
 _str f = if (typeOf f == "Str") f (toString f)
 
--- Rows as CSV text, each row ending in \n
+format :? "Rows as CSV text, each row a line as `formatRow` writes it, ending in `\\n`."
 format rows = formatWith "," rows
+formatWith :? "Rows as delimited text, as `format` writes them but with the delimiter `delim`."
 formatWith delim rows = join "" (map (\r -> formatRowWith delim r + "\n") rows)
 
--- Records as CSV with a header row, taking the columns from `fields`
+formatRecords :? (
+  summary = "Records as CSV text with a header row."
+  params = (fields = "The names of the columns, in order: the header row, and the fields taken from each record."; recs = "The records, one for each row.")
+  returns = "The CSV text, as `format` writes it; a record without one of the fields has `\"\"` there."
+)
 formatRecords fields recs = format (concat [fields] (map (\r -> map (\f -> default "" (getField r f)) fields) recs))

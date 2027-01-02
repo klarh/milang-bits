@@ -1,27 +1,40 @@
--- sqlite: SQLite databases (links libsqlite3)
---
--- Values going in and out of SQL are Sql values:
---   Sql = {SqlNull; SqlInt v; SqlFloat v; SqlText v; SqlBlob v}
--- (a blob is a milang string of raw bytes). Parameters are bound to ?
--- placeholders in order, so values never need escaping.
---
---   s = import "sqlite/sqlite.mi"
---   use db =
---     s.exec db "CREATE TABLE t (name TEXT, n INTEGER)"
---     s.run db "INSERT INTO t VALUES (?, ?)" [s.SqlText "ann", s.SqlInt 3]
---     s.query db "SELECT name, n FROM t WHERE n > ?" [s.SqlInt 1]
---   report r = r ->
---     Ok = map (map s.show) r.value.rows   -- [["ann", "3"]]
---     Err = r.msg
---   main world = world.io.println (report (s.andThen use (s.open ":memory:")))
---
--- Every operation returns Ok value or Err msg. Statements written one after
--- another in a function body run in that order; a query reads its whole
--- result before returning. Note that C calls are outside milang's capability
--- model: code that can import this module can read and write any database
--- file the process can (see --no-ffi / --no-remote-ffi).
+module :? """
+  SQLite databases, through libsqlite3.
+
+  Values going in and out of SQL are `Sql` values (`SqlNull`, `SqlInt`,
+  `SqlFloat`, `SqlText`, `SqlBlob`). Parameters are bound to `?`
+  placeholders in order, so values never need escaping. Every operation
+  gives `Ok value` or `Err msg`, the message being SQLite's.
+
+      s = import "sqlite/sqlite.mi"
+      use db =
+        s.exec db "CREATE TABLE t (name TEXT, n INTEGER)"
+        s.run db "INSERT INTO t VALUES (?, ?)" [s.SqlText "ann", s.SqlInt 3]
+        s.query db "SELECT name, n FROM t WHERE n > ?" [s.SqlInt 1]
+      report r = r ->
+        Ok = map (map s.show) r.value.rows   -- [["ann", "3"]]
+        Err = r.msg
+      main world = world.io.println (report (s.andThen use (s.open ":memory:")))
+
+  Statements written one after another in a function body run in that
+  order; a query reads its whole result before returning.
+
+  Needs libsqlite3 and its headers (the module is compiled with
+  `-lsqlite3`). C calls are outside milang's capability model: code that
+  can import this module can read and write any database file the process
+  can (see `--no-ffi` / `--no-remote-ffi`).
+  """
 {drop} = import "std/list"
 
+Sql :? """
+  A value going into or coming out of SQL:
+
+  - `SqlNull`: SQL `NULL`.
+  - `SqlInt v`: an integer.
+  - `SqlFloat v`: a floating-point number.
+  - `SqlText v`: text, as a milang string.
+  - `SqlBlob v`: a blob, as a milang string of its raw bytes.
+  """
 Sql = {SqlNull; SqlInt v; SqlFloat v; SqlText v; SqlBlob v}
 
 -- C strings come back as Maybe (Nothing for NULL)
@@ -31,29 +44,38 @@ _ann ffi ns = values =>
   ffi.bytes "mis_cell_bytes" 3
 _c = import' "sqlite_ffi.h" (src = "sqlite_ffi.c"; flags = "-lsqlite3"; annotate = _ann)
 
--- Open a database file (created if missing); ":memory:" for a private
--- in-memory one. Ok db or Err msg. The connection is closed when the
--- handle is garbage collected, or explicitly with close.
+open :? (
+  summary = "Open a database file, creating it when it is missing."
+  params = (path = "The file's path, or `\":memory:\"` for a private database in memory.")
+  returns = "`Ok` the connection, or `Err` SQLite's message. The connection is closed when it is garbage collected, or by `close`."
+)
 open path = _open (gc_manage (_c.mis_open path) _c.mis_free_db)
 _open db = if (_c.mis_open_ok db) (Ok db) (Err (_s (_c.mis_errmsg db)))
 
+close :? "Close the connection `db` now, rather than when it is garbage collected."
 close db = _c.mis_close db
 
--- Run one or more statements without parameters. Ok 0 or Err msg.
+exec :? "Run one or more SQL statements, without parameters and without reading rows: `Ok 0`, or `Err` SQLite's message."
 exec db sql = if (_c.mis_exec db sql == 0) (Ok 0) (Err (_s (_c.mis_errmsg db)))
 
--- Run one statement with parameters, discarding any rows. Ok n, where n is
--- the number of rows changed, or Err msg.
+run :? (
+  summary = "Run one SQL statement with parameters, discarding any rows it gives."
+  params = (db = "A connection."; sql = "The statement, with a `?` for each parameter."; params = "A list of `Sql` values, bound to the `?` placeholders in order.")
+  returns = "`Ok` the number of rows the statement changed, or `Err` SQLite's message."
+)
 run db sql params = _run db (query db sql params)
 _run db r = r ->
   Ok = Ok (_c.mis_changes db)
   Err = r
 
--- The rowid of the most recent INSERT
+lastInsertRowid :? "The rowid of the row most recently inserted through the connection `db`."
 lastInsertRowid db = _c.mis_last_rowid db
 
--- Run a query: Ok {columns; rows}, rows being lists of Sql values. The
--- whole result is read into memory.
+query :? (
+  summary = "Run one SQL statement with parameters and read all of its rows into memory."
+  params = (db = "A connection."; sql = "The statement, with a `?` for each parameter."; params = "A list of `Sql` values, bound to the `?` placeholders in order.")
+  returns = "`Ok (columns = ...; rows = ...)`: the column names, and each row as a list of `Sql` values in column order. `Err` SQLite's message when the statement cannot be prepared, a parameter cannot be bound or a step fails."
+)
 query db sql params = _query (gc_manage (_c.mis_prepare db sql) _c.mis_free_stmt) params
 _query st params = \
   if (_c.mis_failed st) (Err (_s (_c.mis_error st))) \
@@ -81,45 +103,49 @@ _bind st i p = p ->
 
 -- ── Results ──────────────────────────────────────────────────────
 
--- The rows of a query result, or d on error
+rowsOr :? "The rows of the result of `query`, or `d` when it is an `Err`."
 rowsOr d r = r ->
   Ok = r.value.rows
   Err = d
 
--- Rows as records keyed by column name
+records :? "The rows of a query's result `res` (the value of an `Ok`) as records with a field for each column name, holding its `Sql` value."
 records res = map (\row -> _toRecord res.columns row) res.rows
 _toRecord cols row = (fold (\acc c -> (rec = setField acc.rec c (default SqlNull (head acc.rest)); rest = drop 1 acc.rest)) (rec = (); rest = row) cols).rec
 
--- Ok-chaining: f r.value when r is Ok, else r unchanged
+andThen :? "The next step after an operation: `f` of the value when `r` is `Ok`; `r` itself when it is `Err`."
 andThen f r = r ->
   Ok = f r.value
   Err = r
 
--- The value of an Ok result, or d on error
+valueOr :? "The value of an `Ok`, or `d` for an `Err`."
 valueOr d r = r ->
   Ok = r.value
   Err = d
 
 -- Plain milang values from Sql values (with a default for other kinds)
+asInt :? "The integer in the `Sql` value `v`: an `SqlInt`'s value, an `SqlFloat`'s rounded down, otherwise `d`."
 asInt d v = v ->
   SqlInt = v.v
   SqlFloat = floor v.v
   _ = d
+asFloat :? "The number in the `Sql` value `v` as a `Float`: an `SqlFloat`'s or an `SqlInt`'s value, otherwise `d`."
 asFloat d v = v ->
   SqlFloat = v.v
   SqlInt = v.v + 0.0
   _ = d
+asText :? "The `Sql` value `v` as a string: an `SqlText`'s or `SqlBlob`'s value, a number as `toString` shows it, or `d` for `SqlNull`."
 asText d v = v ->
   SqlText = v.v
   SqlBlob = v.v
   SqlInt = toString v.v
   SqlFloat = toString v.v
   _ = d
+isNull :? "1 when the `Sql` value `v` is `SqlNull`, otherwise 0."
 isNull v = v ->
   SqlNull = 1
   _ = 0
 
--- A readable form of an Sql value (for printing)
+show :? "The `Sql` value `v` as text, for printing: `NULL`, the number, the text itself, or `<blob N bytes>`."
 show v = v ->
   SqlNull = "NULL"
   SqlInt = toString v.v
@@ -127,8 +153,11 @@ show v = v ->
   SqlText = v.v
   SqlBlob = "<blob " + toString (len v.v) + " bytes>"
 
--- Run f db inside a transaction: commit when it returns Ok, roll back on
--- Err. Returns f's result (or the BEGIN / COMMIT error).
+transaction :? (
+  summary = "Run `f db` inside a transaction: commit it when `f` gives `Ok`, roll it back when it gives `Err`."
+  params = (db = "A connection."; f = "A function of the connection, giving `Ok` or `Err`.")
+  returns = "What `f` gives, or the `Err` of a `BEGIN` or `COMMIT` that fails."
+)
 transaction db f = _txn db f (exec db "BEGIN")
 _txn db f begun = begun ->
   Ok = _txnEnd db (f db)

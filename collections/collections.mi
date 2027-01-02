@@ -1,110 +1,187 @@
--- collections: Maps, Sets, Deques, Priority Queues
---
--- C-backed data structures for milang.
--- HashMap: string-keyed int-valued hash map
--- Deque: double-ended queue (ring buffer)
--- MinHeap: min-priority queue
--- IntSet: integer set
+module :? """
+  Mutable data structures in C: a hash map from strings to integers, a
+  double-ended queue, a min-priority queue and a set of integers.
+
+  - HashMap (`hm…`): string keys, integer values; open addressing, grown when more than 70% full.
+  - Deque (`deque…`): integers in a ring buffer, pushed and popped at either end in O(1).
+  - MinHeap (`heap…`): integers, the smallest popped first.
+  - IntSet (`iset…`): nonzero integers; 0 cannot be stored (`isetAdd` of 0 does nothing, and `isetHas` of 0 is 0).
+
+  Values are 64-bit integers (C `long`). Each structure is changed in
+  place by the functions that add, remove or clear; `…New` and
+  `…FromList` make new ones, and `isetUnion`, `isetIntersection` and
+  `isetDifference` make new sets. Memory is freed by the garbage collector
+  once nothing refers to a structure. Taking from an empty deque or heap
+  is not an error: it gives 0.
+
+      c = import "collections/collections.mi"
+      m = c.hmNew 16
+      c.hmPut m "apples" 3
+      c.hmGetOr m "apples" 0       -- 3
+      h = c.heapFromList [30, 10, 20]
+      c.heapPop h                  -- 10
+
+  The hash map's and the set's contents come in slot order, not the order
+  they were added; `hmKeys`, `hmValues`, `hmToList` and `isetToList` find
+  each element with a scan, so they take time proportional to the size
+  times the capacity. For an immutable deque of any values see
+  `collections/odeque.mi`; for immutable ordered maps and sets,
+  `map/map.mi` and `map/set.mi`.
+  """
 {push} = import "std/list"
 
 ffi = import' "collections_ffi.h" (src = "collections_ffi.c")
 
 -- HashMap (string -> int)
+hmNew :? "A new empty hash map with room for `cap` entries (at least 8) before it first grows."
 hmNew cap = gc_manage (ffi.mi_hm_new cap) ffi.mi_hm_free
+hmSize :? "The number of entries in the map."
 hmSize m = ffi.mi_hm_size m
+hmPut :? "Set the value of `key` to `val`, in place, adding the key or replacing its value."
 hmPut m key val = ffi.mi_hm_put m key val
+hmGet :? "The value of `key`: `Just` it, or `Nothing` when the map has no such key."
 hmGet m key = if (ffi.mi_hm_has m key) (Just (ffi.mi_hm_get m key)) Nothing
+hmGetOr :? "The value of `key`, or `default` when the map has no such key."
 hmGetOr m key default = if (ffi.mi_hm_has m key) (ffi.mi_hm_get m key) default
+hmHas :? "1 when the map has `key`, otherwise 0."
 hmHas m key = ffi.mi_hm_has m key
+hmRemove :? "Remove `key` and its value, in place: 1 when it was there, otherwise 0."
 hmRemove m key = ffi.mi_hm_remove m key
+hmClear :? "Remove every entry, in place."
 hmClear m = ffi.mi_hm_clear m
 
 -- Deque (double-ended queue of ints)
+dequeNew :? "A new empty deque with room for `cap` integers (at least 4) before it grows."
 dequeNew cap = gc_manage (ffi.mi_deque_new cap) ffi.mi_deque_free
+dequeSize :? "The number of integers in the deque."
 dequeSize d = ffi.mi_deque_size d
+dequePushBack :? "Add `val` at the back, in place."
 dequePushBack d val = ffi.mi_deque_push_back d val
+dequePushFront :? "Add `val` at the front, in place."
 dequePushFront d val = ffi.mi_deque_push_front d val
+dequePopBack :? "Remove the back integer, in place, and give it; 0 for an empty deque."
 dequePopBack d = ffi.mi_deque_pop_back d
+dequePopFront :? "Remove the front integer, in place, and give it; 0 for an empty deque."
 dequePopFront d = ffi.mi_deque_pop_front d
+dequePeekFront :? "The front integer, left in place; 0 for an empty deque."
 dequePeekFront d = ffi.mi_deque_peek_front d
+dequePeekBack :? "The back integer, left in place; 0 for an empty deque."
 dequePeekBack d = ffi.mi_deque_peek_back d
+dequeGet :? "The integer at index `idx`, counting from the front at 0; 0 when `idx` is outside the deque."
 dequeGet d idx = ffi.mi_deque_get d idx
+dequeClear :? "Remove every integer, in place."
 dequeClear d = ffi.mi_deque_clear d
 
 -- MinHeap (priority queue, smallest first)
+heapNew :? "A new empty min-heap with room for `cap` integers (at least 4) before it grows."
 heapNew cap = gc_manage (ffi.mi_heap_new cap) ffi.mi_heap_free
+heapSize :? "The number of integers in the heap."
 heapSize h = ffi.mi_heap_size h
+heapPush :? "Add `val` to the heap, in place."
 heapPush h val = ffi.mi_heap_push h val
+heapPop :? "Remove the smallest integer, in place, and give it; 0 for an empty heap."
 heapPop h = ffi.mi_heap_pop h
+heapPeek :? "The smallest integer, left in place; 0 for an empty heap."
 heapPeek h = ffi.mi_heap_peek h
 
 -- IntSet (set of integers, 0 cannot be stored)
+isetNew :? "A new empty set with room for `cap` integers (at least 8) before it first grows."
 isetNew cap = gc_manage (ffi.mi_iset_new cap) ffi.mi_iset_free
+isetSize :? "The number of integers in the set."
 isetSize s = ffi.mi_iset_size s
+isetAdd :? "Add `val` to the set, in place: 1 when it was added, 0 when it was already there or is 0 (which cannot be stored)."
 isetAdd s val = ffi.mi_iset_add s val
+isetHas :? "1 when the set has `val`, otherwise 0 (always 0 for 0)."
 isetHas s val = ffi.mi_iset_has s val
+isetRemove :? "Remove `val` from the set, in place: 1 when it was there, otherwise 0."
 isetRemove s val = ffi.mi_iset_remove s val
+isetClear :? "Remove every integer, in place."
 isetClear s = ffi.mi_iset_clear s
 
 -- HashMap convenience
+hmFromList :? (
+  summary = "A new hash map of a list's entries."
+  params = (pairs = "A list of records `(key = …; val = …)`: string keys, integer values. A later entry for the same key replaces an earlier one.")
+)
 hmFromList pairs = gc_manage m ffi.mi_hm_free
   m = ffi.mi_hm_new (len pairs)
   dummy = fold (\_ p -> ffi.mi_hm_put m p.key p.val) 0 pairs
 
+hmKeys :? "The map's keys, in slot order (the order `hmValues` and `hmToList` use)."
 hmKeys m = map (\i -> ffi.mi_hm_key_at m i) (range 0 (ffi.mi_hm_size m))
 
+hmValues :? "The map's values, in slot order (the order `hmKeys` and `hmToList` use)."
 hmValues m = map (\i -> ffi.mi_hm_val_at m i) (range 0 (ffi.mi_hm_size m))
 
+hmToList :? "The map's entries as records `(key = …; val = …)`, in slot order."
 hmToList m = map (\i -> (key = ffi.mi_hm_key_at m i; val = ffi.mi_hm_val_at m i)) (range 0 (ffi.mi_hm_size m))
 
+hmPutAll :? "Put each record `(key = …; val = …)` of `entries` into the map, in place and in order, as `hmPut` does."
 hmPutAll m entries = fold (\_ p -> ffi.mi_hm_put m p.key p.val) 0 entries
 
+hmUpdate :? "Replace the value of `key` with `f` of it, in place; nothing changes when the map has no such key."
 hmUpdate m key f = if (ffi.mi_hm_has m key) (ffi.mi_hm_put m key (f (ffi.mi_hm_get m key))) 0
 
+hmMerge :? "Put every entry of `m2` into `m1`, in place: on a key both have, the value from `m2` replaces `m1`'s. `m2` is unchanged."
 hmMerge m1 m2 = fold (\_ i -> ffi.mi_hm_put m1 (ffi.mi_hm_key_at m2 i) (ffi.mi_hm_val_at m2 i)) 0 (range 0 (ffi.mi_hm_size m2))
 
 -- Deque convenience
+dequeFromList :? "A new deque of a list's integers, the list's first at the front."
 dequeFromList xs = gc_manage d ffi.mi_deque_free
   d = ffi.mi_deque_new (len xs)
   dummy = fold (\_ x -> ffi.mi_deque_push_back d x) 0 xs
 
+dequeToList :? "The deque's integers as a list, front to back."
 dequeToList d = map (\i -> ffi.mi_deque_get d i) (range 0 (ffi.mi_deque_size d))
 
+dequeContains :? "1 when the deque holds `val`, otherwise 0."
 dequeContains d val = ffi.mi_deque_contains d val
 
+dequeReverse :? "Reverse the deque in place, so the back becomes the front."
 dequeReverse d = ffi.mi_deque_reverse d
 
 -- MinHeap convenience
+heapFromList :? "A new min-heap of a list's integers."
 heapFromList xs = gc_manage h ffi.mi_heap_free
   h = ffi.mi_heap_new (len xs)
   dummy = fold (\_ x -> ffi.mi_heap_push h x) 0 xs
 
+heapPushAll :? "Push each integer of `xs` onto the heap, in place."
 heapPushAll h xs = fold (\_ x -> ffi.mi_heap_push h x) 0 xs
 
+heapToSortedList :? "The heap's integers in ascending order. It pops them all, so the heap is empty afterwards."
 heapToSortedList h = fold (\acc _ -> push acc (ffi.mi_heap_pop h)) [] (range 0 (ffi.mi_heap_size h))
 
 -- IntSet convenience
+isetFromList :? "A new set of a list's integers, without repeats; any 0 is left out."
 isetFromList xs = gc_manage s ffi.mi_iset_free
   s = ffi.mi_iset_new (len xs)
   dummy = fold (\_ x -> ffi.mi_iset_add s x) 0 xs
 
+isetToList :? "The set's integers as a list, in slot order (not sorted)."
 isetToList s = map (\i -> ffi.mi_iset_elem_at s i) (range 0 (ffi.mi_iset_size s))
 
+isetAddAll :? "Add each integer of `xs` to the set, in place."
 isetAddAll s xs = fold (\_ x -> ffi.mi_iset_add s x) 0 xs
 
+isetUnion :? "A new set of the integers in `a`, in `b` or in both."
 isetUnion a b = gc_manage result ffi.mi_iset_free
   result = ffi.mi_iset_new (ffi.mi_iset_size a + ffi.mi_iset_size b)
   d1 = fold (\_ i -> ffi.mi_iset_add result (ffi.mi_iset_elem_at a i)) 0 (range 0 (ffi.mi_iset_size a))
   d2 = fold (\_ i -> ffi.mi_iset_add result (ffi.mi_iset_elem_at b i)) 0 (range 0 (ffi.mi_iset_size b))
 
+isetIntersection :? "A new set of the integers in both `a` and `b`."
 isetIntersection a b = gc_manage result ffi.mi_iset_free
   result = ffi.mi_iset_new (ffi.mi_iset_size a)
   dummy = fold (\_ i -> if (ffi.mi_iset_has b (ffi.mi_iset_elem_at a i)) (ffi.mi_iset_add result (ffi.mi_iset_elem_at a i)) 0) 0 (range 0 (ffi.mi_iset_size a))
 
+isetDifference :? "A new set of the integers in `a` but not in `b`."
 isetDifference a b = gc_manage result ffi.mi_iset_free
   result = ffi.mi_iset_new (ffi.mi_iset_size a)
   dummy = fold (\_ i -> if (ffi.mi_iset_has b (ffi.mi_iset_elem_at a i)) 0 (ffi.mi_iset_add result (ffi.mi_iset_elem_at a i))) 0 (range 0 (ffi.mi_iset_size a))
 
+isetIsSubset :? "1 when every integer of `a` is in `b`, otherwise 0."
 isetIsSubset a b = fold (\acc i -> if (acc == 0) 0 (ffi.mi_iset_has b (ffi.mi_iset_elem_at a i))) 1 (range 0 (ffi.mi_iset_size a))
 
+isetEquals :? "1 when `a` and `b` hold the same integers, otherwise 0."
 isetEquals a b = if (ffi.mi_iset_size a == ffi.mi_iset_size b) (isetIsSubset a b) 0

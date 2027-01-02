@@ -1,21 +1,28 @@
--- dataframe: tables of named columns (pandas-like), in pure milang
---
---   df = import "dataframe/dataframe.mi"
---   t = df.fromRecords [(city = "Oslo"; temp = 3), (city = "Rome"; temp = 14), (city = "Oslo"; temp = 5)]
---   df.show (df.groupBy ["city"] [(name = "avg"; col = "temp"; op = "mean")] t)
---   -- city | avg
---   -- -----+----
---   -- Oslo |   4
---   -- Rome |  14
---
--- Cells are Ints, Floats, Strs, or Nothing for a missing value. Functions
--- that look at rows (filter, withColumn, ...) get each row as a record of
--- its columns ((city = "Oslo"; temp = 3)). Tables are immutable: every
--- operation returns a new one.
---
--- fromCsv reads a header line and infers each column: Int if every
--- non-empty field is an integer, else Float if every one is a number, else
--- Str; empty fields are Nothing.
+module :? """
+  Tables of named columns, like pandas data frames, in pure milang: make
+  them from rows, records, columns or CSV; select, sort, filter, group,
+  aggregate and join them; show them as text or write them as CSV.
+
+      df = import "dataframe/dataframe.mi"
+      t = df.fromRecords [(city = "Oslo"; temp = 3), (city = "Rome"; temp = 14), (city = "Oslo"; temp = 5)]
+      df.show (df.groupBy ["city"] [(name = "avg"; col = "temp"; op = "mean")] t)
+      -- city | avg
+      -- -----+----
+      -- Oslo |   4
+      -- Rome |  14
+
+  A table is a record `{names; rows}`: the column names, and the rows as
+  lists of cells in column order. Cells are Ints, Floats, Strs, or
+  `Nothing` for a missing value. Functions that look at rows (`filter`,
+  `withColumn`, ...) get each row as a record of its columns, such as
+  `(city = "Oslo"; temp = 3)`. Tables are immutable: every operation gives
+  a new one. Naming a column a table does not have is an error
+  (`dataframe: no column NAME`).
+
+  `fromCsv` reads a header line and infers each column's type: Int if
+  every non-empty field is an integer, else Float if every one is a
+  number, else Str; empty fields are `Nothing`.
+  """
 {last; drop} = import "std/list"
 
 _csv = import "../csv/csv.mi"
@@ -36,22 +43,25 @@ _cell row i = default Nothing (head (drop i row))
 
 -- ── Making tables ────────────────────────────────────────────────
 
--- Column names and rows (lists of cells in that order)
+fromRows :? "The table of a list of column names and a list of rows, each row a list of cells in the order of the names."
 fromRows names rows = _df names rows
 
--- Records with the same fields (the first record's give the columns)
+fromRecords :? "The table of a list of records, one row each: the first record's fields give the columns, and a field a later record lacks is `Nothing`. An empty list gives a table with no columns."
 fromRecords recs = _fromRecs (default [] (_p.map fieldNames (_first recs))) recs
 _first xs = head xs
 _fromRecs names recs = _df names (_p.map (\r -> _p.map (\n -> _field r n) names) recs)
 _field r n = _orNothing (getField r n)
 _orNothing m = m -> Just = m.val; Nothing = Nothing
 
--- Columns as a record of lists, all the same length:
--- fromColumns (name = ["a", "b"]; n = [1, 2])
+fromColumns :? "The table of a record of columns, each a list of cells: `fromColumns (name = [\"a\", \"b\"]; n = [1, 2])`. The first column sets the number of rows; a shorter column is padded with `Nothing`."
 fromColumns cols = _df (fieldNames cols) (_transpose (fields cols))
 _transpose cols = if (len cols == 0) [] (_p.map (\i -> _p.map (\c -> _cell c i) cols) (range 0 (len (default [] (head cols)))))
 
--- CSV text with a header line: Ok table, or Err for empty input
+fromCsv :? (
+  summary = "The table of CSV text whose first line is the header, with each column's type inferred (see the module's notes)."
+  params = (text = "CSV text, header line first.")
+  returns = "`Ok` the table, or `Err` when the text has no lines. A row with fewer fields than the header is padded with `Nothing`; extra fields are dropped."
+)
 fromCsv text = _fromParsed (_csv.parse text)
 _fromParsed rows = rows ->
   Nil = Err "dataframe: empty CSV"
@@ -67,26 +77,31 @@ _isNum s = (toFloat s) -> Just = 1; Nothing = 0
 
 -- ── Looking at tables ────────────────────────────────────────────
 
+names :? "The column names of `df`, in order."
 names df = df.names
+nrows :? "The number of rows of `df`."
 nrows df = len df.rows
+ncols :? "The number of columns of `df`."
 ncols df = len df.names
 
--- The values of a column
+column :? "The cells of the column `n` of `df`, top to bottom."
 column n df = _p.map (\r -> _cell r (_col df n)) df.rows
 
--- Row i as a record
+row :? "The row `i` (from 0) of `df` as a record of its columns; every field is `Nothing` when there is no such row."
 row i df = _record df.names (default [] (_justAt df.rows i))
 _record names cells = fold (\r i -> setField r (_cell names i) (_cell cells i)) () (range 0 (len names))
 
+toRecords :? "The rows of `df` as records of their columns."
 toRecords df = _p.map (\r -> _record df.names r) df.rows
+toRows :? "The rows of `df` as lists of cells in column order."
 toRows df = df.rows
 
--- CSV text (header line first; Nothing is an empty field)
+toCsv :? "`df` as CSV text: the header line, then a line per row; `Nothing` is an empty field."
 toCsv df = _csv.format (Cons df.names (_p.map (\r -> _p.map _text r) df.rows))
 _text v = _textOf (typeOf v) v
 _textOf k v = if (k == "Str") v (if (k == "Int" || k == "Float") (toString v) "")
 
--- An aligned text table
+show :? "`df` as an aligned text table: the header, a line of dashes, then a line per row, columns separated by ` | `. Numbers are right-aligned and other cells left-aligned; `Nothing` is blank. The text ends with a newline."
 show df = _showWith df.names (_p.map (\r -> _p.map _text r) df.rows) (_p.map (\r -> _p.map _isNumber r) df.rows)
 _isNumber v = typeOf v == "Int" || typeOf v == "Float"
 _showWith names cells nums = _showW names cells nums (_p.map (\i -> _width (_cell names i) (_p.map (\r -> _cell r i) cells)) (range 0 (len names)))
@@ -99,17 +114,20 @@ _trimEnd s = if (len s > 0 && default 0 (byteAt s (len s - 1)) == 32) (_trimEnd 
 
 -- ── Columns ──────────────────────────────────────────────────────
 
--- Only the named columns, in that order
+select :? "`df` with only the columns `cols`, in that order."
 select cols df = _selectIdx cols (_p.map (\n -> _col df n) cols) df
 _selectIdx cols idx df = _df cols (_p.map (\r -> _p.map (\i -> _cell r i) idx) df.rows)
 
--- Without the named columns
+dropColumns :? "`df` without the columns `cols`; names it does not have are ignored."
 dropColumns cols df = select (_p.filter (\n -> not (any (\c -> c == n) cols)) df.names) df
 
--- A column renamed
+rename :? "`df` with the column `old` renamed `new`; unchanged when it has no column `old`."
 rename old new df = _df (_p.map (\n -> if (n == old) new n) df.names) df.rows
 
--- A column computed from each row (as a record); replaces one of the same name
+withColumn :? (
+  summary = "`df` with the column `n` computed from each row."
+  params = (n = "The column's name: an existing column of that name is replaced in place; otherwise the column is added last."; f = "A function of a row, as a record of its columns, giving the cell.")
+)
 withColumn n f df = _withCol n f (_indexOf df.names n) df
 _withCol n f i df = \
   if (i < 0) (_df (concat df.names [n]) (_p.map (\r -> concat r [f (_record df.names r)]) df.rows)) \
@@ -118,19 +136,20 @@ _replaceAt r i v = _p.map (\j -> if (j == i) v (_cell r j)) (range 0 (len r))
 
 -- ── Rows ─────────────────────────────────────────────────────────
 
--- The rows (as records) for which p holds
+filter :? "`df` with only the rows for which `p` holds; `p` gets each row as a record of its columns."
 filter p df = _df df.names (_p.filter (\r -> p (_record df.names r)) df.rows)
 
--- The first n rows / all but the first n
+takeRows :? "`df` with only its first `n` rows."
 takeRows n df = _df df.names (slice df.rows 0 n)
+dropRows :? "`df` without its first `n` rows."
 dropRows n df = _df df.names (slice df.rows n (len df.rows))
 
--- The rows of a, then those of b (same columns)
+append :? "The rows of `a`, then those of `b`; the two must have the same column names in the same order, or it is an error."
 append a b = if (a.names /= b.names) (error "dataframe: append needs the same columns") (_df a.names (concat a.rows b.rows))
 
--- Ascending by a column (stable; Nothing first, numbers before strings)
+sortBy :? "`df` sorted ascending by the column `n`: `Nothing` first, then numbers, then strings. The sort is stable: rows with equal cells keep their order."
 sortBy n df = _sorted n 1 df
--- Descending
+sortByDesc :? "`df` sorted descending by the column `n`: strings first, then numbers, then `Nothing`. The sort is stable."
 sortByDesc n df = _sorted n (0 - 1) df
 _sorted n dir df = _sortedAt (_col df n) dir df
 -- (std/list's sortBy is stable: ties keep their order)
@@ -144,7 +163,7 @@ _cmpKinds ra rb a b = \
   (if (ra == 0) 0 \
   (if (a < b) (0 - 1) (if (a > b) 1 0)))
 
--- The distinct values of a column, in order of first appearance
+unique :? "The distinct cells of the column `n` of `df`, in order of first appearance (cells of different types, such as `1` and `\"1\"`, are distinct)."
 unique n df = _uniq (column n df) [] []
 _uniq xs seen acc = xs ->
   Nil = reverse acc
@@ -153,10 +172,22 @@ _key vals = join (fromByte 1) (_p.map (\v -> typeOf v + ":" + _text v) vals)
 
 -- ── Grouping ─────────────────────────────────────────────────────
 
--- One row per distinct combination of the key columns (in order of first
--- appearance), with the keys and one column per aggregate
--- {name; col; op}: op is "count", "sum", "mean", "min", "max", "first" or
--- "last" (Nothing values are skipped, except by count of rows: "size")
+groupBy :? (
+  summary = "One row per distinct combination of the key columns, in order of first appearance: the keys, then one column per aggregate."
+  params = (
+    keys = "The names of the key columns."
+    aggs = """
+      The aggregates, records `(name; col; op)`: the new column's `name`,
+      the column `col` it summarizes, and `op`, one of `"size"` (the number
+      of rows), `"count"` (the number of cells that are not `Nothing`),
+      `"sum"`, `"mean"` (a Float), `"min"`, `"max"`, `"first"` or `"last"`.
+      All but `"size"` skip `Nothing` cells, and all but `"size"` and
+      `"count"` give `Nothing` when all of a group's cells are `Nothing`.
+      Any other `op` is an error.
+      """
+    df = "The table."
+  )
+)
 groupBy keys aggs df = _groupIdx keys aggs (_p.map (\k -> _col df k) keys) df
 _groupIdx keys aggs kidx df = _groups keys aggs kidx df (_grouped kidx df.rows [] [])
 -- groups: {key; vals; rows} in first-appearance order (rows reversed)
@@ -184,19 +215,22 @@ _aggPresent op n vs = \
   (error ("dataframe: unknown aggregate " + op))))))))))
 _sum vs = fold (\a b -> a + b) 0 vs
 
--- Rows per distinct value of a column: {n; count}, most frequent first
+valueCounts :? "The number of rows for each distinct value of the column `n`: a table of the columns `n` and `count`, most frequent first (ties in order of first appearance)."
 valueCounts n df = sortByDesc "count" (groupBy [n] [(name = "count"; col = n; op = "size")] df)
 
--- count, mean, min and max of each numeric column
+describe :? "A summary of the numbers in each column of `df` that has any: a table with a row per such column and the columns `column` (its name), `count`, `mean` (a Float), `min` and `max`, over its number cells only."
 describe df = fromRecords (_p.map (\n -> _describeCol n (_p.filter (\v -> _isNumber v) (column n df))) (_p.filter (\n -> any (\v -> _isNumber v) (column n df)) df.names))
 _describeCol n vs = (column = n; count = len vs; mean = float (_sum vs) / float (len vs); min = _agg "min" vs; max = _agg "max" vs)
 
 -- ── Joining ──────────────────────────────────────────────────────
 
--- Rows of a and b with equal values in column key; b's other columns are
--- added (a name a already has gets the suffix _right)
+innerJoin :? (
+  summary = "The rows of `a` joined with each row of `b` that has an equal cell (of the same type) in the column `key`, in the order of `a`, then of `b`."
+  params = (key = "The column both tables have."; a = "The left table."; b = "The right table.")
+  returns = "A table of `a`'s columns, then `b`'s other columns; a name `a` already has gets the suffix `_right`. A row of `a` with no match is left out."
+)
 innerJoin key a b = _join 0 key a b
--- Every row of a, with b's columns Nothing where b has no match
+leftJoin :? "Like `innerJoin`, but a row of `a` with no match in `b` is kept once, with `Nothing` in `b`'s columns."
 leftJoin key a b = _join 1 key a b
 _join keepAll key a b = _joinIdx keepAll a b (_col a key) (_col b key) (_p.filter (\i -> i /= _col b key) (range 0 (len b.names)))
 _joinIdx keepAll a b ka kb others = _df (concat a.names (_p.map (\i -> _rightName a.names (_cell b.names i)) others)) (_joinRows keepAll a.rows b.rows ka kb others)

@@ -1,76 +1,96 @@
--- hypothesis: property-based testing for milang
---
--- Inspired by Python's Hypothesis. Provides random test case generation,
--- property checking, and automatic shrinking of failing inputs.
---
--- Usage:
---   hyp = import "hypothesis.mi"
---   main world =
---     world.io.println (hyp.check "commutative" 100 42
---       (hyp.genPair (hyp.genInt (0 - 100) 100) (hyp.genInt (0 - 100) 100))
---       (\p -> p.fst + p.snd == p.snd + p.fst))
---     0
---
--- Generators produce {val; s} records (value + next seed).
--- Properties are functions: value -> Bool (1=pass, 0=fail).
--- check/checkWith return result strings (like testing.mi).
+module :? """
+  Property-based testing, in the manner of Python's Hypothesis: inputs
+  made at random by generators, a property checked on each, and a failing
+  input shrunk to a smaller one that still fails.
+
+  - A seed is a positive integer; `nextSeed` steps it (a Park-Miller
+    generator).
+  - A generator is a function of a seed giving a record `(val = ...; s = ...)`:
+    the value made and the next seed. `genInt`, `genBool`, `genChar`,
+    `genOneOf`, `genList` and `genString` make values; `genPair`,
+    `genTriple` and `genMap` build generators from others.
+  - A property is a function of a value giving 1 when it holds, 0 when it
+    does not.
+  - A shrinker is a function of a value giving a list of smaller values to
+    try in its place: `shrinkInt`, `shrinkList`, `shrinkPair`, or
+    `shrinkNone` for none.
+
+  `check` and `checkWith` run a property on many inputs and give a result
+  string, starting with `PASS` or `FAIL` as `testing/testing.mi`'s do:
+
+      hyp = import "testing/hypothesis.mi"
+      main world =
+        world.io.println (hyp.check "commutative" 100 42
+          (hyp.genPair (hyp.genInt (0 - 100) 100) (hyp.genInt (0 - 100) 100))
+          (\p -> p.fst + p.snd == p.snd + p.fst))
+        0
+  """
 {charAt} = import "std/string"
 {at; init; push} = import "std/list"
 
 -- ── RNG (Park-Miller LCG, period 2^31-2) ──
 
 {abs} = import "std/math"
+nextSeed :? "The seed after `s`: `s * 48271 % 2147483647`. A seed of 0 stays 0, so seeds should be positive."
 nextSeed s = s * 48271 % 2147483647
 
 -- ── Core generators ──
 -- Each generator: seed -> {val; s}
 
+genInt :? "A generator of integers in `lo` .. `hi`, both included."
 genInt lo hi seed = (val = gv; s = gs)
   gs = nextSeed seed
   gv = lo + abs gs % (hi - lo + 1)
 
+genBool :? "A generator of 0 and 1."
 genBool seed = (val = bv; s = bs)
   bs = nextSeed seed
   bv = bs % 2
 
+genChar :? "A generator of one-character strings, lowercase ASCII letters `a` .. `z`."
 genChar seed = (val = cv; s = cs)
   cs = nextSeed seed
   cv = default "a" (charAt "abcdefghijklmnopqrstuvwxyz" (abs cs % 26))
 
--- genIntSized: generate int whose magnitude scales with size parameter
+genIntSized :? "A generator of integers in -`size` .. `size`."
 genIntSized size seed = genInt (0 - size) size seed
 
 -- ── Generator combinators ──
 
--- genPair: generate a pair of values
+genPair :? "A generator of pairs `(fst = ...; snd = ...)`, `fst` made by `ga` and `snd` by `gb`."
 genPair ga gb seed = (val = (fst = pa.val; snd = pb.val); s = pb.s)
   pa = ga seed
   pb = gb pa.s
 
--- genTriple: generate a triple
+genTriple :? "A generator of triples `(fst = ...; snd = ...; thd = ...)`, made by `ga`, `gb` and `gc`."
 genTriple ga gb gc seed = (val = (fst = ta.val; snd = tb.val; thd = tc.val); s = tc.s)
   ta = ga seed
   tb = gb ta.s
   tc = gc tb.s
 
--- genOneOf: pick from a list of values
+genOneOf :? "A generator of the elements of the non-empty list `xs`, each as likely."
 genOneOf xs seed = (val = ov; s = os)
   os = nextSeed seed
   oi = abs os % len xs
   ov = default 0 (at xs oi)
 
--- genMap: transform a generator's output
+genMap :? "A generator of `f` of what `gen` makes."
 genMap f gen seed = (val = f mg.val; s = mg.s)
   mg = gen seed
 
--- genList: generate a list of values
+genList :? (
+  summary = "A generator of lists of values made by `gen`."
+  params = (gen = "The generator of the elements."; min_len = "The fewest elements."; max_len = "The most elements.")
+)
 genList gen min_len max_len seed = fold (glStep gen) (glSeed glLen.s) (range 0 glLen.val)
   glLen = genInt min_len max_len seed
+glStep :? "One step of `genList`: the list so far in `acc` with one more value from `gen`, and the next seed."
 glStep gen acc _ = (val = push acc.val glV.val; s = glV.s)
   glV = gen acc.s
+glSeed :? "The start of `genList`'s fold: an empty list and the seed `s`."
 glSeed s = (val = []; s = s)
 
--- genString: generate a string of given length range
+genString :? "A generator of strings of `min_len` .. `max_len` lowercase ASCII letters."
 genString min_len max_len seed = (val = gsStr; s = gsChars.s)
   gsChars = genList genChar min_len max_len seed
   gsStr = fold (\acc c -> acc + c) "" gsChars.val
@@ -78,44 +98,65 @@ genString min_len max_len seed = (val = gsStr; s = gsChars.s)
 -- ── Shrinking ──
 -- Shrinkers: value -> list of smaller candidates
 
+shrinkInt :? "Smaller integers to try for `n`, nearer 0: none for 0; 0 and 1 .. `n` - 1 for `n` up to 3; otherwise 0, `n / 2` and `n - 1` (and the same toward 0 for negative `n`)."
 shrinkInt n = if (n == 0) ([]) (if (n > 0) (siPos n) (siNeg n))
   siPos n = if (n <= 3) (concat [0] (range 1 n)) (concat [0] (concat [n / 2] [n - 1]))
   siNeg n = if (n >= (0 - 3)) (concat [0] (map (\x -> 0 - x) (range 1 (abs n)))) (concat [0] (concat [n / 2] [n + 1]))
 
+shrinkList :? "Smaller lists to try for `xs`: `[[]]` when it has at most one element; otherwise the empty list, `xs` without its first element, and `init xs`."
 shrinkList xs = if (len xs <= 1) ([[]]) (concat [[]] (concat [default [] (tail xs)] [init xs]))
 
+shrinkPair :? (
+  summary = "Smaller pairs to try for the pair `p`: each of `sa`'s candidates for `p.fst` with `p.snd`, then each of `sb`'s for `p.snd` with `p.fst`."
+  params = (sa = "The shrinker of `fst`."; sb = "The shrinker of `snd`."; p = "A pair `(fst = ...; snd = ...)`.")
+)
 shrinkPair sa sb p = concat (map (\a -> (fst = a; snd = p.snd)) (sa p.fst)) (map (\b -> (fst = p.fst; snd = b)) (sb p.snd))
 
+shrinkNone :? "The shrinker that gives no candidates, so nothing is shrunk."
 shrinkNone _ = []
 
 -- ── Property testing engine ──
 
--- Run a single test: returns {passed; val; s}
+runOne :? "Test `prop` on one value made by `gen` from `seed`: a record of `passed` (what `prop` gave), `val` (the value) and `s` (the next seed)."
 runOne gen prop seed = (passed = prop ro.val; val = ro.val; s = ro.s)
   ro = gen seed
 
--- Try to shrink a failing input: take the first smaller candidate that still
--- fails and shrink it further, up to depth steps
+tryShrink :? (
+  summary = "A smaller failing input: the first of `shrink`'s candidates for `val` that still fails `prop`, shrunk again, up to `depth` times."
+  params = (prop = "The property."; shrink = "The shrinker."; val = "An input that fails `prop`."; depth = "How many times to shrink, at most.")
+  returns = "The smallest failing input found: `val` itself when no candidate fails."
+)
 tryShrink prop shrink val depth = if (depth <= 0) val (tsFind prop shrink val (shrink val) depth)
 
+tsFind :? "One step of `tryShrink`: `tryShrink` of the first of `candidates` that fails `prop`, or `original` when none does."
 tsFind prop shrink original candidates depth = \
   if (len candidates == 0) original \
   (if (prop (default original (head candidates)) == 0) \
     (tryShrink prop shrink (default original (head candidates)) (depth - 1)) \
     (tsFind prop shrink original (default [] (tail candidates)) depth))
 
--- Run N tests, stop on first failure
+rsStep :? "One step of `forAll`: the state `acc` after one more test of `prop` on a value from `gen`, or `acc` unchanged once a test has failed."
 rsStep gen prop acc _ = if (acc.failed == 1) acc (rsCheck gen prop acc)
   rsCheck gen prop acc = if (rsR.passed) (setField (setField acc "count" (acc.count + 1)) "s" rsR.s) (setField (setField (setField (setField acc "failed" 1) "count" (acc.count + 1)) "failing" rsR.val) "s" rsR.s)
     rsR = runOne gen prop acc.s
+rsSeed :? "The state `forAll` starts from: no tests run, none failed, and the seed `s`."
 rsSeed s = (count = 0; failed = 0; failing = 0; s = s)
 
+forAll :? (
+  summary = "Test `prop` on up to `n` values made by `gen`, stopping at the first that fails. `shrink` is not used."
+  params = (gen = "The generator."; shrink = "A shrinker (unused)."; prop = "The property."; n = "How many values to test."; seed = "The first seed.")
+  returns = "A record of `count` (the tests run), `failed` (1 when one failed, else 0), `failing` (the value that failed, or 0) and `s` (the next seed)."
+)
 forAll gen shrink prop n seed = fold (rsStep gen prop) (rsSeed seed) (range 0 n)
 
 -- ── User-facing API ──
 -- Returns result strings (consistent with testing.mi convention).
 
--- checkWith: run property test with custom shrinker
+checkWith :? (
+  summary = "Test a property on generated inputs, and shrink the first input that fails it."
+  params = (label = "The name of the test."; n = "How many inputs to test, at most."; seed = "The first seed, a positive integer."; gen = "The generator of inputs."; prop = "The property: 1 when it holds for an input."; shrink = "The shrinker, used up to 20 times on a failing input.")
+  returns = "`\"PASS: label (N tests)\"`, or `\"FAIL: label (after N tests)\"` with the failing input and what it shrank to on two more lines."
+)
 checkWith label n seed gen prop shrink = \
   if (cwR.failed == 0) \
     ("PASS: " + label + " (" + toString cwR.count + " tests)") \
@@ -123,5 +164,5 @@ checkWith label n seed gen prop shrink = \
   cwR = forAll gen shrink prop n seed
   cwS = if (cwR.failed == 1) (tryShrink prop shrink cwR.failing 20) (cwR.failing)
 
--- check: run property test without shrinking
+check :? "`checkWith` with no shrinking: test `prop` on up to `n` inputs made by `gen` from `seed`, giving the result string `checkWith` gives (a failing input is shown unshrunk)."
 check label n seed gen prop = checkWith label n seed gen prop shrinkNone

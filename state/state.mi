@@ -1,30 +1,49 @@
--- state: State Machine DSL
---
--- Define state machines with typed states and events, run transitions,
--- and query valid events. All pure (:~ []).
---
--- Usage:
---   m = machine "idle" [transition "idle" "start" "running", ...]
---   m2 = step m "start"    -- returns machine with new state
---   m3 = run m ["start", "pause", "resume"]  -- apply event sequence
+module :? """
+  Finite state machines: define states and the events that move between
+  them, apply events, and ask which events are valid. Everything is pure.
+
+  A machine is a record of its current `state`, its `rules` (made with
+  `transition`) and `table`, the rules encoded as a string for lookup.
+  States and events are strings; they must not contain `:` or `|`, which
+  the table uses as separators. An event with no rule from the current
+  state leaves the state unchanged; when several rules share a state and
+  an event, the first one applies.
+
+      sm = import "state/state.mi"
+      m = sm.machine "idle" [sm.transition "idle" "start" "running", \
+        sm.transition "running" "pause" "paused", \
+        sm.transition "paused" "resume" "running"]
+      m2 = sm.step m "start"                       -- in "running"
+      m3 = sm.run m ["start", "pause", "resume"]   -- in "running"
+      sm.validEvents m2                            -- ["pause"]
+  """
 {push} = import "std/list"
 
--- Create a transition rule
+transition :? "The rule that `event` moves a machine from the state `from` to the state `to`, as a record `(from; to; event)`."
 transition from event to = (from = from; to = to; event = event)
 
--- Build string-encoded lookup table from rules
 -- Format: |from:event:to|from:event:to|...
+btStep :? "`acc` with the rule `r` added as `from:event:to|` (the step `buildTable` folds with)."
 btStep acc r = acc + toString r.from + ":" + toString r.event + ":" + toString r.to + "|"
+buildTable :? "The lookup table of `rules`: the string `|from:event:to|from:event:to|...`, in order."
 buildTable rules = fold btStep "|" rules
 
--- Create a new machine with initial state and transition rules
+machine :? (
+  summary = "A machine in the state `initial_state`, following `rules`."
+  params = (initial_state = "The state it starts in."; rules = "A list of rules made with `transition`.")
+  returns = "A record of `state`, `rules` and `table` (the rules as `buildTable` encodes them)."
+)
 machine initial_state rules = (state = initial_state; rules = rules; table = buildTable rules)
 
 -- String-based rule lookup (avoids nested fold)
+lookupKey :? "The key a rule from `state` on `event` starts with in a table: `|state:event:`."
 lookupKey state event = "|" + state + ":" + event + ":"
+findToStart :? "The position in `tbl` just after the first occurrence of `key`."
 findToStart tbl key = (indexOf tbl key) + (len key)
+findToEnd :? "How far the next `|` in `tbl` is from the position `start`."
 findToEnd tbl start = indexOf (slice tbl start (len tbl)) "|"
 
+lookupRule :? "The target state of the first rule in the table `tbl` from `state` on `event`, or the empty string when there is none."
 lookupRule tbl state event = \
   if (indexOf tbl (lookupKey state event) < 0) ("") \
   (slice tbl \
@@ -32,40 +51,47 @@ lookupRule tbl state event = \
     ((findToStart tbl (lookupKey state event)) + \
      (findToEnd tbl (findToStart tbl (lookupKey state event)))))
 
--- Step: apply event, return new state string (or same if invalid)
+stepState :? "The state after `event` in the state `acc`, following the table `tbl`: `acc` itself when no rule applies."
 stepState tbl acc event = \
   if (lookupRule tbl acc event == "") (acc) (lookupRule tbl acc event)
 
--- Step: apply event to machine, return updated machine
+step :? "The machine `m` after `event`: its state changes when a rule applies and stays the same otherwise."
 step m event = setField m "state" (stepState m.table m.state event)
 
--- Run: apply sequence of events (invalid events are skipped)
+runState :? "The state after each of `events` in turn from the state `initial`, following the table `tbl`; events with no rule are skipped."
 runState tbl initial events = fold (stepState tbl) initial events
+run :? "The machine `m` after each of `events` in turn; events with no rule in the state reached are skipped."
 run m events = setField m "state" (runState m.table m.state events)
 
--- Get current state
+current :? "The state the machine `m` is in."
 current m = m.state
 
--- Check if machine is in a given state
+inState :? "1 if the machine `m` is in the state `s`, else 0."
 inState m s = toString m.state == toString s
 
--- Check if event is valid from current state
+canHandle :? "1 if some rule applies to `event` in the state `m` is in, else 0."
 canHandle m event = lookupRule m.table m.state event /= ""
 
--- List all valid events from current state
+veStep :? "`acc` with `rule`'s event added to its `events` when the rule is from `state` (the step `validEvents` folds with)."
 veStep state acc rule = \
   if (toString rule.from == toString state) \
     (setField acc "events" (push acc.events rule.event)) \
     (acc)
+veSeed :? "The start of `validEvents`'s fold: `(events = [])`."
 veSeed = (events = [])
+getEvents :? "The field `events` of `r`."
 getEvents r = r.events
+validEvents :? "The events that have a rule from the state `m` is in, in the order of the rules (an event with several rules appears once for each)."
 validEvents m = getEvents (fold (veStep m.state) veSeed m.rules)
 
--- List all reachable states from current state (one step)
+rsStep :? "`acc` with `rule`'s target added to its `states` when the rule is from `state` (the step `reachable` folds with)."
 rsStep state acc rule = \
   if (toString rule.from == toString state) \
     (setField acc "states" (push acc.states rule.to)) \
     (acc)
+rsSeed :? "The start of `reachable`'s fold: `(states = [])`."
 rsSeed = (states = [])
+getStates :? "The field `states` of `r`."
 getStates r = r.states
+reachable :? "The states one event away from the state `m` is in: the target of each rule from it, in the order of the rules."
 reachable m = getStates (fold (rsStep m.state) rsSeed m.rules)

@@ -1,48 +1,66 @@
--- packed: arrays of numbers packed in bytes, and structs laid out in them
---
---   packed = import "packed/packed.mi"
---   v = packed.f32s [1.5, 2.0, 0.25]       -- (fmt = "f32"; bytes = ..)
---   packed.count v                          -- 3
---   packed.at v 1                           -- Just (val = 2)
---   packed.toList v                         -- [1.5, 2, 0.25]
---   _ = pr.write p v.bytes                  -- the bytes, as a string
---
--- A packed array is a record (fmt; bytes): its numbers, each in the
--- format fmt (f32 f64 i8 i16 i32 i64 u8 u16 u32, little-endian), in the
--- string bytes. Packing and unpacking run at memory speed (milang's pack,
--- unpack and unpackAt builtins, milang 0.7.0 or newer).
---
--- A list of records becomes bytes laid out as GPU or C structs:
---
---   disk = packed.layout "wgsl" [packed.field "pos" "f32" 2, packed.field "vel" "f32" 2]
---   b = packed.structs disk [(pos = (x = 1.0; y = 2.0); vel = (x = 0.0; y = 0.5))]
---   packed.fromStructs disk b               -- the records back
---
--- A field is a number (n = 1: the record's field itself) or a vector of n
--- of them (2 to 4: its fields x y z w, or a list of n). Layouts: "wgsl"
--- (WGSL storage buffers, as std430: a vector of 2 is aligned to 2 numbers,
--- of 3 or 4 to 4; the struct to its largest field, and its size rounded
--- up to that), "c" (each number aligned to its size, as a C struct) and
--- "packed" (no padding at all).
+module :? """
+  Arrays of numbers packed in bytes, and records laid out in bytes as
+  GPU or C structs: for GPU buffers, binary files and other programs.
+
+  A packed array is a record `(fmt = ...; bytes = ...)`: its numbers, each
+  in the format `fmt`, one after another in the string `bytes`. The
+  formats are `"f32"`, `"f64"`, `"i8"`, `"i16"`, `"i32"`, `"i64"`, `"u8"`,
+  `"u16"` and `"u32"`, all little-endian. Packing and unpacking run at
+  memory speed: they are milang's `pack`, `unpack` and `unpackAt`
+  builtins, so the module needs milang 0.7.0 or newer (it checks with
+  `compat.require`).
+
+      packed = import "packed/packed.mi"
+      v = packed.f32s [1.5, 2.0, 0.25]   -- (fmt = "f32"; bytes = ...)
+      packed.count v                     -- 3
+      packed.at v 1                      -- Just 2.0
+      packed.toList v                    -- [1.5, 2.0, 0.25]
+      v.bytes                            -- the bytes: a string, to write to a file or a buffer
+
+  ## Structs
+
+  A list of records becomes bytes laid out as structs, one after another,
+  and back:
+
+      disk = packed.layout "wgsl" [packed.field "pos" "f32" 2, packed.field "vel" "f32" 2]
+      b = packed.structs disk [(pos = (x = 1.0; y = 2.0); vel = (x = 0.0; y = 0.5))]
+      packed.fromStructs disk b          -- the records back
+
+  A field (`field`) is one number (the record's field itself) or a vector
+  of 2 to 4 (the field's `x`, `y`, `z`, `w`, or a list of them). A layout
+  (`layout`) places the fields in one of three ways:
+
+  - `"wgsl"`: as WGSL storage buffers (std430). A number is aligned to its
+  size, a vector of 2 to twice that, a vector of 3 or 4 to four times;
+  the struct is aligned to its most-aligned field, and its size rounded
+  up to that.
+  - `"c"`: each number aligned to its size, as in a C struct.
+  - `"packed"`: no padding at all.
+  """
 compat = import "../compat/compat.mi"
 _l = import "std/list"
 _ = compat.require [compat.feature "pack"]
 
 -- ── Packed arrays ───────────────────────────────────────────────
 
--- | A packed array of the numbers xs, in format fmt
+of :? "A packed array of the numbers `xs`, each in the format `fmt` (`\"f32\"`, `\"i32\"`, ...)."
 of fmt xs = (fmt = fmt; bytes = pack fmt xs)
--- | The packed array that the bytes b are (a whole number of fmt's)
+fromBytes :? "The packed array of format `fmt` that the bytes `b` (a string) are; a length that is not a whole number of `fmt`'s numbers stops the program."
 fromBytes fmt b = if (len b % width fmt /= 0) \
   (error ("packed.fromBytes: " + toString (len b) + " bytes are not a whole number of " + fmt)) \
   (fmt = fmt; bytes = b)
+f32s :? "The numbers `xs` as a packed array of 32-bit floats."
 f32s xs = of "f32" xs
+f64s :? "The numbers `xs` as a packed array of 64-bit floats."
 f64s xs = of "f64" xs
+i32s :? "The numbers `xs` as a packed array of 32-bit signed integers."
 i32s xs = of "i32" xs
+u32s :? "The numbers `xs` as a packed array of 32-bit unsigned integers."
 u32s xs = of "u32" xs
+u8s :? "The numbers `xs` as a packed array of bytes (unsigned 8-bit integers)."
 u8s xs = of "u8" xs
 
--- | The bytes one number of format fmt takes
+width :? "The number of bytes one number of format `fmt` takes; an unknown format stops the program."
 width fmt = fmt ->
   "f32" = 4
   "f64" = 8
@@ -55,23 +73,27 @@ width fmt = fmt ->
   "u32" = 4
   _ = error ("packed: unknown format " + fmt)
 
--- | How many numbers v holds
+count :? "How many numbers the packed array `v` holds."
 count v = len v.bytes / width v.fmt
--- | The number at index i, as Maybe
+at :? "The number at index `i` of the packed array `v`: `Just` it, or `Nothing` when `i` is out of range."
 at v i = unpackAt v.fmt v.bytes i
--- | The number at index i, or d when i is out of range
+getOr :? "The number at index `i` of the packed array `v`, or `d` when `i` is out of range."
 getOr d v i = default d (at v i)
--- | Its numbers, as a list
+toList :? "The numbers of the packed array `v`, as a list."
 toList v = unpack v.fmt v.bytes
--- | The numbers from index i up to (not including) j
+sub :? "The packed array of the numbers of `v` from index `i` up to, not including, `j`."
 sub v i j = (fmt = v.fmt; bytes = slice v.bytes (i * width v.fmt) (j * width v.fmt))
--- | Two packed arrays of the same format, one after the other
+append :? "The numbers of `a` then those of `b`, one packed array; two different formats stop the program."
 append a b = if (a.fmt /= b.fmt) (error ("packed.append: " + a.fmt + " and " + b.fmt)) \
   (fmt = a.fmt; bytes = a.bytes + b.bytes)
 
 -- ── Structs ─────────────────────────────────────────────────────
 
--- | A field of a struct: name, its numbers' format, and how many (1 to 4)
+field :? (
+  summary = "A field of a struct, for `layout`."
+  params = (name = "The field's name in the records."; fmt = "Its numbers' format (`\"f32\"`, `\"u8\"`, ...)."; n = "How many numbers: 1 for a number, 2 to 4 for a vector. Anything else stops the program.")
+  returns = "A record `(name; fmt; n)`."
+)
 field name fmt n = if (n < 1 || n > 4) (error ("packed.field " + name + ": 1 to 4 numbers, not " + toString n)) \
   (name = name; fmt = fmt; n = n)
 
@@ -83,8 +105,11 @@ _align kind f = kind ->
   _ = error ("packed.layout: unknown kind " + kind + " (wgsl, c, packed)")
 _up x a = (x + a - 1) / a * a
 
--- | A struct's layout: each field at its offset, the struct's size (its
--- stride in an array) and alignment
+layout :? (
+  summary = "A struct's layout: where each field starts, and the struct's size and alignment."
+  params = (kind = "`\"wgsl\"`, `\"c\"` or `\"packed\"` (see the module's docs); another kind stops the program."; fields = "The fields (`field`), in order.")
+  returns = "A record: `kind`; `fields`, each with its `offset` in bytes added; `size`, the struct's size in bytes (its stride in an array, including padding at the end); and `align`."
+)
 layout kind fields =
   a = fold (\m f -> if (_align kind f > m) (_align kind f) m) 1 fields
   placed = _place kind fields 0 []
@@ -100,9 +125,17 @@ _place kind fields at acc = fields ->
 _numbers f v = if (f.n == 1) [v] (_vec f.n v)
 _vec n v = if (tag v == "Cons" || tag v == "Nil") v (_l.take n (map (\c -> default 0.0 (getField v c)) ["x", "y", "z", "w"]))
 
--- | The records xs packed as structs of a layout, one after another. (For
--- a hot path, the numbers by hand are faster: pack "f32" (flatMap (\r ->
--- [r.pos.x, r.pos.y, ..]) xs), about 1.4 us a struct against 5.)
+structs :? (
+  summary = """
+    The records `xs` packed as structs of the layout `l`, one after
+    another; padding is zeros. For a hot path, packing the numbers by hand
+    is faster, about 1.4 µs a struct against 5:
+
+        pack "f32" (flatMap (\r -> [r.pos.x, r.pos.y, r.vel.x, r.vel.y]) xs)
+    """
+  params = (l = "A layout (`layout`)."; xs = "The records: each has a field for each of the layout's, a number, or for a vector a record of `x`, `y`, `z`, `w` (missing ones are 0) or a list. A record without one stops the program.")
+  returns = "The bytes, as a string."
+)
 structs l xs = join "" (map (\r -> _struct l r) xs)
 _struct l r =
   parts = _parts l.fields r 0 []
@@ -120,7 +153,7 @@ _parts fields r at acc = fields ->
 _end fields = fold (\m p -> if (p.offset + width p.fmt * p.n > m) (p.offset + width p.fmt * p.n) m) 0 fields
 _zeros n = pack "u8" (map (\i -> 0) (range 0 n))
 
--- | The records packed in b as structs of a layout (vectors as x y z w)
+fromStructs :? "The records packed in the bytes `b` as structs of the layout `l`: a number for each one-number field, and a record of `x`, `y`, `z`, `w` (as many as it has) for each vector. Bytes after the last whole struct are ignored."
 fromStructs l b = map (\i -> _record l b (i * l.size)) (range 0 (len b / l.size))
 _record l b base = fold (\r f -> setField r f.name (_read f b (base + f.offset))) (()) l.fields
 _read f b o =

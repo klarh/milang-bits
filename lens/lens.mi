@@ -1,59 +1,75 @@
--- lens: functional optics for nested record access and update
---
--- Provides composable getters and setters for working with
--- deeply nested records without manual getField/setField chains.
+module :? """
+  Lenses: composable getters and setters for reading and updating deeply
+  nested records without chains of `getField` and `setField`.
+
+  A lens is a record `(get = ...; set = ...)`: `lens.get r` is the value it
+  focuses on in `r`, and `lens.set r v` is `r` with that value replaced by
+  `v`.
+  Make one with `field`, `fieldDefault` or `pathLens`, combine them with
+  `compose`, and use them with `view`, `set` and `over`.
+
+      l = import "lens/lens.mi"
+      person = (name = "Alice"; address = (city = "NYC"; zip = "10001"))
+      city = l.compose (l.field "address") (l.field "city")
+      l.view city person                        -- "NYC"
+      l.set city person "LA"                    -- person, with city "LA"
+      l.over (l.pathLens ["address", "zip"]) (\z -> z + "-5678") person
+
+  Some lenses are read-only: setting through `constant`, `pair` or
+  `lastLens` gives the record back unchanged.
+  """
 {drop; last; push} = import "std/list"
 
--- A lens is a record {get, set} where:
---   get : record -> value
---   set : record -> value -> record
-
--- Create a lens for a field name
+fieldGet :? "The field `name` of the record `r`, which must have it (the getter of `field`)."
 fieldGet name r = (getField r name).val
+field :? "The lens on the field `name` of a record: `get` requires the field; `set` adds or replaces it."
 field name = (get = fieldGet name; set = (\r v -> setField r name v))
 
--- Create a lens with a custom default for missing fields
+fieldDefault :? "The lens on the field `name` of a record, whose `get` gives `dflt` when the record has no such field; `set` adds or replaces it."
 fieldDefault name dflt = (get = (\r -> default dflt (getField r name)); \
   set = (\r v -> setField r name v))
 
--- Compose two lenses: outer.inner
--- compose (field "a") (field "b") accesses r.a.b
+compose :? (
+  summary = "The lens through `outer` and then `inner`: `compose (field \"a\") (field \"b\")` focuses on `r.a.b`."
+  params = (outer = "The lens on the outer part."; inner = "The lens on the part inside it.")
+  returns = "A lens whose `set` updates the inner value and puts the changed outer part back."
+)
 compose outer inner = \
   (get = (\r -> inner.get (outer.get r)); \
    set = (\r v -> outer.set r (inner.set (outer.get r) v)))
 
--- View through a lens
+view :? "The value `lens` focuses on in `r`."
 view lens r = lens.get r
 
--- Set through a lens
+set :? "`r` with the value `lens` focuses on replaced by `v`."
 set lens r v = lens.set r v
 
--- Modify through a lens (apply function to focused value)
+over :? "`r` with the value `lens` focuses on replaced by `f` of it."
 over lens f r = lens.set r (f (lens.get r))
 
--- Identity lens (returns the whole record)
+idLens :? "The lens on the whole value: `get` gives it unchanged, and `set` replaces it."
 idLens = (get = (\r -> r); set = (\r v -> v))
 
--- Constant lens (always returns a fixed value, set is no-op)
+constant :? "A read-only lens whose `get` always gives `v`; `set` gives the record back unchanged."
 constant v = (get = (\r -> v); set = (\r x -> r))
 
--- Pair of lenses: view both at once (returns [a, b])
+pair :? "A read-only lens viewing through `l1` and `l2` at once: `get` gives the list `[a, b]` of both values; `set` gives the record back unchanged."
 pair l1 l2 = (get = (\r -> [l1.get r, l2.get r]); \
   set = (\r v -> r))
 
--- Lens that maps a function over the viewed value (read-only transform)
+mapped :? "`lens` with `f` applied to what `get` gives; `set` is `lens`'s own, so it stores the value given, untransformed."
 mapped f lens = (get = (\r -> f (lens.get r)); set = lens.set)
 
--- Lens for first element of a list
+firstLens :? "A lens on the first element of a list: `get` gives it, or 0 for an empty list. Setting `v` in `xs` gives `v` followed by the rest of `xs` nested as one element (`[v, drop 1 xs]`), not `xs` with its head replaced."
 firstLens = (get = (\xs -> default 0 (head xs)); set = (\xs v -> push [v] (drop 1 xs)))
 
--- Lens for last element of a list
+lastLens :? "A read-only lens on the last element of a list: `get` gives it, or 0 for an empty list; `set` gives the list back unchanged."
 lastLens = (get = (\xs -> default 0 (last xs)); set = (\xs v -> xs))
 
--- Path lens: access nested fields via list of names
--- pathLens ["a", "b", "c"] accesses r.a.b.c
+pathStep :? "`acc` composed with the lens on the field `name` (the step `pathLens` folds with)."
 pathStep acc name = compose acc (field name)
+pathLens :? "The lens through the nested fields `names`, outermost first: `pathLens [\"a\", \"b\", \"c\"]` focuses on `r.a.b.c`; an empty list gives `idLens`."
 pathLens names = fold pathStep idLens names
 
--- Conditional set: only set if predicate on new value is true
+setIf :? "`set lens r v` (`r` with the value `lens` focuses on replaced by `v`) when `pred v` holds; otherwise `r` unchanged."
 setIf lens pred r v = if (pred v) (set lens r v) (r)

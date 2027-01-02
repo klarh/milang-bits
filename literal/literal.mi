@@ -1,35 +1,36 @@
--- literal: milang values as milang source, and back
+-- literal: milang values as milang source, and back (show, read, module)
 --
--- show writes a value as the milang expression that makes it, and read
--- reads such text back, making each tagged record with its constructor,
--- as msgpack's load does (they share the rules: see msgpack.mi).
---
---   lit = import "literal/literal.mi"
---   Shape = {Circle r; Rect w h; Dot}
---   lit.show [Circle 1.5, Dot]          -- "[Circle (r = 1.5), Dot ()]"
---   lit.read Shape "[Circle (r = 1.5), Dot ()]"   -- Ok [Circle (r = 1.5), Dot]
---   world.fs.write.file "shapes.mi" (lit.module shapes)
---
--- A file module writes is a module, value = ..., so a program can also
--- import it: (import "shapes.mi").value is then folded in at compile time,
--- with no reading at run time. A record written Circle (r = 1.5) is a
--- tagged-record literal, made without the constructor, so an import does
--- not check it against a union as read does. Importing data runs no code
--- with effects: a module is given no world.
---
--- What show writes: Ints and Floats as literals (a Float always with a
--- point or an exponent, so it reads back as a Float; infinities and NaN as
--- (1.0 / 0.0), (-1.0 / 0.0) and (0.0 / 0.0)), Strs quoted (bytes that are
--- not UTF-8 as fromByte n, joined with +), lists [a, b], records
--- (a = 1; b = 2), tuples (a, b) and (a,), and a tagged record as its tag
--- and fields, Circle (r = 1.5) and Dot (). A function cannot be written:
--- show stops with an error.
+-- (This module has no module docstring: it has a name `module` of its own,
+-- and milang takes `module :?` as that name's docstring. Its documentation
+-- is in the docstrings of show, read and module.)
 
 mp = import "../msgpack/msgpack.mi"
 
 -- ── Writing ──────────────────────────────────────────────────────
 
--- The milang expression for a value
+show :? """
+  A value as the milang expression that makes it; `read` reads it back,
+  making each tagged record with its constructor.
+
+      lit = import "literal/literal.mi"
+      Shape = {Circle r; Rect w h; Dot}
+      lit.show [Circle 1.5, Dot]          -- "[Circle (r = 1.5), Dot ()]"
+      lit.read Shape "[Circle (r = 1.5), Dot ()]"   -- Ok [Circle (r = 1.5), Dot]
+
+  What it writes:
+
+  - `Int`s and `Float`s as literals; a `Float` always with a point or an
+    exponent, so it reads back as a `Float`, and infinities and NaN as
+    `(1.0 / 0.0)`, `(-1.0 / 0.0)` and `(0.0 / 0.0)`.
+  - `Str`s quoted, with bytes that are not UTF-8 text as `fromByte n`,
+    joined with `+`.
+  - Lists as `[a, b]`, records as `(a = 1; b = 2)`, and tuples as
+    `(a, b)` and `(a,)`.
+  - A tagged record as its tag and fields: `Circle (r = 1.5)` and
+    `Dot ()`.
+
+  A function cannot be written: `show` stops with an error.
+  """
 show v = _showKind (typeOf v) v
 _showKind k v = k ->
   "Int" = toString v
@@ -38,7 +39,19 @@ _showKind k v = k ->
   "Record" = _rec (tag v) v
   _ = error ("literal.show: a " + k + " cannot be written")
 
--- A file of the value: a module, value = ...
+module :? """
+  A file of the value: a module, `value = ...` with the value as `show`
+  writes it. `read` reads it back, and a program can also import it:
+  `(import "shapes.mi").value` is then folded in at compile time, with no
+  reading at run time.
+
+      world.fs.write.file "shapes.mi" (lit.module shapes)
+
+  A record written `Circle (r = 1.5)` is a tagged-record literal, made
+  without the constructor, so an import does not check it against a
+  union as `read` does. Importing data runs no code with effects: a module
+  is given no world.
+  """
 module v = "value = " + show v + "\n"
 
 _float x = \
@@ -105,10 +118,22 @@ _in c lo hi = c >= lo && c <= hi
 
 -- ── Reading ──────────────────────────────────────────────────────
 
--- The value the text holds (an expression as show writes it, or a module
--- as module writes it): Ok value, or Err msg with the line and column.
--- unions are the unions whose constructors it may name, as for
--- msgpack.load: one, or a tuple or record of them.
+read :? (
+  summary = """
+    The value text holds: an expression as `show` writes it, or a module
+    as `module` writes it. Each tagged record is made with a constructor
+    of its tag that has its fields, from the unions given or `Bool`,
+    `Maybe` and `Result`, as `mp.load` does (they share the rules). A tag
+    in none of the unions, or fields that are no such constructor's, are
+    an `Err`, never a guess. Reading runs no code but the constructors
+    given.
+    """
+  params = (
+    unions = "The unions whose constructors the text may name: one (`Shape`), or a tuple or record of them (`(Shape, Color)`)."
+    text = "The text to read. Spaces, newlines and `--` comments between tokens are skipped."
+  )
+  returns = "`Ok` the value, or `Err msg`: with the line and column where the text is not what `show` writes."
+)
 read unions text = _then (_parse text) (\m -> _named (mp.fromMsg unions m))
 -- (msgpack's errors under this module's name)
 _named r = r -> Ok = r; Err = Err ("literal.read: " + join "" (_after (split r.msg "msgpack.load: ")))

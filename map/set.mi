@@ -1,36 +1,57 @@
--- set: persistent ordered sets, built on map.mi
---
---   s = import "map/set.mi"
---   xs = s.fromList [3, 1, 2, 3]
---   s.toList xs        -- [1, 2, 3]
---   s.member 2 xs      -- 1
+module :? """
+  Persistent ordered sets, built on the trees of `map/map.mi`: membership,
+  insertion and deletion in O(log n).
+
+  A set is a map (`m`) whose keys are the elements, each with the value 1.
+  Elements are any values ordered by `<` (integers, floats, strings), kept
+  without repeats and in ascending order. A set is immutable: every
+  operation gives a new set and leaves the one it was given unchanged.
+
+      s = import "map/set.mi"
+      xs = s.fromList [3, 1, 2, 3]
+      s.toList xs        -- [1, 2, 3]
+      s.member 2 xs      -- 1
+  """
 
 m = import "map.mi"
 
+empty :? "The empty set."
 empty = m.empty
+singleton :? "The set of the one element `x`."
 singleton x = m.singleton x 1
+insert :? "The set with `x` added (unchanged when it is there already)."
 insert x s = m.insert x 1 s
+delete :? "The set without `x` (unchanged when it is not there)."
 delete x s = m.delete x s
+member :? "1 when `x` is in the set, otherwise 0."
 member x s = m.member x s
+size :? "The number of elements (counted in O(n))."
 size s = m.size s
+isEmpty :? "1 for the empty set, otherwise 0."
 isEmpty s = m.isEmpty s
 
--- Elements in ascending order
+toList :? "The elements as a list, in ascending order."
 toList s = m.keys s
+fromList :? "A set of a list's elements, without repeats."
 fromList xs = fold (\acc x -> insert x acc) empty xs
 
+union :? "The set of the elements in `a`, in `b` or in both."
 union a b = m.union a b
+intersection :? "The set of the elements in both `a` and `b`."
 intersection a b = m.filterWithKey (\k _ -> member k b) a
+difference :? "The set of the elements in `a` but not in `b`."
 difference a b = m.filterWithKey (\k _ -> member k b == 0) a
+isSubset :? "1 when every element of `a` is in `b`, otherwise 0."
 isSubset a b = len (filter (\x -> member x b == 0) (toList a)) == 0
 
--- Keep the elements where pred is true
+filter_ :? "The set of the elements for which `pred` is true."
 filter_ pred s = m.filterWithKey (\k _ -> pred k) s
--- Apply f to every element (the result may be smaller)
+map_ :? "The set of `f` of each element; smaller than `s` when `f` gives some elements the same value."
 map_ f s = fromList (map f (toList s))
 
--- The smallest / largest element, or Nothing
+minElem :? "The smallest element: `Just` it, or `Nothing` for the empty set."
 minElem s = _keyOf (m.minEntry s)
+maxElem :? "The largest element: `Just` it, or `Nothing` for the empty set."
 maxElem s = _keyOf (m.maxEntry s)
 _keyOf r = r ->
   Nothing = Nothing

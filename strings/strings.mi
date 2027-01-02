@@ -1,41 +1,56 @@
--- strings: string helpers beyond the builtins and std/string
---
---   s = import "strings/strings.mi"
---   s.padLeft 5 "0" "42"            -- "00042"
---   s.snakeToCamel "pad_left"       -- "padLeft"
+module :? """
+  String helpers beyond the builtins and `std/string`: repeating, padding,
+  counting, ASCII character classes and case conversions.
+
+      s = import "strings/strings.mi"
+      s.padLeft 5 "0" "42"            -- "00042"
+      s.snakeToCamel "pad_left"       -- "padLeft"
+
+  Lengths and widths count bytes, and the character classes know ASCII
+  only.
+  """
 
 {words; unwords} = import "std/string"
 
--- s repeated n times
+repeat :? "`s` repeated `n` times; empty when `n` is 0 or less."
 repeat s n = join "" (map (\_ -> s) (range 0 n))
 repeat :: Str : Num : Str
 
--- s padded on the left / right / both sides with fill to width (bytes)
+padLeft :? "`s` with `fill` (one character) added on the left until it is `width` bytes long; `s` unchanged when it is already that long."
 padLeft width fill s = repeat fill (width - len s) + s
+padRight :? "`s` with `fill` (one character) added on the right until it is `width` bytes long; `s` unchanged when it is already that long."
 padRight width fill s = s + repeat fill (width - len s)
+center :? "`s` with `fill` (one character) added on both sides until it is `width` bytes long, the odd one out on the right; `s` unchanged when it is already that long."
 center width fill s = repeat fill ((width - len s) / 2) + s + repeat fill (width - len s - (width - len s) / 2)
 
--- How many times sub occurs in s (without overlapping)
+occurrences :? "How many times `sub` occurs in `s`, not overlapping (`occurrences \"aa\" \"aaaa\"` is 2); 0 for an empty `sub`."
 occurrences sub s = if (len sub == 0) 0 (len (split s sub) - 1)
 
--- Whether s is empty or only whitespace
+isBlank :? "Whether `s` is empty or only whitespace."
 isBlank s = len (trim s) == 0
 
--- Character classes of a one-character string (ASCII)
+isDigit :? "Whether `c` is one character, an ASCII digit `0`–`9`."
 isDigit c = _isClass c 48 57
+isUpper :? "Whether `c` is one character, an ASCII upper-case letter `A`–`Z`."
 isUpper c = _isClass c 65 90
+isLower :? "Whether `c` is one character, an ASCII lower-case letter `a`–`z`."
 isLower c = _isClass c 97 122
+isAlpha :? "Whether `c` is one character, an ASCII letter."
 isAlpha c = isUpper c || isLower c
+isAlnum :? "Whether `c` is one character, an ASCII letter or digit."
 isAlnum c = isAlpha c || isDigit c
+isSpace :? "Whether `c` is a space, tab, newline or carriage return."
 isSpace c = c == " " || c == "\t" || c == "\n" || c == "\r"
 _isClass c lo hi = len c == 1 && default 0 (byteAt c 0) >= lo && default 0 (byteAt c 0) <= hi
 
--- The first letter upper case; every word's first letter upper case
+capitalize :? "`s` with its first character in upper case."
 capitalize s = toUpper (slice s 0 1) + slice s 1 (len s)
+titleCase :? "`s` with the first character of each space-separated word in upper case; the spaces are kept."
 titleCase s = unwords (map capitalize (words s))
 
--- snake_case to camelCase and back
+snakeToCamel :? "A `snake_case` name in `camelCase`: each part after an underscore capitalized, the underscores dropped."
 snakeToCamel s = _snakeToCamel (split s "_")
 _snakeToCamel parts = parts -> Nil = ""; Cons h t = h + join "" (map capitalize t)
+camelToSnake :? "A `camelCase` name in `snake_case`: each upper-case letter made lower case with an underscore before it, a leading one too (`PadLeft` gives `_pad_left`)."
 camelToSnake s = join "" (map (\c -> if (isUpper c) ("_" + toLower c) c) (_bytes s))
 _bytes s = map (\i -> slice s i (i + 1)) (range 0 (len s))

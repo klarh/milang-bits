@@ -1,35 +1,53 @@
--- template: Mustache-style templates (https://mustache.github.io)
---
---   tpl = import "template/template.mi"
---   tpl.render "Hello {{name}}!{{#items}} [{{.}}]{{/items}}" {name = "Ann"; items = ["a", "b"]}
---   -- Ok "Hello Ann! [a] [b]"
---
--- Data is any milang value: records (fields by name, dotted names like
--- {{user.name}} look inside), lists, Maybe, strings and numbers.
---
---   {{name}}          the value, HTML-escaped
---   {{{name}}}        the value as it is ({{& name}} too)
---   {{#name}}..{{/name}}  a list: the inside once per element (the element
---                     becomes the context, {{.}} is the element itself);
---                     Nothing, an empty list, 0, "" or False: skipped;
---                     anything else: the inside once with the value as context
---   {{^name}}..{{/name}}  the inside only when the value is missing or false
---   {{! comment }}    nothing
---   {{> name}}        a partial: another template, from the list given to
---                     renderWith (indented like the tag when it stands alone)
---
--- Names are looked up in the innermost context first, then outward, as in
--- Mustache. Section, comment and partial tags alone on a line take the
--- whole line with them. Changing the delimiters ({{=<% %>=}}) and lambdas
--- are not supported.
+module :? """
+  [Mustache](https://mustache.github.io) templates, rendered with any
+  milang value as the data.
+
+      tpl = import "template/template.mi"
+      tpl.render "Hello {{name}}!{{#items}} [{{.}}]{{/items}}" (name = "Ann"; items = ["a", "b"])
+      -- Ok "Hello Ann! [a] [b]"
+
+  The data is any milang value: records (fields by name, and dotted names
+  like `{{user.name}}` look inside), lists, `Maybe`, strings, numbers and
+  booleans. The tags:
+
+  - `{{name}}`: the value, HTML-escaped;
+  - `{{{name}}}` or `{{& name}}`: the value as it is;
+  - `{{#name}}…{{/name}}`: a section. For a list, the inside once for each
+  item, the item becoming the context (`{{.}}` is the item itself);
+  for `Nothing`, a missing name, an empty list, 0, `""` or `False`,
+  nothing; for anything else, the inside once with the value as the
+  context;
+  - `{{^name}}…{{/name}}`: an inverted section, the inside only when the
+  value is missing or one of those false ones;
+  - `{{! comment }}`: nothing;
+  - `{{> name}}`: a partial, another template from the list given to
+  `renderWith`, indented like the tag when the tag stands alone on its
+  line.
+
+  Names are looked up in the innermost context first, then outward, as in
+  Mustache. Section, comment and partial tags alone on a line take the
+  whole line with them. Changing the delimiters (`{{=<% %>=}}`) and
+  lambdas are not supported.
+  """
 
 {startsWith} = import "std/string"
 
+Node :? """
+  A piece of a compiled template:
+
+  - `NText s`: text, output as it is;
+  - `NVar name raw`: a `{{name}}` tag; `raw` is 1 for `{{{name}}}` or
+  `{{& name}}` (not escaped), 0 otherwise;
+  - `NSection name inverted body`: a section, `inverted` 1 for `{{^name}}`
+  and 0 for `{{#name}}`, with the nodes inside it as `body`;
+  - `NPartial name indent`: a `{{> name}}` tag, with the blanks before it
+  when it stands alone on its line (else `""`).
+  """
 Node = {NText s; NVar name raw; NSection name inverted body; NPartial name indent}
 
 -- ── Escaping ─────────────────────────────────────────────────────
 
--- Escape & < > " ' for HTML
+escapeHtml :? "`s` escaped for HTML: `&`, `<`, `>`, `\"` and `'` become character references."
 escapeHtml s = replace (replace (replace (replace (replace s "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;") "'" "&#39;"
 
 -- ── Parsing ──────────────────────────────────────────────────────
@@ -116,7 +134,11 @@ _section tk inner closing acc = \
   if (not inner.ok) inner \
   (_nodes inner.rest closing (Cons (NSection tk.text (if (tk.kind == "^") 1 0) inner.nodes) acc))
 
--- Parse a template: Ok nodes, or Err msg
+compile :? (
+  summary = "A template parsed once, to render many times with `renderNodes`."
+  params = (src = "The template's text.")
+  returns = "`Ok` with the list of `Node` values, or `Err msg` for a malformed template: a tag not closed, a section not closed or closed by the wrong name, or a change of delimiters."
+)
 compile src = _compiled (_tokens src)
 _compiled r = r ->
   Ok = _tree (_nodes r.value "" [])
@@ -198,13 +220,29 @@ _indent ind src = if (len ind == 0) src (ind + _indentRest ind src)
 _indentRest ind src = _indentJoin ind (split src "\n")
 _indentJoin ind lines = join "\n" (Cons (default "" (head lines)) (map (\l -> if (len l > 0) (ind + l) l) (default [] (tail lines))))
 
--- Render compiled nodes with data and partials ([{name; template}])
+renderNodes :? (
+  summary = "The text of a compiled template."
+  params = (
+    nodes = "The nodes `compile` gave."
+    data = "The data: the outermost context."
+    partials = "The partials, a list of records `(name = …; template = …)` of a name and a template's text; `[]` for none."
+  )
+  returns = "The text. A partial not in the list, one that does not compile, or one more than 50 partials deep renders as nothing."
+)
 renderNodes nodes data partials = _render nodes [data] partials 0
 
--- Render a template with data: Ok text, or Err msg for a malformed template
+render :? "The template `src` rendered with `data`: `Ok` with the text, or `Err msg` for a malformed template (as `compile` finds it). `{{> name}}` partials render as nothing: use `renderWith` for them."
 render src data = renderWith [] src data
 
--- Render with partials: a list of {name; template}
+renderWith :? (
+  summary = "The template `src` rendered with `data` and partials."
+  params = (
+    partials = "A list of records `(name = …; template = …)`: the template's text for each `{{> name}}`."
+    src = "The template's text."
+    data = "The data: the outermost context."
+  )
+  returns = "`Ok` with the text, or `Err msg` for a malformed template, as `compile` finds it (a partial's problems leave it out instead, as `renderNodes` says)."
+)
 renderWith partials src data = _rendered (compile src) data partials
 _rendered r data partials = r ->
   Ok = Ok (renderNodes r.value data partials)

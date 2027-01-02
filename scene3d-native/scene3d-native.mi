@@ -1,35 +1,39 @@
--- scene3d-native: scene3d's scenes drawn in windows of their own, with
--- wgpu-native (WebGPU in C: Vulkan, Metal or DX12 underneath)
---
---   scene = import "scene3d-native/scene3d-native.mi"
---   app world =
---     _ = scene.open world (id = "s"; width = 640; height = 360; title = "A ring")
---     _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
---     ...
---   main world = app (scene.world world)
---
--- world w is w with its page a renderer, milang-scene3d, started with
--- w.process: each scene opened is a window; what is sent to the page goes
--- to it, and what it says (frames, pointers, keys, scene.ready and
--- scene.data) comes back as the page's messages, to page.recv and
--- page.serve (and so to loom). The rest of scene3d is scene3d-core's (see
--- there), the same as on a page with scene3d-web: a program drawing on
--- one draws on the other, given this world. page.set (a page's HTML) does
--- nothing here. Closing a window sends (kind = "scene.closed"; data =
--- (id)); page.serve ends the program when the renderer ends.
---
--- The renderer is a C program in this package (renderer.c, with its
--- Makefile): it needs wgpu-native and GLFW, and is found as
--- milang-scene3d on the PATH unless worldWith names it:
---
---   main world = app (scene.worldWith world (renderer = "./milang-scene3d"; offscreen = False))
---
--- offscreen: no windows, each scene drawn to an image of its size (for
--- tests: pixel world id x y asks for a pixel's colour, a "scene.pixel"
--- message (id; x; y; rgba: "r,g,b,a") back).
---
--- Invariants: the renderer is reached only through w.process, so a
--- function that draws uses what it is given, as world.page does on a page.
+module :? """
+  scene3d's scenes drawn in windows of their own, with wgpu-native
+  (WebGPU in C: Vulkan, Metal or DX12 underneath).
+
+  `world w` is `w` with its page a renderer, `milang-scene3d`, started
+  with `w.process`: each scene opened is a window; what is sent to the
+  page goes to it, and what it says (frames, pointers, keys,
+  `scene.ready` and `scene.data`) comes back as the page's messages, to
+  `page.recv` and `page.serve` (and so to loom). The rest of scene3d is
+  scene3d-core's, re-exported here (`open`, `mesh`, `draw`, `box`,
+  `camera`, `item`, `kernel`, ...; see there), the same as on a page with
+  scene3d-web: a program drawing on one draws on the other, given this
+  world. `page.set` (a page's HTML) does nothing here. Closing a window
+  sends `(kind = "scene.closed"; data = (id))`; `page.serve` ends the
+  program when the renderer ends.
+
+      scene = import "scene3d-native/scene3d-native.mi"
+      app world =
+        _ = scene.open world (id = "s"; width = 640; height = 360; title = "A ring")
+        _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
+        ...
+      main world = app (scene.world world)
+
+  The renderer is a C program in this package (`renderer.c`, with its
+  Makefile: `make -C scene3d-native WGPU=...`): it needs wgpu-native and
+  GLFW, and is found as `milang-scene3d` on the `PATH` unless `worldWith`
+  names it:
+
+      main world = app (scene.worldWith world (renderer = "./milang-scene3d"; offscreen = False))
+
+  Offscreen, there are no windows: each scene is drawn to an image of its
+  size (for tests: `pixel` asks for a pixel's color).
+
+  The renderer is reached only through `w.process`, so a function that
+  draws uses what it is given, as `world.page` does on a page.
+  """
 {shader; frame; camera; orthographic; depthInto; imageWith; light; defaultLight; lights; sunLight; pointLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; define; read; isData; isReady; isFrame; isPointer \
@@ -41,10 +45,13 @@ compat = import "../compat/compat.mi"
 _l = import "std/list"
 _ = compat.require [compat.feature "pack"]
 
--- | w, its page the renderer: windows (see above)
+world :? "`w` with its page the renderer (`milang-scene3d` on the `PATH`), drawing in windows: `worldWith w ()`. Needs `w.process`; the program stops with an error when the renderer cannot be started."
 world w = worldWith w (())
--- | world, with options: renderer (the program: "milang-scene3d"),
--- offscreen (False)
+worldWith :? (
+  summary = "`w` with its page a renderer started with `w.process`, with options. The program stops with an error when the renderer cannot be started."
+  params = (w = "The program's world; `w.process` starts and talks to the renderer."; opts = "A record of options, each optional: `renderer` (the program to run: `\"milang-scene3d\"`, found on the `PATH`, unless given) and `offscreen` (`True` to draw without windows, each scene to an image of its size; `False` unless given).")
+  returns = "`w`, its `page` the renderer."
+)
 worldWith w opts =
   cmd = default "milang-scene3d" (getField opts "renderer")
   args = if (default False (getField opts "offscreen")) ["--offscreen"] []
@@ -52,8 +59,11 @@ worldWith w opts =
     Ok {value} = w <- (page = _page w value)
     Err {msg} = error ("scene3d-native: " + cmd + ": " + msg)
 
--- | A pixel's colour, asked for (offscreen or not): a "scene.pixel"
--- message (id; x; y; rgba "r,g,b,a"; "" if nothing is drawn there yet)
+pixel :? (
+  summary = "Ask for the color of a pixel of a scene, offscreen or not. The answer comes back as a message `(kind = \"scene.pixel\"; data = (id; x; y; rgba))`, `rgba` a string `\"r,g,b,a\"` (`\"\"` when nothing is drawn there yet)."
+  params = (world = "A world from `world` or `worldWith`."; id = "The scene's id."; x = "The pixel's column."; y = "Its row.")
+  returns = "What `world.page.send` gives."
+)
 pixel world id x y = world.page.send (kind = "scene.pixel"; data = (id = id; x = x; y = y))
 
 -- (the page: what world.page is on a page, the renderer behind it)

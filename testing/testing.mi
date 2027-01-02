@@ -1,63 +1,81 @@
--- testing: lightweight test assertions for milang
---
--- Returns "PASS" or "FAIL:reason" strings, so results print directly and
--- compose with startsWith "PASS".
+module :? """
+  Lightweight test assertions.
+
+  Each assertion gives a result string: `"PASS"`, or `"FAIL: "` followed
+  by the reason. Results print directly, `fmt` labels them, and
+  `isPass` and `countPassed` check them. Values are compared as `toString`
+  shows them where noted, so lists and records compare by content.
+
+      t = import "testing/testing.mi"
+      main world =
+        world.io.println (t.fmt "addition" (t.eq (1 + 2) 3))     -- PASS: addition
+        world.io.println (t.fmt "length" (t.hasLength [1, 2] 3))
+                                          -- FAIL: length -- length 2 not 3
+
+  For property-based tests, with generated inputs and shrinking, see
+  `testing/hypothesis.mi`.
+  """
 
 {startsWith} = import "std/string"
 
--- Assert equality (compares via toString)
+eq :? "`\"PASS\"` when `a` (the value got) and `b` (the value expected) show the same under `toString`; otherwise a failure naming both."
 eq a b = if (toString a == toString b) ("PASS") ("FAIL: expected " + toString b + ", got " + toString a)
 
--- Assert not equal
+neq :? "`\"PASS\"` when `got` and `expected` show differently under `toString`; otherwise a failure."
 neq got expected = \
   if (toString got /= toString expected) ("PASS") \
     ("FAIL: expected not " + toString expected)
 
--- Assert truthy
+ok :? "`\"PASS\"` when `val` is truthy (anything but `0`, `0.0`, `\"\"`, `False`, `[]` and `Nothing`, as `if` sees it); otherwise a failure showing it."
 ok val = if (val) ("PASS") ("FAIL: expected truthy, got " + toString val)
 
--- Assert falsy
+notOk :? "`\"PASS\"` when `val` is falsy (`0`, `0.0`, `\"\"`, `False`, `[]` or `Nothing`, as `if` sees it); otherwise a failure showing it."
 notOk val = if (val) ("FAIL: expected falsy, got " + toString val) ("PASS")
 
--- Assert greater than
+gt :? "`\"PASS\"` when `a > b`; otherwise a failure showing both."
 gt a b = if (a > b) ("PASS") ("FAIL: " + toString a + " not > " + toString b)
 
--- Assert less than
+lt :? "`\"PASS\"` when `a < b`; otherwise a failure showing both."
 lt a b = if (a < b) ("PASS") ("FAIL: " + toString a + " not < " + toString b)
 
--- Assert greater than or equal
+gte :? "`\"PASS\"` when `a >= b`; otherwise a failure showing both."
 gte a b = if (a >= b) ("PASS") ("FAIL: " + toString a + " not >= " + toString b)
 
--- Assert less than or equal
+lte :? "`\"PASS\"` when `a <= b`; otherwise a failure showing both."
 lte a b = if (a <= b) ("PASS") ("FAIL: " + toString a + " not <= " + toString b)
 
--- Assert string contains
+strContains :? "`\"PASS\"` when the string `haystack` contains `needle`; otherwise a failure naming `needle`."
 strContains haystack needle = \
   if (indexOf haystack needle >= 0) ("PASS") \
     ("FAIL: missing \"" + needle + "\"")
 
--- Assert starts with
+strStarts :? "`\"PASS\"` when the string `haystack` starts with `prefix`; otherwise a failure naming `prefix`."
 strStarts haystack prefix = \
   if (startsWith haystack prefix) ("PASS") \
     ("FAIL: doesn't start with \"" + prefix + "\"")
 
--- Assert list length
+hasLength :? "`\"PASS\"` when the list `xs` has `n` elements; otherwise a failure giving its length."
 hasLength xs n = \
   if (len xs == n) ("PASS") \
     ("FAIL: length " + toString (len xs) + " not " + toString n)
 
--- Assert list is empty
+isEmpty :? "`\"PASS\"` when the list `xs` is empty; otherwise a failure giving its length."
 isEmpty xs = if (len xs == 0) ("PASS") ("FAIL: expected empty, got length " + toString (len xs))
 
--- Assert list is non-empty
+isNonempty :? "`\"PASS\"` when the list `xs` has at least one element; otherwise a failure."
 isNonempty xs = if (len xs > 0) ("PASS") ("FAIL: expected non-empty list")
 
--- Check if result is pass
+isPass :? "Whether the result `r` is `\"PASS\"`."
 isPass r = r == "PASS"
 
--- Format test result with label
+fmt :? (
+  summary = "A result with a label, for printing: `\"PASS: label\"`, or `\"FAIL: label -- reason\"`."
+  params = (label = "The name of the test."; r = "A result of one of the assertions.")
+)
 fmt label r = if (r == "PASS") ("PASS: " + label) ("FAIL: " + label + " -- " + slice r 6 (len r))
 
--- Count passes in list of results
+countStep :? "`acc` plus 1 when the result `r` is `\"PASS\"`, otherwise `acc`: the step `countPassed` folds with."
 countStep acc r = if (r == "PASS") (acc + 1) (acc)
+
+countPassed :? "How many of the list of `results` are `\"PASS\"`."
 countPassed results = fold countStep 0 results

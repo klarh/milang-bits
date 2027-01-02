@@ -1,54 +1,127 @@
--- argparse: command-line argument parsing for milang
---
--- Usage:
---   ap = import "argparse.mi"
---   spec = [ap.flag "v" "verbose" "increase verbosity",
---           ap.opt  "o" "output"  "output file" "a.out"]
---   result = ap.parse spec argv
---   -- result is ParseOk (verbose = 0; output = "a.out") [] on no args
---   -- or ParseErr "message" on error
+module :? """
+  Command-line argument parsing.
+
+  A spec is a list of options, each made with `flag` (on or off) or `opt`
+  (takes a value). `parse` reads a list of arguments against it and gives
+  a `ParseResult`: `ParseOk options args`, where `options` is a record
+  with a field for each option's long name (its default unless given)
+  and `args` the other arguments in order, or `ParseErr message`.
+  `helpText` writes the `--help` text for a spec.
+
+      ap = import "argparse/argparse.mi"
+      spec = [ap.flag "v" "verbose" "increase verbosity",
+              ap.opt  "o" "output"  "output file" "a.out"]
+      main world =
+        r = ap.parseWorld spec world
+        -- with no arguments: ParseOk (verbose = 0; output = "a.out") []
+        world.io.println (ap.toString r)
+
+  Forms understood:
+
+  - `-v` and `--verbose` set a flag to 1.
+  - `-o VALUE`, `--output VALUE` and `--output=VALUE` give an option its
+    value (always a string); the token after `-o` or `--output` is taken
+    as the value whatever it is.
+  - Anything else is an argument (kept in `args`), including unknown
+    `-x` or `--name` tokens, `-` and `--`.
+
+  Caveats: short flags cannot be grouped (`-vo` is one unknown
+  argument), a value cannot be attached to a short option (`-ofile`),
+  `--` does not end the options, and an unknown `--name=value` is
+  dropped. The only error is an option given last with no value after
+  it.
+
+  Every top-level name is public, but only `flag`, `opt`, `parse`,
+  `parseWorld`, `helpText`, `toString` and `ParseResult` are needed to use
+  the module; the rest (`classifyToken`, `setOptVal`, ...) are the steps
+  of `parse`.
+  """
 {drop; push} = import "std/list"
 
--- Result ADT
+ParseResult :? """
+  The result of `parse`:
+
+  - `ParseOk options args`: `options` is a record with a field for each
+    option's long name, holding its value (1 for a flag given, the string
+    for an `opt` given) or its default; `args` is the list of the other
+    arguments, in order.
+  - `ParseErr message`: what was wrong, such as
+    `"--output requires a value"`.
+  """
 ParseResult = {ParseOk options args; ParseErr message}
 
--- DSL builders
+-- ── Specs ────────────────────────────────────────────────────────
+
+flag :? (
+  summary = "An option that is on or off: 1 when `-short` or `--long` is given, 0 otherwise."
+  params = (short = "The short name, without the `-` (`\"v\"`)."; long = "The long name, without the `--` (`\"verbose\"`); also the option's field in the result."; help = "The description `helpText` shows.")
+)
 flag short long help = (short = short; long = long; kind = "flag"; default = 0; help = help)
+
+opt :? (
+  summary = "An option that takes a value: `-short VALUE`, `--long VALUE` or `--long=VALUE`."
+  params = (short = "The short name, without the `-`."; long = "The long name, without the `--`; also the option's field in the result."; help = "The description `helpText` shows."; default = "The value when the option is not given.")
+)
 opt short long help default = (short = short; long = long; kind = "opt"; default = default; help = help)
 
--- Extend toString for ParseResult
+toString :? "A `ParseResult` as text: `\"Ok \"` with the options and the arguments, or `\"Error: \"` with the message."
 toString val = val ->
   ParseOk = "Ok " + toString val.options + " " + toString val.args
   ParseErr = "Error: " + val.message
 
--- Lookup helpers (returns list of matching specs, empty if not found)
+findByLong :? "The options of `specs` whose long name is `name`: a list, empty when there is none."
 findByLong specs name = filter (\s -> s.long == name) specs
+
+findByShort :? "The options of `specs` whose short name is `ch`: a list, empty when there is none."
 findByShort specs ch = filter (\s -> s.short == ch) specs
 
--- Sentinel for "no spec found"
+noSpec :? "An option with empty names, standing for \"no option found\" where a lookup found none."
 noSpec = (short = ""; long = ""; kind = ""; default = 0; help = "")
 
+startsWith :? "Whether the string `s` starts with `prefix`."
 startsWith s prefix = (indexOf s prefix) == 0
 
--- Build default options record from spec list
+applyDefault :? "The record `acc` with the option `s`'s default set at its long name."
 applyDefault acc s = setField acc s.long s.default
+
+buildDefaults :? "The options record before any argument is read: each option of `specs` at its default."
 buildDefaults specs = fold applyDefault ie specs
 
--- Help text generation
+-- ── Help text ────────────────────────────────────────────────────
+
+formatOption :? "The help line for an option: two spaces, then `-o, --output`, two spaces and its help."
 formatOption s = "  -" + s.short + ", --" + s.long + "  " + s.help
+
+helpText :? (
+  summary = "The help text for a program: `name - desc`, a blank line, then `Options:` and a line for each option, as `formatOption` writes it."
+  params = (name = "The program's name."; desc = "What it does, in a few words."; specs = "Its options.")
+)
 helpText name desc specs = name + " - " + desc + "\n\nOptions:\n" + (join "\n" (map formatOption specs))
 
--- State updaters
+-- ── Parsing: the state `parse` folds over the arguments ─────────
+-- The state is a record of opts (the options so far), args (the
+-- arguments so far), pending (the long name of an opt waiting for its
+-- value, or "") and err (an error message, or "").
+
+setOpts :? "The parse state `acc` with its options record replaced by `v`."
 setOpts acc v = acc <- (opts = v)
+
+setArgs :? "The parse state `acc` with its arguments replaced by `v`."
 setArgs acc v = acc <- (args = v)
+
+setPending :? "The parse state `acc` waiting for the value of the option named `v` (a long name)."
 setPending acc v = acc <- (pending = v)
+
+setOptVal :? "The parse state `acc` with the option named `name` (a long name) set to `val`, and nothing pending."
 setOptVal acc name val = acc <- (opts = setField acc.opts name val; pending = "")
+
+pushArg :? "The parse state `acc` with the token `tok` added to its arguments."
 pushArg acc tok = acc <- (args = push acc.args tok)
 
--- Handle pending: consume token as value for pending opt
+applyPending :? "The parse state `acc` after taking the token `tok` as the value of the pending option."
 applyPending acc tok = setOptVal acc acc.pending tok
 
--- Handle --long=value
+applyLongEq :? "The parse state `acc` after a `--name=value` token: the option's value set, or the state unchanged when `specs` has no option `name`."
 applyLongEq acc tok specs = result
   name = slice tok 2 (indexOf tok "=")
   val = slice tok ((indexOf tok "=") + 1) (len tok)
@@ -56,7 +129,7 @@ applyLongEq acc tok specs = result
   found = default noSpec (head matches)
   result = if (len matches == 0) (acc) (setOptVal acc found.long val)
 
--- Handle --long (flag or set pending for opt)
+applyLongNoeq :? "The parse state `acc` after a `--name` token: a flag set to 1, an `opt` waiting for its value, or the token kept as an argument when `specs` has no option `name`."
 applyLongNoeq acc tok specs = result
   name = slice tok 2 (len tok)
   matches = findByLong specs name
@@ -64,10 +137,11 @@ applyLongNoeq acc tok specs = result
   result = if (len matches == 0) (pushArg acc tok) \
     (if (found.kind == "opt") (setPending acc found.long) (setOptVal acc found.long 1))
 
+applyLong :? "The parse state `acc` after a token starting with `--`: `applyLongEq` when it has an `=`, `applyLongNoeq` otherwise."
 applyLong acc tok specs = \
   if ((indexOf tok "=") >= 0) (applyLongEq acc tok specs) (applyLongNoeq acc tok specs)
 
--- Handle -s (short flag or set pending for opt)
+applyShort :? "The parse state `acc` after a `-s` token: a flag set to 1, an `opt` waiting for its value, or the token kept as an argument when no option's short name is all of what follows the `-`."
 applyShort acc tok specs = result
   ch = slice tok 1 (len tok)
   matches = findByShort specs ch
@@ -75,7 +149,7 @@ applyShort acc tok specs = result
   result = if (len matches == 0) (pushArg acc tok) \
     (if (found.kind == "opt") (setPending acc found.long) (setOptVal acc found.long 1))
 
--- Token classifier for fold
+classifyToken :? "One step of `parse`: the parse state `acc` after the token `tok`, taken as a pending value, a long option, a short option or an argument, in that order of preference."
 classifyToken specs acc tok = \
   if (acc.err /= "") (acc) \
   (if (acc.pending /= "") (applyPending acc tok) \
@@ -83,14 +157,26 @@ classifyToken specs acc tok = \
   (if (startsWith tok "-") (applyShort acc tok specs) \
   (pushArg acc tok))))
 
--- Finalize: convert accumulator to ParseResult
+ie :? "The empty record, `()`: the options record `buildDefaults` starts from."
 ie = ()
+
+finalize :? "The `ParseResult` for the parse state `acc` after the last token: `ParseErr` when an option is still waiting for its value, otherwise `ParseOk`."
 finalize acc = \
   if (acc.err /= "") (ParseErr acc.err) \
   (if (acc.pending /= "") (ParseErr ("--" + acc.pending + " requires a value")) \
   (ParseOk acc.opts acc.args))
 
--- Public API
+-- ── Public API ───────────────────────────────────────────────────
+
+makeInit :? "The parse state before the first token: every option of `specs` at its default, no arguments, nothing pending."
 makeInit specs = (opts = buildDefaults specs; args = []; pending = ""; err = "")
+
+parse :? (
+  summary = "Read a list of arguments against a spec."
+  params = (specs = "The options, made with `flag` and `opt`."; argv = "The arguments, without the program's name.")
+  returns = "A `ParseResult`: `ParseOk options args`, or `ParseErr message` when the last option given needs a value and has none."
+)
 parse specs argv = finalize (fold (classifyToken specs) (makeInit specs) argv)
+
+parseWorld :? "`parse` of the program's own arguments: `world.argv` without its first element (the program's name)."
 parseWorld specs world = parse specs (drop 1 world.argv)

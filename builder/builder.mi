@@ -1,34 +1,41 @@
--- builder: build a string piece by piece in linear time.
---
--- `acc + piece` in a loop copies the whole accumulated string each time
--- (quadratic). A builder keeps the pieces and joins them once at the end.
--- Strings are byte arrays, so a builder also builds binary data (addByte).
---   sb = import "builder/builder.mi"
---   csvLine fields = sb.toString (fold (\b f -> sb.add (sb.add b f) ",") sb.new fields)
+module :? """
+  Build a string piece by piece in linear time.
 
--- An empty builder
+  `acc + piece` in a loop copies the whole accumulated string each time,
+  which is quadratic. A builder keeps the pieces and joins them once, in
+  `toString`. Strings are byte arrays, so a builder also builds binary data
+  (`addByte`, `addBytes`).
+
+  A builder is a value: each `add` gives a new builder, so thread it
+  through a `fold` or a chain of calls.
+
+      sb = import "builder/builder.mi"
+      csvLine fields = sb.toString (fold (\b f -> sb.add (sb.add b f) ",") sb.new fields)
+  """
+
+new :? "An empty builder."
 new = (parts = []; size = 0)
 
--- A builder holding s
+from :? "A builder holding `s`."
 from s = add new s
 
--- Append a string
+add :? "`b` with the string `s` appended."
 add b s = (parts = Cons s b.parts; size = b.size + len s)
 
--- Append each string of a list
+addAll :? "`b` with each string of the list `strs` appended, in order."
 addAll b strs = fold add b strs
 
--- Append a string and a newline
+addLine :? "`b` with `s` and a newline appended."
 addLine b s = add (add b s) "\n"
 
--- Append one byte (0..255)
+addByte :? "`b` with one byte appended: `n`, from 0 to 255."
 addByte b n = add b (fromByte n)
 
--- Append the bytes of a list of Ints
+addBytes :? "`b` with a byte appended for each number of the list `ns` (each from 0 to 255)."
 addBytes b ns = fold addByte b ns
 
--- The number of bytes so far
+size :? "The number of bytes `b` holds so far."
 size b = b.size
 
--- The built string
+toString :? "The string `b` built: its pieces joined in the order they were added."
 toString b = join "" (reverse b.parts)

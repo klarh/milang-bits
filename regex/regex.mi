@@ -1,56 +1,76 @@
--- regex: Regular expressions via PCRE2
---
--- Compile-once, match-many API for pattern matching on strings.
--- Backed by PCRE2 for production-quality Unicode-aware matching.
+module :? """
+  Regular expressions, through PCRE2: compile a pattern once with
+  `reCompile`, then match, capture, replace, split and count with it.
+
+      rx = import "regex/regex.mi"
+      digits = rx.reCompile "\\d+"
+      rx.reTest digits "abc123"                          -- 1
+      rx.toList (rx.reFindAll digits "a1b22c333")        -- ["1", "22", "333"]
+      rx.reReplaceAll digits "a1b22" "#"                 -- "a#b#"
+
+  Patterns are Perl-compatible and compiled in UTF mode, so they match
+  UTF-8 text by character (`\p{L}` is a letter). Positions and lengths
+  count bytes. Only the first match is used, except by `reReplaceAll`,
+  `reFindAll`, `reSplit` and `reCount`, which go through the matches from
+  left to right without overlapping.
+
+  A pattern that does not compile gives a handle that never matches: every
+  function then acts as on no match. Check a pattern from elsewhere with
+  `reIsValid` first.
+
+  Needs the PCRE2 library and its headers (`libpcre2-dev`) to build.
+  """
 
 ffi = import' "regex_ffi.h" (src = "regex_ffi.c"; flags = "-lpcre2-8")
 
--- Compile a pattern (returns opaque regex handle, GC-managed)
+reCompile :? "The compiled regex of the pattern `pat`: a handle the other functions take, freed by the garbage collector."
 reCompile pat = gc_manage (ffi.mi_re_compile pat) ffi.mi_re_free
 
--- Free a compiled regex
-
--- Test if pattern matches anywhere in subject (returns 0 or 1)
+reTest :? "1 when `re` matches anywhere in `subject`, otherwise 0."
 reTest re subject = ffi.mi_re_test re subject
 
--- Get the first match as a string (empty string if no match)
+reMatch :? "The text of the first match of `re` in `subject`; empty when there is none (or the match is empty)."
 reMatch re subject = default "" (ffi.mi_re_match re subject)
 
--- Get the start position of first match (-1 if no match)
+reMatchStart :? "The byte offset in `subject` where the first match of `re` starts, or -1 when there is none."
 reMatchStart re subject = ffi.mi_re_match_start re subject
 
--- Get the length of first match (0 if no match)
+reMatchLen :? "The length in bytes of the first match of `re` in `subject`, or 0 when there is none."
 reMatchLen re subject = ffi.mi_re_match_len re subject
 
--- Get a capture group (0 = full match, 1+ = groups)
+reCapture :? (
+  summary = "The text of a capture group of the first match of `re` in `subject`."
+  params = (re = "A compiled regex."; subject = "The text to search."; group = "The group's number: 0 for the whole match, 1 and up for the parenthesized groups.")
+  returns = "The group's text; empty when there is no match or the group did not take part in it."
+)
 reCapture re subject group = default "" (ffi.mi_re_capture re subject group)
 
--- Get number of capture groups matched
+reCaptureCount :? "How many groups the first match of `re` in `subject` has, counting the whole match as group 0 and up to the last group that took part (3 for `(\\w+)@(\\w+)` on `user@host`); 0 when there is no match."
 reCaptureCount re subject = ffi.mi_re_capture_count re subject
 
--- Replace first match
+reReplace :? "`subject` with the first match of `re` replaced by `replacement`, taken literally (`$1` is not a group); `subject` unchanged when there is no match."
 reReplace re subject replacement = default subject (ffi.mi_re_replace re subject replacement)
 
--- Replace all matches
+reReplaceAll :? "`subject` with every match of `re` replaced by `replacement`, taken literally (`$1` is not a group); `subject` unchanged when there is no match."
 reReplaceAll re subject replacement = default subject (ffi.mi_re_replace_all re subject replacement)
 
--- Find all matches (returned as newline-separated string)
+reFindAll :? "The text of every match of `re` in `subject`, joined with `|` (make it a list with `toList`); empty when there is none."
 reFindAll re subject = default "" (ffi.mi_re_find_all re subject)
 
--- Split by pattern (returned as newline-separated string)
+reSplit :? "The pieces of `subject` between the matches of `re`, joined with `|` (make it a list with `toList`); empty pieces at the start are left out, and `subject` itself comes back when there is no match."
 reSplit re subject = default "" (ffi.mi_re_split re subject)
 
--- Check if a pattern is valid (returns 0 or 1)
+reIsValid :? "1 when the pattern `pat` compiles, otherwise 0."
 reIsValid pat = ffi.mi_re_is_valid pat
 
--- Convert find_all/split result to milang list (uses | as separator)
+toList :? "The result of `reFindAll` or `reSplit` as a list of strings, split at each `|`; a match or piece that itself holds `|` is split too."
 toList result = split result "|"
 
--- Count non-overlapping matches
+reCount :? "How many matches of `re` there are in `subject`, not overlapping."
 reCount re subject = ffi.mi_re_count re subject
 
--- Escape regex metacharacters in a literal string
+reEscape :? "`str` with each regex metacharacter (`. ^ $ * + ? ( ) [ ] { } |` and backslash) escaped by a backslash, so a pattern of it matches `str` literally."
 reEscape str = default str (ffi.mi_re_escape str)
 
--- Get all capture groups as a list of strings
+reCaptureAll :? "Every group of the first match of `re` in `subject`, from group 0 (the whole match) to the last that took part, as a list of strings (`\"\"` for a group that did not take part); empty when there is no match."
 reCaptureAll re subject = map (\i -> default "" (ffi.mi_re_capture re subject i)) (range 0 (ffi.mi_re_capture_count re subject))
