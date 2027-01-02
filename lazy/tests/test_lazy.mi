@@ -1,0 +1,103 @@
+-- Test lazy: each pipeline's results against the same computed on lists
+lz = import "../lazy.mi"
+sh = import "../../shader/shader.mi"
+p = import "../../packed/packed.mi"
+m = import "std/math"
+_l = import "std/list"
+
+check :~ [console]
+check label got expected world = \
+  if (toString got == toString expected) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+-- (floats as f32s compute them: within a relative 1e-5)
+near a b = m.abs (a - b) <= 1.0e-5 * (1.0 + m.abs b)
+closeTo label got expected world = \
+  if (len got == len expected && fold (\ok i -> ok && near (at got i) (at expected i)) True (range 0 (len got))) \
+    (world.io.println ("PASS: " + label)) \
+    (world.io.println ("FAIL: " + label + "\n  got:      " + toString got + "\n  expected: " + toString expected))
+at xs i = default 0.0 (_l.at xs i)
+-- (a list read as an input with an edge: outside, zero, the nearest, or i mod n)
+edge e xs i = if (i >= 0 && i < len xs) (at xs i) \
+  (if (e == "clamp") (at xs (if (i < 0) 0 (len xs - 1))) (if (e == "wrap") (at xs (((i % len xs) + len xs) % len xs)) 0.0))
+
+xl = [0.5, 1.25, 0.0 - 2.0, 3.75, 0.1, 0.0 - 0.6, 2.5]
+yl = [2.0, 0.0 - 1.5, 0.25, 4.0, 0.0 - 0.3, 1.0, 0.75]
+given = (x = p.f32s xl; y = p.f32s yl)
+
+x = lz.input "x" sh.f32
+y = lz.input "y" sh.f32
+xc = lz.inputWith (edge = "clamp") "x" sh.f32
+yw = lz.inputWith (edge = "wrap") "y" sh.f32
+
+-- fused: (x + y) * 2 - x's right neighbour
+fused = lz.zipWith (\a b -> a - b) (lz.map (\v -> v * 2.0) (lz.zipWith (\a b -> a + b) x y)) (lz.shift 1 x)
+fusedL n = _l.flatMap (\i -> [(at xl i + at yl i) * 2.0 - edge "zero" xl (i + 1)]) (range 0 n)
+
+-- stencils over each edge
+avg r = (r (0 - 1) + r 0 + r 1) / 3.0
+avgL e xs n = _l.flatMap (\i -> [(edge e xs (i - 1) + edge e xs i + edge e xs (i + 1)) / 3.0]) (range 0 n)
+sZero = lz.stencil avg x
+sClamp = lz.stencil avg xc
+sWrap = lz.stencil avg yw
+
+-- a stage: d computed once, read by a stencil (its reads outside zeros),
+-- and the same without the stage
+d = lz.compute "d" (lz.zipWith (\a b -> a * b + 1.0) x y)
+dL = _l.flatMap (\i -> [at xl i * at yl i + 1.0]) (range 0 (len xl))
+staged = lz.stencil avg d
+unstaged = lz.stencil avg (lz.zipWith (\a b -> a * b + 1.0) x y)
+-- (a stage of a stage, clamped)
+e2 = lz.computeWith (edge = "clamp") "e2" (lz.map (\v -> v - 1.0) d)
+twice = lz.shift 2 e2
+
+-- generate, backpermute, imap, zipWith3
+evens = lz.backpermute (\i -> i * 2) x
+gen = lz.generate (\i -> float (i * i) * 0.5)
+idx = lz.imap (\i v -> float i + v) y
+three = lz.zipWith3 (\a b c -> a * b - c) x y gen
+
+-- folds: a sum, a max, a vector sum
+total = lz.sum fused
+biggest = lz.fold (\a b -> if (a > b) a b) (0.0 - 1.0e30) x
+vs = lz.fold (\a b -> (x = a.x + b.x; y = a.y + b.y)) (x = 0.0; y = 0.0) (lz.zipWith (\a b -> (x = a; y = b)) x y)
+-- ints
+ints = lz.generate (\i -> (i * 37) % 11)
+isum = lz.sum ints
+
+ks = lz.bundle "t" (fused = fused; sZero = sZero; sClamp = sClamp; sWrap = sWrap; staged = staged; unstaged = unstaged; \
+  twice = twice; evens = evens; gen = gen; idx = idx; three = three; total = total; biggest = biggest; vs = vs; isum = isum)
+mod = import' "t" ks.options
+-- the same pipelines on OpenMP's threads, in a bundle of their own
+kp = lz.bundleWith (backend = "openmp") "tp" (fused = fused; staged = staged; total = total; isum = isum)
+modp = import' "tp" kp.options
+
+run e n = p.toList (lz.run e mod n given)
+
+main world =
+  n = len xl + len world.argv - 1
+  closeTo "fused: map, zipWith, shift" (run ks.fused n) (fusedL n) world
+  closeTo "stencil, zero edge" (run ks.sZero n) (avgL "zero" xl n) world
+  closeTo "stencil, clamp edge" (run ks.sClamp n) (avgL "clamp" xl n) world
+  closeTo "stencil, wrap edge" (run ks.sWrap n) (avgL "wrap" yl n) world
+  closeTo "a stage" (run ks.staged n) (avgL "zero" dL n) world
+  -- (inside: at the ends a stage reads its own edge, zeros, where the
+  -- fused form computes its elements from the inputs' edges: 0 * 0 + 1)
+  inner xs = _l.take (n - 2) (_l.drop 1 xs)
+  closeTo "a stage: as without it, inside" (inner (run ks.staged n)) (inner (run ks.unstaged n)) world
+  closeTo "a stage of a stage, clamped" (run ks.twice n) (_l.flatMap (\i -> [edge "clamp" (_l.flatMap (\v -> [v - 1.0]) dL) (i + 2)]) (range 0 n)) world
+  closeTo "backpermute" (run ks.evens n) (_l.flatMap (\i -> [edge "zero" xl (i * 2)]) (range 0 n)) world
+  closeTo "generate" (run ks.gen n) (_l.flatMap (\i -> [float (i * i) * 0.5]) (range 0 n)) world
+  closeTo "imap" (run ks.idx n) (_l.flatMap (\i -> [float i + at yl i]) (range 0 n)) world
+  closeTo "zipWith3" (run ks.three n) (_l.flatMap (\i -> [at xl i * at yl i - float (i * i) * 0.5]) (range 0 n)) world
+  closeTo "fold: a sum" [lz.run ks.total mod n given] [fold (\a v -> a + v) 0.0 (fusedL n)] world
+  closeTo "fold: a max" [lz.run ks.biggest mod n given] [fold (\a v -> if (a > v) a v) (0.0 - 1.0e30) xl] world
+  vsum = lz.run ks.vs mod n given
+  closeTo "fold: vectors" [vsum.x, vsum.y] [fold (\a v -> a + v) 0.0 xl, fold (\a v -> a + v) 0.0 yl] world
+  check "fold: ints" (lz.run ks.isum mod 1000 ()) (fold (\a i -> a + (i * 37) % 11) 0 (range 0 1000)) world
+  closeTo "openmp: fused" (p.toList (lz.run kp.fused modp n given)) (fusedL n) world
+  closeTo "openmp: a stage" (p.toList (lz.run kp.staged modp n given)) (avgL "zero" dL n) world
+  closeTo "openmp: a sum" [lz.run kp.total modp n given] [fold (\a v -> a + v) 0.0 (fusedL n)] world
+  check "openmp: ints, long" (lz.run kp.isum modp 1000003 ()) (fold (\a i -> a + (i * 37) % 11) 0 (range 0 1000003)) world
+  -- (one kernel for each entry and each stage: the pipeline fused)
+  check "one kernel each" (len (split ks.source "extern \"C\"") - 1) 17 world

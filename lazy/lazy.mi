@@ -1,0 +1,145 @@
+-- lazy: arrays described, not computed, until they are run: each a way to
+-- compute element i, so a pipeline of them is fused into one kernel (cpu's)
+-- that computes each element from the inputs, with no arrays in between
+--
+--   lz = import "lazy/lazy.mi"
+--   sh = import "shader/shader.mi"
+--   x = lz.input "x" sh.f32
+--   y = lz.input "y" sh.f32
+--   d = lz.compute "d" (lz.zipWith (\a b -> (a + b) * 2.0) x y)
+--   smooth = lz.stencil (\r -> (r (0 - 1) + r 0 + r 1) / 3.0) d
+--   ks = lz.bundle "sim" (smooth = smooth; total = lz.sum smooth)
+--   m = import' "sim" ks.options          -- all of them compiled with the program
+--   out = lz.run ks.smooth m n (x = xs; y = ys)   -- a packed array
+--   s = lz.run ks.total m n (x = xs; y = ys)      -- a number
+--
+-- An array is fused into what uses it: used twice (d in smooth's three
+-- reads), it is computed twice, unless it is made a stage of its own with
+-- compute name a, a kernel run first, its result read by name as an input
+-- is. (Read outside its elements, a stage gives its edge, zeros by
+-- default; fused, the same array is computed there from its inputs'
+-- edges: the two can differ at the ends.) Arrays are one-dimensional, of n elements, n given when they are run
+-- (a stage's too); a grid's element (x, y) is element y * w + x. The
+-- elements are what cpu kernels compute: numbers (f32, i32, u32) and
+-- vectors of floats.
+--
+-- input name ty: the packed array given to run by that name (an f32s, ...).
+-- Read outside its elements (by shift, stencil, backpermute) it gives
+-- zeros; inputWith (edge = "clamp") the nearest element, (edge = "wrap")
+-- element i mod n. computeWith (edge = ..) name a likewise.
+--
+-- bundle name entries: each entry (an array, or a fold of one) a kernel, and
+-- each stage they compute one, all compiled together: the program imports
+-- them once (import' name ks.options) and runs each entry by its name.
+-- bundleWith (backend = "openmp") runs them on OpenMP's threads.
+sh = import "../shader/shader.mi"
+cpu = import "../cpu/cpu.mi"
+_l = import "std/list"
+
+-- ── Arrays ──────────────────────────────────────────────────────
+
+-- (an array: at b i computes element i from the buffers b; reads, the
+-- buffers it reads by name (inputs, and stages' results); stages, the
+-- stages it needs, each before those needing it)
+_arr at reads stages = (kind = "array"; at = at; reads = reads; stages = stages)
+
+input name ty = inputWith (edge = "zero") name ty
+inputWith opts name ty = _arr (\b i -> read b name i) [(name = name; ty = ty; edge = opts.edge; stage = False)] []
+-- | Buffer name of b at i (shader's read): this module's own, so the code
+-- this module's functions make calls it by name, as the shader compiler
+-- knows it, rather than what shader.read is
+read = sh.read
+
+-- | Element i is f i
+generate f = _arr (\b i -> f i) [] []
+
+map f a = _arr (\b i -> f (a.at b i)) a.reads a.stages
+zipWith f a c = _arr (\b i -> f (a.at b i) (c.at b i)) (_union a.reads c.reads) (_unionStages a.stages c.stages)
+zipWith3 f a c e = _arr (\b i -> f (a.at b i) (c.at b i) (e.at b i)) \
+  (_union (_union a.reads c.reads) e.reads) (_unionStages (_unionStages a.stages c.stages) e.stages)
+-- | Element i is f i and a's element i
+imap f a = _arr (\b i -> f i (a.at b i)) a.reads a.stages
+
+-- | Element i is a's element g i (a gather)
+backpermute g a = _arr (\b i -> a.at b (g i)) a.reads a.stages
+-- | Element i is a's element i + k
+shift k a = backpermute (\i -> i + k) a
+-- | Element i is f r, r k a's element i + k: a's neighbours (stencil (\r ->
+-- (r (0 - 1) + r 0 + r 1) / 3.0) a, a three-point average)
+stencil f a = _arr (\b i -> f (\k -> a.at b (i + k))) a.reads a.stages
+
+-- | a computed first, by a kernel of its own, its elements then read (by
+-- name) by what uses it: computed once, however many reads of it there are
+compute name a = computeWith (edge = "zero") name a
+computeWith opts name a = _arr (\b i -> read b name i) [(name = name; ty = (); edge = opts.edge; stage = True)] \
+  (_unionStages a.stages [(name = name; arr = a)])
+
+-- | a's elements combined into one by combine, associative, with identity
+-- its identity (see cpu.reduce)
+fold combine identity a = (kind = "fold"; arr = a; combine = combine; identity = identity)
+-- | The sum of a's elements (numbers)
+sum a = fold (\x y -> x + y) 0 a
+
+-- (reads and stages, each once: by name)
+_union xs ys = concat xs (filter (\y -> not (_any (\x -> x.name == y.name) xs)) ys)
+_unionStages xs ys = _union xs ys
+_any p xs = _foldl (\acc x -> acc || p x) False xs
+-- (the prelude's fold and map, which this module's own hide)
+_foldl f acc xs = xs ->
+  [] = acc
+  [x, ...rest] = _foldl f (f acc x) rest
+_mapl f xs = _l.flatMap (\x -> [f x]) xs
+
+-- ── Kernels ─────────────────────────────────────────────────────
+
+bundle name entries = bundleWith (backend = "serial") name entries
+bundleWith opts name entries =
+  names = fieldNames entries
+  es = _l.flatMap (\n -> [(name = n; e = _entry entries n)]) names
+  -- (every stage, once, each before those needing it)
+  stages = _foldl (\acc en -> _unionStages acc (_arrOf en.e).stages) [] es
+  made = _foldl (\acc st -> concat acc [_stageKernel opts name acc st]) [] stages
+  runs = _foldl (\acc en -> setField acc en.name (_entryRun opts name made en)) () es
+  ks = cpu.bundle (concat (_l.flatMap (\s -> [s.kernel]) made) (_l.flatMap (\n -> [(getField' runs n).kernel]) names))
+  clash = filter (\st -> _any (\r -> r.name == st.name && not r.stage) (_allReads es)) stages
+  if (len clash > 0) (error ("lazy: " + (_nth clash 0).name + " names both an input and a stage")) \
+    (runs <- (bundle = ks; options = ks.options; header = ks.header; source = ks.source))
+
+-- (a stage's kernel, given the stages made before it)
+_stageKernel opts bname made st =
+  k = cpu.kernelWith opts (bname + "_s_" + st.name) [sh.buffers (_fields made st.arr.reads), sh.i32] st.arr.at
+  (name = st.name; kernel = k; result = k.result)
+-- (an entry: its kernel and the stages it runs first, in order)
+_entryRun opts bname made en =
+  a = _arrOf en.e
+  params = [sh.buffers (_fields made a.reads), sh.i32]
+  kname = bname + "_" + en.name
+  k = if (en.e.kind == "fold") (cpu.reduceWith opts kname params a.at en.e.combine en.e.identity) \
+    (cpu.kernelWith opts kname params a.at)
+  need = filter (\s -> _any (\t -> t.name == s.name) a.stages) made
+  (kind = en.e.kind; kernel = k; stages = need)
+-- (the buffer fields of what an array reads: a stage's at the type its
+-- kernel computes)
+_fields made reads = _mapl (\r -> _withEdge r (sh.field r.name (if r.stage (_stageTy made r.name) r.ty))) reads
+_withEdge r f = if (r.edge == "zero") f (f <- (edge = r.edge))
+_stageTy made n = (_l.at (filter (\s -> s.name == n) made) 0) ->
+  Just {val = s} = s.result
+  Nothing = error ("lazy: (internal) no stage " + n)
+_arrOf e = if (e.kind == "fold") e.arr (if (e.kind == "array") e (error "lazy: a bundle's entries are arrays and folds of them"))
+_entry entries n = getField' entries n
+getField' r n = (getField r n) ->
+  Just {val = v} = v
+  Nothing = error ("lazy: no " + n)
+_allReads es = _foldl (\acc en -> _union acc (_arrOf en.e).reads) [] es
+_nth xs i = (_l.at xs i) ->
+  Just {val = v} = v
+  Nothing = error "lazy: (internal) no such element"
+
+-- ── Running ─────────────────────────────────────────────────────
+
+-- | Run entry e of a bundle, imported as m, for n elements, given its
+-- inputs by name (packed arrays): its stages first, then it; an array
+-- gives a packed array, a fold its one value
+run e m n args =
+  given = _foldl (\acc st -> setField acc st.name (cpu.launch st.kernel m n acc)) args e.stages
+  cpu.launch e.kernel m n given
