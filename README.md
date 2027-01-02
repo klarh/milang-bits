@@ -172,8 +172,10 @@ module :? """
   More about it, in Markdown: `name` and `alias.name` in backticks
   become links (to this module's names and those of what it imports).
 
-      m = import "pkg/pkg.mi"
-      m.f 3
+  ```milang
+  m = import "pkg/pkg.mi"
+  m.f 3
+  ```
   """
 
 f :? "What `f x` gives, in one sentence."
@@ -186,6 +188,9 @@ g :? (
 )
 g a b = a * b
 ```
+
+Write examples as fenced code blocks (```` ```milang ````): an indented
+block right after a list is read as more of the list's last item.
 
 Build the site with `docsite/site.sh _site` (with `MILANG` set to the
 compiler to use) and open `_site/index.html`.

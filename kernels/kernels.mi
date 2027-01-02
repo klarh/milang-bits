@@ -11,9 +11,11 @@ module :? """
     `lazy.zipWith`, `lazy.stencil`, `lazy.scan`, `lazy.fold`, ...), each
     pipeline fused into one kernel.
 
-      k = import "kernels/kernels.mi"
-      x = k.lazy.input "x" sh.f32
-      ks = k.lazy.bundle "sim" (y = k.lazy.map (\v -> v * 2.0) x)
+  ```milang
+  k = import "kernels/kernels.mi"
+  x = k.lazy.input "x" sh.f32
+  ks = k.lazy.bundle "sim" (y = k.lazy.map (\v -> v * 2.0) x)
+  ```
   """
 cpu = import "cpu/cpu.mi"
 lazy = import "lazy/lazy.mi"
